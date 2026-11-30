@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'http';
+import { createClient } from '@supabase/supabase-js';
 
 interface RequestWithBody extends IncomingMessage {
   body?: unknown;
@@ -10,10 +11,12 @@ type AdminWebsiteAction = 'suspend' | 'reactivate' | 'renew' | 'delete' | 'retry
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const AUTHORIZED_ADMIN_EMAIL = 'official.amaas.dev@gmail.com';
 const ALLOWED_ADMIN_EXACT_ORIGINS = new Set([
-  'https://app.amaas.xyz',
   'https://amaas.xyz',
+  'https://app.amaas.xyz',
   'https://www.amaas.xyz',
+  'https://staging.amaas.xyz',
 ]);
+const SINGLE_LABEL_SUBDOMAIN_REGEX = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 
 const ADMIN_ACTION_RATE_BUCKETS = new Map<string, { count: number; resetAt: number }>();
 
@@ -33,13 +36,27 @@ function sendJson(res: ServerResponse, statusCode: number, payload: Record<strin
   res.end(JSON.stringify(normalized));
 }
 
-function isAllowedAdminOrigin(originRaw: string): boolean {
+export function isAllowedAdminOrigin(originRaw: string): boolean {
   const origin = String(originRaw || '').trim();
-  if (!origin) return false;
+  if (!origin || origin === '*') return false;
   if (ALLOWED_ADMIN_EXACT_ORIGINS.has(origin)) return true;
   try {
     const parsed = new URL(origin);
+    if (parsed.username || parsed.password || parsed.origin !== origin) {
+      return false;
+    }
     const host = parsed.hostname.toLowerCase();
+    if (parsed.protocol === 'https:' && parsed.port === '' && host.endsWith('.amaas.xyz')) {
+      const sub = host.slice(0, -'.amaas.xyz'.length);
+      if (
+        sub.length > 0 &&
+        !sub.includes('.') &&
+        !sub.startsWith('xn--') &&
+        SINGLE_LABEL_SUBDOMAIN_REGEX.test(sub)
+      ) {
+        return true;
+      }
+    }
     const envAppUrl = String(process.env.APP_URL || '').trim();
     if (envAppUrl) {
       try {
@@ -79,18 +96,22 @@ async function checkAdminActionRateLimit(
 
   if (upstashUrl.startsWith('https://') && upstashToken) {
     try {
-      const resp = await fetch(`${upstashUrl}/pipeline`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${upstashToken}`,
-          'Content-Type': 'application/json',
+      const resp = await fetchWithTimeout(
+        `${upstashUrl}/pipeline`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${upstashToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify([
+            ['INCR', bucketKey],
+            ['EXPIRE', bucketKey, String(windowSec), 'NX'],
+            ['TTL', bucketKey],
+          ]),
         },
-        body: JSON.stringify([
-          ['INCR', bucketKey],
-          ['EXPIRE', bucketKey, String(windowSec), 'NX'],
-          ['TTL', bucketKey],
-        ]),
-      });
+        3_000
+      );
       if (resp.ok) {
         const resArr = (await resp.json()) as Array<{ result?: number }>;
         const count = Number(resArr?.[0]?.result || 0);
@@ -266,6 +287,14 @@ function resolveSupabaseServerEnv(): ResolvedSupabaseServerEnv {
     };
   }
 
+  if (serviceRoleKey.startsWith('sb_publishable_')) {
+    return {
+      ok: false,
+      code: 'ADMIN_API_NOT_CONFIGURED',
+      error: 'Server-side SUPABASE_SERVICE_ROLE_KEY must not be a publishable or anon key.',
+    };
+  }
+
   const urlProjectRef = extractSupabaseProjectRef(supabaseUrl);
   const serviceKeyClaims = decodeJwtClaims(serviceRoleKey);
   if (serviceKeyClaims) {
@@ -312,6 +341,72 @@ function resolveSupabaseServerEnv(): ResolvedSupabaseServerEnv {
     anonKey,
     projectRef: urlProjectRef,
   };
+}
+
+export function buildServiceRoleHeaders(serviceRoleKey: string): Record<string, string> {
+  const cleanKey = String(serviceRoleKey || '').trim();
+  const headers: Record<string, string> = {
+    apikey: cleanKey,
+    'Content-Type': 'application/json',
+    'Content-Profile': 'public',
+    'Accept-Profile': 'public',
+  };
+  // New-format Supabase secret keys (`sb_secret_...`) are not JWTs and must be passed in `apikey`
+  // rather than as a Bearer token; legacy service_role JWTs require `Authorization: Bearer`.
+  if (!cleanKey.startsWith('sb_secret_') && !cleanKey.startsWith('sb_publishable_')) {
+    headers.Authorization = `Bearer ${cleanKey}`;
+  }
+  return headers;
+}
+
+function createServiceRoleSupabaseClient(
+  supabaseUrl: string,
+  serviceRoleKey: string,
+  options?: {
+    timeoutMs?: number;
+    onThrownError?: (err: unknown) => void;
+  }
+) {
+  const cleanKey = String(serviceRoleKey || '').trim();
+  const isNewSecretKey = cleanKey.startsWith('sb_secret_');
+  const timeoutMs = options?.timeoutMs ?? 25_000;
+  return createClient(supabaseUrl, cleanKey, {
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+      detectSessionInUrl: false,
+    },
+    db: {
+      schema: 'public',
+    },
+    global: {
+      fetch: async (input, init) => {
+        const headers = new Headers(init?.headers);
+        headers.set('apikey', cleanKey);
+        if (isNewSecretKey) {
+          headers.delete('Authorization');
+          headers.delete('authorization');
+        } else if (!headers.has('Authorization')) {
+          headers.set('Authorization', `Bearer ${cleanKey}`);
+        }
+        const controller =
+          !init?.signal && typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const timeoutId = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+        try {
+          return await fetch(input, {
+            ...init,
+            headers,
+            ...(controller ? { signal: controller.signal } : {}),
+          });
+        } catch (err: unknown) {
+          options?.onThrownError?.(err);
+          throw err;
+        } finally {
+          if (timeoutId) clearTimeout(timeoutId);
+        }
+      },
+    },
+  });
 }
 
 function sanitizeDiagnosticText(raw: unknown, maxLen = 280): string {
@@ -378,20 +473,31 @@ export function classifyDeleteRpcFailure(params: {
     };
   }
 
-  // 2. Database Permission Denied (42501 / EXECUTE or role privilege errors)
+  // 2. Database Permission Denied / PostgREST Auth & Role Failures (42501, PGRST301-303, 401/403)
   if (
     pgCodeUpper === '42501' ||
+    pgCodeUpper === 'PGRST301' ||
+    pgCodeUpper === 'PGRST302' ||
+    pgCodeUpper === 'PGRST303' ||
+    httpStatus === 401 ||
+    httpStatus === 403 ||
     msgLower.includes('permission denied') ||
     msgLower.includes('insufficient privilege') ||
     msgLower.includes('must be owner of') ||
     msgLower.includes('cannot execute under client roles') ||
-    msgLower.includes('requires verified service_role execution')
+    msgLower.includes('requires verified service_role execution') ||
+    msgLower.includes('invalid api key') ||
+    msgLower.includes('no api key found') ||
+    msgLower.includes('jwserror') ||
+    msgLower.includes('jwt expired') ||
+    msgLower.includes('no suitable key') ||
+    msgLower.includes('anonymous access')
   ) {
     return {
       httpStatus: 403,
       code: 'RPC_PERMISSION_DENIED',
       error:
-        'Database permission denied while executing public.admin_permanently_delete_website. Verify service_role EXECUTE privileges and object ownership in Supabase. No records were deleted.',
+        'Database permission or service-role authentication was denied while executing public.admin_permanently_delete_website. Verify SUPABASE_SERVICE_ROLE_KEY and service_role EXECUTE privileges in Supabase. No records were deleted.',
     };
   }
 
@@ -412,10 +518,12 @@ export function classifyDeleteRpcFailure(params: {
     };
   }
 
-  // 4. Schema-Cache Mismatch (PostgREST PGRST002 / PGRST204 / explicit stale-cache diagnostics)
+  // 4. Schema-Cache Mismatch / Unexposed Schema (PostgREST PGRST002 / PGRST106 / PGRST204 / PGRST205 / explicit stale-cache diagnostics)
   if (
     pgCodeUpper === 'PGRST002' ||
+    pgCodeUpper === 'PGRST106' ||
     pgCodeUpper === 'PGRST204' ||
+    pgCodeUpper === 'PGRST205' ||
     pgCodeUpper === '42703' ||
     pgCodeUpper === '42P01' ||
     (pgCodeUpper === 'PGRST202' &&
@@ -646,7 +754,7 @@ function collectJsonbAssetPaths(
 }
 
 function isSafeOwnedScopePath(candidate: string, ownerUserId: string, scopeId: string): boolean {
-  if (!candidate || !UUID_REGEX.test(ownerUserId) || !UUID_REGEX.test(scopeId)) return false;
+  if (!candidate || !UUID_REGEX.test(ownerUserId)) return false;
   if (
     candidate.includes('..') ||
     candidate.includes('\\') ||
@@ -655,8 +763,15 @@ function isSafeOwnedScopePath(candidate: string, ownerUserId: string, scopeId: s
   ) {
     return false;
   }
-  const expectedPrefix = `${ownerUserId.toLowerCase()}/${scopeId.toLowerCase()}/`;
-  return candidate.toLowerCase().startsWith(expectedPrefix);
+  const lowerCand = candidate.toLowerCase();
+  const lowerOwner = ownerUserId.toLowerCase();
+  if (scopeId && UUID_REGEX.test(scopeId)) {
+    const expectedPrefix = `${lowerOwner}/${scopeId.toLowerCase()}/`;
+    if (lowerCand.startsWith(expectedPrefix)) return true;
+  }
+  const generalPrefix = `${lowerOwner}/general/`;
+  if (lowerCand.startsWith(generalPrefix)) return true;
+  return false;
 }
 
 async function fetchWithTimeout(
@@ -782,6 +897,8 @@ async function verifyStoragePathsGloballyViaRpc(
   safeToDeletePaths: string[];
   referencedPaths: string[];
   abortedPaths: string[];
+  manualReviewPaths: string[];
+  staleRejectedPaths: string[];
 }> {
   const fallbackToken =
     typeof params.verificationToken === 'string' && UUID_REGEX.test(params.verificationToken.trim())
@@ -795,6 +912,8 @@ async function verifyStoragePathsGloballyViaRpc(
       safeToDeletePaths: [],
       referencedPaths: [],
       abortedPaths: [],
+      manualReviewPaths: [],
+      staleRejectedPaths: [],
     };
   }
   try {
@@ -819,6 +938,8 @@ async function verifyStoragePathsGloballyViaRpc(
         safeToDeletePaths: [],
         referencedPaths: [],
         abortedPaths: [],
+        manualReviewPaths: [],
+        staleRejectedPaths: [],
       };
     }
     const payload = (await resp.json().catch(() => null)) as {
@@ -827,6 +948,8 @@ async function verifyStoragePathsGloballyViaRpc(
       safeToDeletePaths?: unknown;
       referencedPaths?: unknown;
       abortedPaths?: unknown;
+      manualReviewPaths?: unknown;
+      staleRejectedPaths?: unknown;
     } | null;
     if (!payload || payload.success !== true) {
       return {
@@ -835,6 +958,8 @@ async function verifyStoragePathsGloballyViaRpc(
         safeToDeletePaths: [],
         referencedPaths: [],
         abortedPaths: [],
+        manualReviewPaths: [],
+        staleRejectedPaths: [],
       };
     }
     const nextToken =
@@ -848,9 +973,17 @@ async function verifyStoragePathsGloballyViaRpc(
     const aborted = Array.isArray(payload.abortedPaths)
       ? payload.abortedPaths.filter((p): p is string => typeof p === 'string' && p.length > 0)
       : [];
+    const manualReviewPaths = Array.isArray(payload.manualReviewPaths)
+      ? payload.manualReviewPaths.filter((p): p is string => typeof p === 'string' && p.length > 0)
+      : [];
+    const staleRejectedPaths = Array.isArray(payload.staleRejectedPaths)
+      ? payload.staleRejectedPaths.filter((p): p is string => typeof p === 'string' && p.length > 0)
+      : [];
     const blockedLower = new Set<string>();
     for (const p of referenced) blockedLower.add(p.trim().toLowerCase());
     for (const p of aborted) blockedLower.add(p.trim().toLowerCase());
+    for (const p of manualReviewPaths) blockedLower.add(p.trim().toLowerCase());
+    for (const p of staleRejectedPaths) blockedLower.add(p.trim().toLowerCase());
 
     const safeList = Array.isArray(payload.safeToDeletePaths)
       ? payload.safeToDeletePaths.filter(
@@ -864,6 +997,8 @@ async function verifyStoragePathsGloballyViaRpc(
       safeToDeletePaths: safeList,
       referencedPaths: referenced,
       abortedPaths: aborted,
+      manualReviewPaths,
+      staleRejectedPaths,
     };
   } catch {
     return {
@@ -872,6 +1007,8 @@ async function verifyStoragePathsGloballyViaRpc(
       safeToDeletePaths: [],
       referencedPaths: [],
       abortedPaths: [],
+      manualReviewPaths: [],
+      staleRejectedPaths: [],
     };
   }
 }
@@ -887,6 +1024,8 @@ async function removeStorageObjectsBatch(
       safeToDeletePaths: string[];
       referencedPaths: string[];
       abortedPaths: string[];
+      manualReviewPaths?: string[];
+      staleRejectedPaths?: string[];
     }>;
   }
 ): Promise<{
@@ -957,6 +1096,15 @@ async function removeStorageObjectsBatch(
       }
       for (const rp of confirmRes.referencedPaths) recordAborted(rp);
       for (const ap of confirmRes.abortedPaths) recordAborted(ap);
+      if (Array.isArray(confirmRes.manualReviewPaths) && confirmRes.manualReviewPaths.length > 0) {
+        unverifiedPaths.push(...confirmRes.manualReviewPaths);
+      }
+      if (Array.isArray(confirmRes.staleRejectedPaths) && confirmRes.staleRejectedPaths.length > 0) {
+        unverifiedPaths.push(...confirmRes.staleRejectedPaths);
+        warning =
+          warning ||
+          'Cleanup worker lease expired or was superseded; unconfirmed objects remain reserved for manual review.';
+      }
 
       const safeLowerSet = new Set(
         confirmRes.safeToDeletePaths.map((p) => p.trim().toLowerCase())
@@ -1010,7 +1158,9 @@ async function removeStorageObjectsBatch(
               'Some storage files could not be confirmed deleted after database deletion and remain queued for retry.';
           }
         } else {
-          batchDeleted = safeChunk;
+          unverifiedPaths.push(...safeChunk);
+          warning =
+            'Storage service returned an unexpected response format; affected objects remain quarantined in manual review indefinitely.';
         }
 
         for (const dp of batchDeleted) {
@@ -1020,13 +1170,17 @@ async function removeStorageObjectsBatch(
           deletedPaths.push(dp);
           deletedCount += 1;
         }
+      } else if (resp.status >= 500) {
+        unverifiedPaths.push(...safeChunk);
+        warning = `Storage service returned HTTP ${resp.status}; because the external DELETE request cannot be proven terminated, affected objects remain quarantined in manual review indefinitely.`;
       } else {
         failedPaths.push(...safeChunk);
         warning = 'Some storage files could not be removed automatically after database deletion.';
       }
     } catch {
-      failedPaths.push(...safeChunk);
-      warning = 'Storage service cleanup encountered a network error after database deletion.';
+      unverifiedPaths.push(...safeChunk);
+      warning =
+        'Storage service cleanup encountered a timeout, abort, or network error; because the external DELETE request may still complete, affected objects remain quarantined in manual review indefinitely.';
     }
   }
 
@@ -1057,11 +1211,12 @@ async function collectProtectedAssetPathsForOwner(
   }
 
   try {
-    const ownerSiblingsResp = await fetch(
+    const ownerSiblingsResp = await fetchWithTimeout(
       `${supabaseUrl}/rest/v1/subscribed_websites?user_id=eq.${encodeURIComponent(
         ownerUserId
       )}&select=id,user_id,store_id,config`,
-      { method: 'GET', headers: serviceHeaders }
+      { method: 'GET', headers: serviceHeaders },
+      12_000
     );
     if (!ownerSiblingsResp.ok) {
       return { protectedPaths, hadError: true };
@@ -1083,11 +1238,12 @@ async function collectProtectedAssetPathsForOwner(
     }
 
     if (UUID_REGEX.test(preservedStoreId)) {
-      const storeSiblingsResp = await fetch(
+      const storeSiblingsResp = await fetchWithTimeout(
         `${supabaseUrl}/rest/v1/subscribed_websites?store_id=eq.${encodeURIComponent(
           preservedStoreId
         )}&select=id,user_id,store_id,config`,
-        { method: 'GET', headers: serviceHeaders }
+        { method: 'GET', headers: serviceHeaders },
+        12_000
       );
       if (!storeSiblingsResp.ok) {
         hadError = true;
@@ -1132,13 +1288,15 @@ async function collectProtectedAssetPathsForOwner(
     if (storeIdList.length > 0) {
       const inClause = storeIdList.join(',');
       const [otherProdsResp, otherOrdersResp, storesLogoRes] = await Promise.all([
-        fetch(
+        fetchWithTimeout(
           `${supabaseUrl}/rest/v1/products?store_id=in.(${inClause})&select=id,image_url`,
-          { method: 'GET', headers: serviceHeaders }
+          { method: 'GET', headers: serviceHeaders },
+          12_000
         ),
-        fetch(
+        fetchWithTimeout(
           `${supabaseUrl}/rest/v1/orders?store_id=in.(${inClause})&select=id,items`,
-          { method: 'GET', headers: serviceHeaders }
+          { method: 'GET', headers: serviceHeaders },
+          12_000
         ),
         fetchJsonAllowingMissingColumn(
           `${supabaseUrl}/rest/v1/stores?id=in.(${inClause})&select=id,logo_url`,
@@ -1483,13 +1641,7 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
       return;
     }
 
-    const serviceHeaders = {
-      apikey: env.serviceRoleKey,
-      Authorization: `Bearer ${env.serviceRoleKey}`,
-      'Content-Type': 'application/json',
-      'Content-Profile': 'public',
-      'Accept-Profile': 'public',
-    };
+    const serviceHeaders = buildServiceRoleHeaders(env.serviceRoleKey);
 
     // 3. Authoritative server-side profile role check
     const profileResp = await fetchWithTimeout(
@@ -1544,13 +1696,14 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
       let targetJob: StorageCleanupJobRow | undefined;
       let jobLookupOk = false;
 
-      const singleJobResp = await fetch(
+      const singleJobResp = await fetchWithTimeout(
         `${env.supabaseUrl}/rest/v1/rpc/admin_get_website_storage_cleanup_job`,
         {
           method: 'POST',
           headers: serviceHeaders,
           body: JSON.stringify({ p_admin_id: callerId, p_website_id: websiteId }),
-        }
+        },
+        12_000
       );
 
       if (singleJobResp.ok) {
@@ -1568,13 +1721,14 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
       }
 
       if (!jobLookupOk) {
-        const pendingResp = await fetch(
+        const pendingResp = await fetchWithTimeout(
           `${env.supabaseUrl}/rest/v1/rpc/admin_get_pending_website_storage_cleanups`,
           {
             method: 'POST',
             headers: serviceHeaders,
             body: JSON.stringify({ p_admin_id: callerId, p_limit: 50 }),
-          }
+          },
+          12_000
         );
         if (!pendingResp.ok) {
           sendJson(res, 502, {
@@ -1718,10 +1872,8 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
         Array.from(preservedRefSet).map((p) => p.trim().toLowerCase())
       );
 
-      const manualReviewSet = new Set<string>(existingManualPaths);
-      const manualLowerSet = new Set<string>(
-        existingManualPaths.map((p) => p.trim().toLowerCase())
-      );
+      const manualReviewSet = new Set<string>();
+      const manualLowerSet = new Set<string>();
       const alreadyDeletedLower = new Set<string>(
         (Array.isArray(targetJob.deletedObjectPaths) ? targetJob.deletedObjectPaths : [])
           .filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
@@ -1780,6 +1932,12 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
         }
       }
 
+      for (const p of existingManualPaths) {
+        if (typeof p === 'string') {
+          addCandidateOrManual(p, false);
+        }
+      }
+
       let listHadError = false;
       const listedSitePaths = new Set<string>();
       const siteListRes = await listStorageObjectsRecursively(
@@ -1790,6 +1948,18 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
       );
       if (siteListRes.hadError) listHadError = true;
       for (const p of listedSitePaths) {
+        addCandidateOrManual(p, false);
+      }
+
+      const listedGeneralPaths = new Set<string>();
+      const generalListRes = await listStorageObjectsRecursively(
+        env.supabaseUrl,
+        serviceHeaders,
+        `${jobOwnerId}/general`,
+        listedGeneralPaths
+      );
+      if (generalListRes.hadError) listHadError = true;
+      for (const p of listedGeneralPaths) {
         addCandidateOrManual(p, false);
       }
 
@@ -1878,6 +2048,12 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
           for (const ap of globalVerifyRes.abortedPaths) {
             addConcurrentConflict(ap);
           }
+          for (const mp of globalVerifyRes.manualReviewPaths) {
+            manualReviewSet.add(mp);
+          }
+          for (const sp of globalVerifyRes.staleRejectedPaths) {
+            manualReviewSet.add(sp);
+          }
           finalRetryPaths = globalVerifyRes.safeToDeletePaths;
         }
       }
@@ -1952,16 +2128,22 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
           ? 'STORAGE_CLEANUP_MANUAL_REVIEW_REQUIRED'
           : 'STORAGE_CLEANUP_PARTIAL';
 
+      const effectiveWarning = !recordRes.recorded
+        ? 'Storage deletion executed, but recording the cleanup result failed; reservations remain blocked indefinitely in manual review and cannot be released.'
+        : finalWarning;
+
       sendJson(res, 200, {
         ok: true,
         success: true,
         idempotent: false,
         code: responseCode,
         message:
-          finalStatus === 'completed'
+          finalStatus === 'completed' && recordRes.recorded
             ? 'Pending storage cleanup completed successfully.'
+            : !recordRes.recorded
+            ? 'Storage cleanup ran, but persisting the cleanup result failed; reservations remain blocked indefinitely until operator verification.'
             : finalStatus === 'manual_review_required'
-            ? 'Verified exclusive storage objects were cleaned up; unverified objects were preserved for manual review.'
+            ? 'Unconfirmed or ambiguous storage objects were quarantined for manual review indefinitely.'
             : 'Storage cleanup retried, though some objects remain pending retry.',
         websiteId,
         cleanupStatus: finalStatus,
@@ -1970,8 +2152,9 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
         manualReviewRequired: finalManualRequired,
         manualReviewAssetPaths: finalManualArr,
         preservedReferencedAssetPaths: finalPreservedArr,
+        ...(recordRes.recorded ? {} : { storageCleanupRecordingFailed: true }),
         ...(concurrentConflicts.length > 0 ? { concurrentReferenceConflicts: concurrentConflicts } : {}),
-        ...(finalWarning ? { storageCleanupWarning: finalWarning } : {}),
+        ...(effectiveWarning ? { storageCleanupWarning: effectiveWarning } : {}),
       });
       return;
     }
@@ -2004,7 +2187,7 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
     const nowIso = new Date().toISOString();
 
     if (action === 'suspend') {
-      const patchResp = await fetch(
+      const patchResp = await fetchWithTimeout(
         `${env.supabaseUrl}/rest/v1/subscribed_websites?id=eq.${encodeURIComponent(websiteId)}`,
         {
           method: 'PATCH',
@@ -2014,7 +2197,8 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
             deployment_status: 'suspended',
             updated_at: nowIso,
           }),
-        }
+        },
+        12_000
       );
 
       if (!patchResp.ok) {
@@ -2025,29 +2209,46 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
         return;
       }
 
-      const auditResp = await fetch(`${env.supabaseUrl}/rest/v1/website_lifecycle_audit_logs`, {
-        method: 'POST',
-        headers: { ...serviceHeaders, Prefer: 'return=representation' },
-        body: JSON.stringify({
-          website_id: websiteId,
-          admin_id: callerId,
-          action: 'suspend',
-          reason,
-          verified_payment_request_id: null,
-          previous_status: site.status || null,
-          new_status: 'suspended',
-          previous_deployment_status: site.deployment_status || null,
-          new_deployment_status: 'suspended',
-          payment_status_snapshot: site.payment_status || null,
-          previous_period_end: site.current_period_end || null,
-          new_period_end: site.current_period_end || null,
-        }),
-      });
-      let auditLogId: string | undefined;
-      if (auditResp.ok) {
-        const auditRows = (await auditResp.json()) as Array<{ id?: string }>;
-        auditLogId = auditRows?.[0]?.id;
+      const patchedRows = (await patchResp.json().catch(() => null)) as unknown[] | null;
+      if (!Array.isArray(patchedRows) || patchedRows.length !== 1) {
+        sendJson(res, 409, {
+          code: 'NOT_FOUND',
+          error: 'Target website was not found or was modified concurrently.',
+        });
+        return;
       }
+
+      const auditResp = await fetchWithTimeout(
+        `${env.supabaseUrl}/rest/v1/website_lifecycle_audit_logs`,
+        {
+          method: 'POST',
+          headers: { ...serviceHeaders, Prefer: 'return=representation' },
+          body: JSON.stringify({
+            website_id: websiteId,
+            admin_id: callerId,
+            action: 'suspend',
+            reason,
+            verified_payment_request_id: null,
+            previous_status: site.status || null,
+            new_status: 'suspended',
+            previous_deployment_status: site.deployment_status || null,
+            new_deployment_status: 'suspended',
+            payment_status_snapshot: site.payment_status || null,
+            previous_period_end: site.current_period_end || null,
+            new_period_end: site.current_period_end || null,
+          }),
+        },
+        12_000
+      );
+      if (!auditResp.ok) {
+        sendJson(res, 502, {
+          code: 'LIFECYCLE_AUDIT_LOG_FAILED',
+          error: 'Website was suspended, but the lifecycle audit log could not be recorded.',
+        });
+        return;
+      }
+      const auditRows = (await auditResp.json().catch(() => [])) as Array<{ id?: string }>;
+      const auditLogId = auditRows?.[0]?.id;
 
       sendJson(res, 200, {
         ok: true,
@@ -2071,12 +2272,23 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
         return;
       }
 
+      const siteOwnerId = String(site.user_id || '').trim();
+      if (!UUID_REGEX.test(siteOwnerId)) {
+        sendJson(res, 400, {
+          code: 'PAYMENT_REQUIRED',
+          error:
+            'Cannot activate or renew a website without a verified owner and approved payment request.',
+        });
+        return;
+      }
+
       // Verify approved payment exists for this website
-      const paymentCheckResp = await fetch(
+      const paymentCheckResp = await fetchWithTimeout(
         `${env.supabaseUrl}/rest/v1/payment_requests?status=eq.approved&user_id=eq.${encodeURIComponent(
-          site.user_id || ''
+          siteOwnerId
         )}&service_type=in.(website_subscription,website_package)&select=id,service_id,reviewed_at,updated_at,created_at&order=created_at.desc`,
-        { method: 'GET', headers: serviceHeaders }
+        { method: 'GET', headers: serviceHeaders },
+        12_000
       );
       if (!paymentCheckResp.ok) {
         sendJson(res, 502, {
@@ -2136,7 +2348,7 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
         patchPayload.deployment_status = 'live';
       }
 
-      const patchResp = await fetch(
+      const patchResp = await fetchWithTimeout(
         `${env.supabaseUrl}/rest/v1/subscribed_websites?id=eq.${encodeURIComponent(
           websiteId
         )}&payment_status=eq.paid`,
@@ -2144,7 +2356,8 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
           method: 'PATCH',
           headers: { ...serviceHeaders, Prefer: 'return=representation' },
           body: JSON.stringify(patchPayload),
-        }
+        },
+        12_000
       );
 
       if (!patchResp.ok) {
@@ -2155,29 +2368,47 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
         return;
       }
 
-      const auditResp = await fetch(`${env.supabaseUrl}/rest/v1/website_lifecycle_audit_logs`, {
-        method: 'POST',
-        headers: { ...serviceHeaders, Prefer: 'return=representation' },
-        body: JSON.stringify({
-          website_id: websiteId,
-          admin_id: callerId,
-          action,
-          reason,
-          verified_payment_request_id: verifiedPayment.id,
-          previous_status: site.status || null,
-          new_status: 'active',
-          previous_deployment_status: site.deployment_status || null,
-          new_deployment_status: nextDeploymentStatus,
-          payment_status_snapshot: site.payment_status || null,
-          previous_period_end: site.current_period_end || null,
-          new_period_end: nextPeriodEndIso,
-        }),
-      });
-      let auditLogId: string | undefined;
-      if (auditResp.ok) {
-        const auditRows = (await auditResp.json()) as Array<{ id?: string }>;
-        auditLogId = auditRows?.[0]?.id;
+      const patchedRows = (await patchResp.json().catch(() => null)) as unknown[] | null;
+      if (!Array.isArray(patchedRows) || patchedRows.length !== 1) {
+        sendJson(res, 409, {
+          code: 'PAYMENT_STATUS_CHANGED',
+          error:
+            'Website payment status changed concurrently and is no longer marked paid. Please refresh and verify payment.',
+        });
+        return;
       }
+
+      const auditResp = await fetchWithTimeout(
+        `${env.supabaseUrl}/rest/v1/website_lifecycle_audit_logs`,
+        {
+          method: 'POST',
+          headers: { ...serviceHeaders, Prefer: 'return=representation' },
+          body: JSON.stringify({
+            website_id: websiteId,
+            admin_id: callerId,
+            action,
+            reason,
+            verified_payment_request_id: verifiedPayment.id,
+            previous_status: site.status || null,
+            new_status: 'active',
+            previous_deployment_status: site.deployment_status || null,
+            new_deployment_status: nextDeploymentStatus,
+            payment_status_snapshot: site.payment_status || null,
+            previous_period_end: site.current_period_end || null,
+            new_period_end: nextPeriodEndIso,
+          }),
+        },
+        12_000
+      );
+      if (!auditResp.ok) {
+        sendJson(res, 502, {
+          code: 'LIFECYCLE_AUDIT_LOG_FAILED',
+          error: `Website ${action} succeeded, but the lifecycle audit log could not be recorded.`,
+        });
+        return;
+      }
+      const auditRows = (await auditResp.json().catch(() => [])) as Array<{ id?: string }>;
+      const auditLogId = auditRows?.[0]?.id;
 
       sendJson(res, 200, {
         ok: true,
@@ -2247,11 +2478,12 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
     >();
 
     if (UUID_REGEX.test(ownerUserId)) {
-      const ownerSiblingsResp = await fetch(
+      const ownerSiblingsResp = await fetchWithTimeout(
         `${env.supabaseUrl}/rest/v1/subscribed_websites?user_id=eq.${encodeURIComponent(
           ownerUserId
         )}&select=id,user_id,store_id,config`,
-        { method: 'GET', headers: serviceHeaders }
+        { method: 'GET', headers: serviceHeaders },
+        12_000
       );
       if (ownerSiblingsResp.ok) {
         const rows = (await ownerSiblingsResp.json()) as Array<{
@@ -2282,11 +2514,12 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
     }
 
     if (UUID_REGEX.test(targetStoreId)) {
-      const storeSiblingsResp = await fetch(
+      const storeSiblingsResp = await fetchWithTimeout(
         `${env.supabaseUrl}/rest/v1/subscribed_websites?store_id=eq.${encodeURIComponent(
           targetStoreId
         )}&select=id,user_id,store_id,config`,
-        { method: 'GET', headers: serviceHeaders }
+        { method: 'GET', headers: serviceHeaders },
+        12_000
       );
       if (storeSiblingsResp.ok) {
         const rows = (await storeSiblingsResp.json()) as Array<{
@@ -2319,17 +2552,19 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
 
     if (UUID_REGEX.test(targetStoreId) && UUID_REGEX.test(ownerUserId)) {
       const [targetProdsResp, targetOrdersResp, targetStoreRes] = await Promise.all([
-        fetch(
+        fetchWithTimeout(
           `${env.supabaseUrl}/rest/v1/products?store_id=eq.${encodeURIComponent(
             targetStoreId
           )}&select=id,website_id,image_url`,
-          { method: 'GET', headers: serviceHeaders }
+          { method: 'GET', headers: serviceHeaders },
+          12_000
         ),
-        fetch(
+        fetchWithTimeout(
           `${env.supabaseUrl}/rest/v1/orders?store_id=eq.${encodeURIComponent(
             targetStoreId
           )}&select=id,items`,
-          { method: 'GET', headers: serviceHeaders }
+          { method: 'GET', headers: serviceHeaders },
+          12_000
         ),
         fetchJsonAllowingMissingColumn(
           `${env.supabaseUrl}/rest/v1/stores?id=eq.${encodeURIComponent(
@@ -2383,13 +2618,15 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
     if (otherStoreIds.length > 0) {
       const otherIn = otherStoreIds.join(',');
       const [otherProdsResp, otherOrdersResp, otherStoresLogoRes] = await Promise.all([
-        fetch(
+        fetchWithTimeout(
           `${env.supabaseUrl}/rest/v1/products?store_id=in.(${otherIn})&select=id,image_url`,
-          { method: 'GET', headers: serviceHeaders }
+          { method: 'GET', headers: serviceHeaders },
+          12_000
         ),
-        fetch(
+        fetchWithTimeout(
           `${env.supabaseUrl}/rest/v1/orders?store_id=in.(${otherIn})&select=id,items`,
-          { method: 'GET', headers: serviceHeaders }
+          { method: 'GET', headers: serviceHeaders },
+          12_000
         ),
         fetchJsonAllowingMissingColumn(
           `${env.supabaseUrl}/rest/v1/stores?id=in.(${otherIn})&select=id,logo_url`,
@@ -2434,91 +2671,42 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
     const deleteReason =
       reason || 'Permanent admin deletion of website and exclusively associated store data';
 
-    // Execute SINGLE ATOMIC PostgreSQL transaction via RPC.
-    // Never silently fall back to non-atomic partial deletes if RPC fails or is absent.
-    const rpcController = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const rpcTimeoutId = rpcController ? setTimeout(() => rpcController.abort(), 25_000) : null;
-    let rpcResp: Response;
-    try {
-      rpcResp = await fetch(
-        `${env.supabaseUrl}/rest/v1/rpc/admin_permanently_delete_website`,
-        {
-          method: 'POST',
-          headers: serviceHeaders,
-          body: JSON.stringify({
-            p_website_id: websiteId,
-            p_admin_id: callerId,
-            p_confirm_subdomain: confirmSubdomain,
-            p_reason: deleteReason,
-          }),
-          ...(rpcController ? { signal: rpcController.signal } : {}),
-        }
-      );
-    } catch (rpcErr: unknown) {
-      const classified = classifyDeleteRpcFailure({
-        thrownError: rpcErr,
-        message: rpcErr instanceof Error ? rpcErr.message : String(rpcErr || ''),
-      });
-      logSafeAdminDeleteRpcError({
-        websiteId,
-        projectRef: env.projectRef,
-        pgCode:
-          rpcErr && typeof rpcErr === 'object' && 'code' in rpcErr
-            ? String((rpcErr as { code?: unknown }).code || '')
-            : null,
-        classifiedCode: classified.code,
-        rawMessage: rpcErr instanceof Error ? rpcErr.message : String(rpcErr || ''),
-      });
-      sendJson(res, classified.httpStatus, {
-        code: classified.code,
-        error: classified.error,
-      });
-      return;
-    } finally {
-      if (rpcTimeoutId) clearTimeout(rpcTimeoutId);
-    }
+    // Execute SINGLE ATOMIC PostgreSQL transaction via dedicated server-side service-role Supabase client.
+    // Never uses the caller's user JWT for RPC execution and never falls back to non-atomic partial deletes.
+    let capturedRpcThrownError: unknown = null;
+    const supabaseAdmin = createServiceRoleSupabaseClient(env.supabaseUrl, env.serviceRoleKey, {
+      timeoutMs: 25_000,
+      onThrownError: (err) => {
+        capturedRpcThrownError = err;
+      },
+    });
 
-    if (!rpcResp.ok) {
-      const rawErrText = await rpcResp.text().catch(() => '');
-      let errBody: {
-        code?: string;
-        message?: string;
-        details?: string | null;
-        hint?: string | null;
-      } | null = null;
-      if (rawErrText) {
-        try {
-          const parsedErr = JSON.parse(rawErrText);
-          if (parsedErr && typeof parsedErr === 'object' && !Array.isArray(parsedErr)) {
-            errBody = parsedErr as {
-              code?: string;
-              message?: string;
-              details?: string | null;
-              hint?: string | null;
-            };
-          }
-        } catch {
-          errBody = { message: rawErrText };
-        }
-      }
+    const rpcCallRes = await supabaseAdmin.schema('public').rpc('admin_permanently_delete_website', {
+      p_website_id: websiteId,
+      p_admin_id: callerId,
+      p_confirm_subdomain: confirmSubdomain,
+      p_reason: deleteReason,
+    });
 
-      const pgCode = errBody?.code ? String(errBody.code) : '';
-      const rawMessage = errBody?.message ? String(errBody.message) : rawErrText;
-      const rawDetails = errBody?.details ? String(errBody.details) : '';
-      const rawHint = errBody?.hint ? String(errBody.hint) : '';
+    if (rpcCallRes.error) {
+      const pgCode = rpcCallRes.error.code ? String(rpcCallRes.error.code) : '';
+      const rawMessage = rpcCallRes.error.message ? String(rpcCallRes.error.message) : '';
+      const rawDetails = rpcCallRes.error.details ? String(rpcCallRes.error.details) : '';
+      const rawHint = rpcCallRes.error.hint ? String(rpcCallRes.error.hint) : '';
 
       const classified = classifyDeleteRpcFailure({
-        httpStatus: rpcResp.status,
+        httpStatus: rpcCallRes.status,
         code: pgCode,
         message: rawMessage,
         details: rawDetails,
         hint: rawHint,
+        ...(capturedRpcThrownError ? { thrownError: capturedRpcThrownError } : {}),
       });
 
       logSafeAdminDeleteRpcError({
         websiteId,
         projectRef: env.projectRef,
-        httpStatus: rpcResp.status,
+        httpStatus: rpcCallRes.status,
         pgCode: pgCode || null,
         classifiedCode: classified.code,
         rawMessage,
@@ -2533,7 +2721,7 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
       return;
     }
 
-    const rpcResult = (await rpcResp.json().catch(() => null)) as {
+    const rpcResult = (rpcCallRes.data ?? null) as {
       success?: unknown;
       code?: unknown;
       message?: unknown;
@@ -2892,6 +3080,12 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
           for (const ap of verifyRes.abortedPaths) {
             addConcurrentConflict(ap);
           }
+          for (const mp of verifyRes.manualReviewPaths) {
+            recordManualReviewIfNotProtected(mp);
+          }
+          for (const sp of verifyRes.staleRejectedPaths) {
+            recordManualReviewIfNotProtected(sp);
+          }
           finalExclusiveAssetPaths = verifyRes.safeToDeletePaths;
         }
       }
@@ -2972,6 +3166,10 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
 
     const preservedReferencedAssetPaths = Array.from(protectedAssetPaths);
 
+    const effectiveDeleteWarning = !recordRes.recorded
+      ? 'Database deletion committed, and Storage cleanup ran, but recording the cleanup result failed; reservations remain blocked indefinitely in manual review and cannot be released.'
+      : storageCleanup.warning;
+
     sendJson(res, 200, {
       ok: true,
       success: true,
@@ -2995,12 +3193,13 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
       manualReviewRequired,
       manualReviewAssetPaths,
       preservedReferencedAssetPaths,
+      ...(recordRes.recorded ? {} : { storageCleanupRecordingFailed: true }),
       ...(concurrentReferenceConflicts.length > 0
         ? { concurrentReferenceConflicts }
         : {}),
       ...(storageCleanup.failedPaths.length > 0 ? { failedStoragePaths: storageCleanup.failedPaths } : {}),
       ...(storageCleanupSkipped ? { storageCleanupSkipped: true } : {}),
-      ...(storageCleanup.warning ? { storageCleanupWarning: storageCleanup.warning } : {}),
+      ...(effectiveDeleteWarning ? { storageCleanupWarning: effectiveDeleteWarning } : {}),
       auditLogId: typeof rpcResult.auditLogId === 'string' ? rpcResult.auditLogId : undefined,
       subdomain: actualSubdomain,
       businessName: site.business_name || actualSubdomain,
