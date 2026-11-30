@@ -1378,6 +1378,9 @@ async function recordStorageCleanupResultBestEffort(
   recorded: boolean;
   lateConcurrentReferencePaths: string[];
   deletedObjectsCount?: number;
+  cleanupStatus?: 'pending' | 'partial_failed' | 'manual_review_required' | 'completed' | 'skipped';
+  manualReviewRequired?: boolean;
+  manualReviewPaths?: string[];
 }> {
   try {
     const resp = await fetchWithTimeout(
@@ -1413,6 +1416,9 @@ async function recordStorageCleanupResultBestEffort(
     const payload = (await resp.json().catch(() => null)) as {
       lateConcurrentReferencePaths?: unknown;
       deletedObjectsCount?: unknown;
+      cleanupStatus?: unknown;
+      manualReviewRequired?: unknown;
+      manualReviewPaths?: unknown;
     } | null;
     const lateConcurrentReferencePaths = Array.isArray(payload?.lateConcurrentReferencePaths)
       ? payload.lateConcurrentReferencePaths.filter(
@@ -1423,10 +1429,32 @@ async function recordStorageCleanupResultBestEffort(
       typeof payload?.deletedObjectsCount === 'number'
         ? payload.deletedObjectsCount
         : undefined;
+    const rawStatus =
+      typeof payload?.cleanupStatus === 'string' ? payload.cleanupStatus.trim().toLowerCase() : '';
+    const cleanupStatus =
+      rawStatus === 'pending' ||
+      rawStatus === 'partial_failed' ||
+      rawStatus === 'manual_review_required' ||
+      rawStatus === 'completed' ||
+      rawStatus === 'skipped'
+        ? rawStatus
+        : undefined;
+    const manualReviewRequired =
+      typeof payload?.manualReviewRequired === 'boolean'
+        ? payload.manualReviewRequired
+        : undefined;
+    const manualReviewPaths = Array.isArray(payload?.manualReviewPaths)
+      ? payload.manualReviewPaths.filter(
+          (p): p is string => typeof p === 'string' && p.trim().length > 0
+        )
+      : undefined;
     return {
       recorded: true,
       lateConcurrentReferencePaths,
       ...(deletedObjectsCount !== undefined ? { deletedObjectsCount } : {}),
+      ...(cleanupStatus !== undefined ? { cleanupStatus } : {}),
+      ...(manualReviewRequired !== undefined ? { manualReviewRequired } : {}),
+      ...(manualReviewPaths !== undefined ? { manualReviewPaths } : {}),
     };
   } catch {
     // Non-fatal if outbox helper RPC is not yet installed or unreachable
@@ -1934,7 +1962,8 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
 
       for (const p of existingManualPaths) {
         if (typeof p === 'string') {
-          addCandidateOrManual(p, false);
+          const normalized = extractWebsiteAssetPath(p) ?? p;
+          addCandidateOrManual(normalized, false);
         }
       }
 
@@ -1948,18 +1977,6 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
       );
       if (siteListRes.hadError) listHadError = true;
       for (const p of listedSitePaths) {
-        addCandidateOrManual(p, false);
-      }
-
-      const listedGeneralPaths = new Set<string>();
-      const generalListRes = await listStorageObjectsRecursively(
-        env.supabaseUrl,
-        serviceHeaders,
-        `${jobOwnerId}/general`,
-        listedGeneralPaths
-      );
-      if (generalListRes.hadError) listHadError = true;
-      for (const p of listedGeneralPaths) {
         addCandidateOrManual(p, false);
       }
 
@@ -2121,16 +2138,30 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
       }
       const finalPreservedArr = Array.from(preservedRefSet);
 
+      const effectiveStatus =
+        recordRes.recorded && recordRes.cleanupStatus ? recordRes.cleanupStatus : finalStatus;
+      const effectiveManualArr =
+        recordRes.recorded && Array.isArray(recordRes.manualReviewPaths)
+          ? recordRes.manualReviewPaths
+          : finalManualArr;
+      const effectiveManualRequired =
+        recordRes.recorded && typeof recordRes.manualReviewRequired === 'boolean'
+          ? recordRes.manualReviewRequired
+          : finalManualRequired || effectiveManualArr.length > 0;
+
       const responseCode =
-        finalStatus === 'completed'
+        effectiveStatus === 'completed'
           ? 'STORAGE_CLEANUP_COMPLETED'
-          : finalStatus === 'manual_review_required'
+          : effectiveStatus === 'manual_review_required'
           ? 'STORAGE_CLEANUP_MANUAL_REVIEW_REQUIRED'
           : 'STORAGE_CLEANUP_PARTIAL';
 
       const effectiveWarning = !recordRes.recorded
         ? 'Storage deletion executed, but recording the cleanup result failed; reservations remain blocked indefinitely in manual review and cannot be released.'
-        : finalWarning;
+        : finalWarning ||
+          (effectiveManualRequired
+            ? 'One or more storage objects could not be proven exclusive and were preserved for manual review.'
+            : undefined);
 
       sendJson(res, 200, {
         ok: true,
@@ -2138,19 +2169,19 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
         idempotent: false,
         code: responseCode,
         message:
-          finalStatus === 'completed' && recordRes.recorded
+          effectiveStatus === 'completed' && recordRes.recorded
             ? 'Pending storage cleanup completed successfully.'
             : !recordRes.recorded
             ? 'Storage cleanup ran, but persisting the cleanup result failed; reservations remain blocked indefinitely until operator verification.'
-            : finalStatus === 'manual_review_required'
+            : effectiveStatus === 'manual_review_required'
             ? 'Unconfirmed or ambiguous storage objects were quarantined for manual review indefinitely.'
             : 'Storage cleanup retried, though some objects remain pending retry.',
         websiteId,
-        cleanupStatus: finalStatus,
+        cleanupStatus: effectiveStatus,
         deletedStorageObjects: retryResult.deletedCount,
         failedStoragePaths: retryResult.failedPaths,
-        manualReviewRequired: finalManualRequired,
-        manualReviewAssetPaths: finalManualArr,
+        manualReviewRequired: effectiveManualRequired,
+        manualReviewAssetPaths: effectiveManualArr,
         preservedReferencedAssetPaths: finalPreservedArr,
         ...(recordRes.recorded ? {} : { storageCleanupRecordingFailed: true }),
         ...(concurrentConflicts.length > 0 ? { concurrentReferenceConflicts: concurrentConflicts } : {}),
