@@ -4,7 +4,11 @@ import { useApp } from '../../context/AppContext';
 import { useLanguage, usePageSeo } from '../../context/LanguageContext';
 import {
   SubscribedWebsite,
+  WebsiteBlogConfig,
+  WebsiteBlogPost,
+  WebsiteBlogPostDraftInput,
   WebsiteProductItem,
+  WebsiteSectionConfig,
   WebsiteThemeSettings,
 } from '../../types';
 import { WebsitePreviewRenderer } from '../../components/website/WebsitePreviewRenderer';
@@ -19,6 +23,7 @@ import {
 import {
   ArrowRight,
   ArrowLeft,
+  BookOpen,
   CheckCircle2,
   AlertCircle,
   Smartphone,
@@ -59,8 +64,12 @@ export const CreateWebsitePage: React.FC = () => {
     deleteProduct,
     websiteSubscriptionPlan,
     subscribedWebsites,
+    websiteBlogPosts,
     createSubscribedWebsite,
     updateSubscribedWebsite,
+    createWebsiteBlogPost,
+    updateWebsiteBlogPost,
+    deleteWebsiteBlogPost,
     uploadWebsiteAsset,
     removeWebsiteAsset,
     checkSubdomainAvailability,
@@ -77,8 +86,8 @@ export const CreateWebsitePage: React.FC = () => {
     description: cw.seoDescription,
   });
 
-  // Wizard Step
-  const [step, setStep] = useState<1 | 2 | 3 | 4 | 5>(1);
+  // Wizard Step (1: Category, 2: Info, 3: Products, 4: Blog Optional, 5: Design & Preview, 6: Payment)
+  const [step, setStep] = useState<1 | 2 | 3 | 4 | 5 | 6>(1);
 
   // Search & Filter for Step 1 Categories
   const [categorySearch, setCategorySearch] = useState('');
@@ -168,7 +177,8 @@ export const CreateWebsitePage: React.FC = () => {
     }
   }, [user?.email]);
 
-  // Initial Products / Offerings
+  // Initial Products / Offerings (can be skipped cleanly when merchant wants Blog-only)
+  const [skipProducts, setSkipProducts] = useState(false);
   const [items, setItems] = useState<WebsiteProductItem[]>([
     {
       id: '1',
@@ -187,6 +197,15 @@ export const CreateWebsitePage: React.FC = () => {
       isVisible: true,
     },
   ]);
+
+  // Optional Blog Configuration & Draft Posts
+  const [isBlogEnabled, setIsBlogEnabled] = useState(false);
+  const [blogTitle, setBlogTitle] = useState('');
+  const [blogDescription, setBlogDescription] = useState('');
+  const [blogCoverUrl, setBlogCoverUrl] = useState('');
+  const [draftBlogPosts, setDraftBlogPosts] = useState<
+    Array<WebsiteBlogPostDraftInput & { tempId: string }>
+  >([]);
 
   // Preview Mode
   const [previewDevice, setPreviewDevice] = useState<'desktop' | 'mobile'>('desktop');
@@ -317,7 +336,7 @@ export const CreateWebsitePage: React.FC = () => {
 
   const handleAssetFileUpload = async (
     file: File | undefined,
-    folder: 'logos' | 'heroes' | 'products',
+    folder: 'logos' | 'heroes' | 'products' | 'blog',
     key: string,
     onUploaded: (url: string) => void
   ) => {
@@ -451,6 +470,120 @@ export const CreateWebsitePage: React.FC = () => {
     setItems((prev) => prev.map((item) => (item.id === id ? { ...item, [field]: value } : item)));
   };
 
+  const handleAddDraftBlogPost = () => {
+    setIsBlogEnabled(true);
+    setDraftBlogPosts((prev) => [
+      ...prev,
+      {
+        tempId: `bp-${Date.now()}-${prev.length}`,
+        title: '',
+        category: '',
+        content: '',
+        coverImageUrl: '',
+        status: 'published',
+      },
+    ]);
+  };
+
+  const handleUpdateDraftBlogPost = (
+    tempId: string,
+    field: 'title' | 'category' | 'content' | 'coverImageUrl',
+    value: string
+  ) => {
+    setDraftBlogPosts((prev) =>
+      prev.map((post) => (post.tempId === tempId ? { ...post, [field]: value } : post))
+    );
+  };
+
+  const handleRemoveDraftBlogPost = (tempId: string) => {
+    setDraftBlogPosts((prev) => prev.filter((post) => post.tempId !== tempId));
+  };
+
+  const activeProductsForSite: WebsiteProductItem[] = skipProducts ? [] : items;
+
+  const validDraftBlogPosts = draftBlogPosts.filter((p) => p.title.trim().length > 0);
+
+  const resolvedBlogConfig: WebsiteBlogConfig | undefined = isBlogEnabled
+    ? {
+        enabled: true,
+        title: blogTitle.trim() || `${businessName.trim() || 'Our Business'} Blog`,
+        description: blogDescription.trim(),
+        coverImageUrl: blogCoverUrl.trim() || undefined,
+      }
+    : undefined;
+
+  const nowPreviewIso = new Date().toISOString();
+  const previewBlogPosts: WebsiteBlogPost[] = isBlogEnabled
+    ? validDraftBlogPosts.map((post, idx) => ({
+        id: post.tempId,
+        websiteId: createdSiteId || 'wizard-preview',
+        userId: user?.id || 'preview',
+        title: post.title.trim(),
+        slug: post.title
+          .trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-+|-+$/g, '') || `post-${idx + 1}`,
+        content: post.content.trim(),
+        coverImageUrl: post.coverImageUrl?.trim() || undefined,
+        category: post.category?.trim() || 'General',
+        status: 'published',
+        publishedAt: nowPreviewIso,
+        createdAt: nowPreviewIso,
+        updatedAt: nowPreviewIso,
+      }))
+    : [];
+
+  const wizardSectionsOverride: WebsiteSectionConfig[] | undefined =
+    skipProducts || isBlogEnabled
+      ? [
+          {
+            id: 'sec-hero',
+            type: 'hero',
+            title: headline,
+            subtitle: subheadline,
+            ctaText: heroCtaText,
+            ctaLink: heroCtaLink,
+            enabled: true,
+            order: 0,
+          },
+          {
+            id: 'sec-about',
+            type: 'about',
+            title: 'About Our Business',
+            content: aboutText,
+            enabled: true,
+            order: 1,
+          },
+          {
+            id: 'sec-products',
+            type: 'products',
+            title: selectedCategory.itemTypeLabel || 'Featured Offerings',
+            enabled: !skipProducts,
+            order: 2,
+          },
+          ...(isBlogEnabled
+            ? [
+                {
+                  id: 'sec-blog',
+                  type: 'blog' as const,
+                  title: resolvedBlogConfig?.title || 'Blog & Stories',
+                  subtitle: resolvedBlogConfig?.description,
+                  enabled: true,
+                  order: 3,
+                },
+              ]
+            : []),
+          {
+            id: 'sec-contact',
+            type: 'contact',
+            title: 'Contact & Visit Us',
+            enabled: true,
+            order: isBlogEnabled ? 4 : 3,
+          },
+        ]
+      : undefined;
+
   const themeSettings: WebsiteThemeSettings = {
     primaryColor: brandColor,
     fontStyle,
@@ -484,7 +617,10 @@ export const CreateWebsitePage: React.FC = () => {
     whatsappNumber: whatsappNumber.trim(),
     address: address.trim(),
     socialLinks: cleanSocialLinks,
-    servicesOrProducts: items,
+    servicesOrProducts: activeProductsForSite,
+    sections: wizardSectionsOverride,
+    blogConfig: resolvedBlogConfig,
+    blogPosts: previewBlogPosts,
     themeSettings,
     planName: 'GoAMAAS Website',
     monthlyFee: websiteSubscriptionPlan.priceMonthly,
@@ -517,10 +653,25 @@ export const CreateWebsitePage: React.FC = () => {
       return;
     }
 
-    for (let i = 0; i < items.length; i++) {
-      if (!items[i].name.trim()) {
-        showToast(cw.toasts.itemNeedsName(i + 1), 'warning');
-        setStep(3);
+    if (!skipProducts) {
+      for (let i = 0; i < items.length; i++) {
+        if (!items[i].name.trim()) {
+          showToast(cw.toasts.itemNeedsName(i + 1), 'warning');
+          setStep(3);
+          return;
+        }
+      }
+    }
+
+    if (isBlogEnabled) {
+      const hasIncompletePost = draftBlogPosts.some(
+        (p) =>
+          !p.title.trim() &&
+          Boolean(p.content.trim() || p.category?.trim() || p.coverImageUrl?.trim())
+      );
+      if (hasIncompletePost) {
+        showToast(cw.blogStep.postNeedsTitle, 'warning');
+        setStep(4);
         return;
       }
     }
@@ -533,6 +684,29 @@ export const CreateWebsitePage: React.FC = () => {
         .toLowerCase()
         .replace(/^https?:\/\//, '')
         .replace(/\/.*$/, '');
+
+      const persistedBlogConfig: WebsiteBlogConfig = isBlogEnabled
+        ? {
+            enabled: true,
+            title: blogTitle.trim() || `${businessName.trim()} Blog`,
+            description: blogDescription.trim(),
+            coverImageUrl: blogCoverUrl.trim() || undefined,
+          }
+        : {
+            enabled: false,
+            title: '',
+            description: '',
+          };
+
+      const preparedInitialBlogPosts: WebsiteBlogPostDraftInput[] = isBlogEnabled
+        ? validDraftBlogPosts.map((p) => ({
+            title: p.title.trim(),
+            category: p.category?.trim() || undefined,
+            content: p.content.trim(),
+            coverImageUrl: p.coverImageUrl?.trim() || undefined,
+            status: 'published' as const,
+          }))
+        : [];
 
       if (createdSiteId) {
         const updateRes = await updateSubscribedWebsite(createdSiteId, {
@@ -554,7 +728,9 @@ export const CreateWebsitePage: React.FC = () => {
           headline: headline.trim(),
           subheadline: subheadline.trim(),
           aboutText: aboutText.trim(),
-          servicesOrProducts: items,
+          servicesOrProducts: activeProductsForSite,
+          ...(wizardSectionsOverride ? { sections: wizardSectionsOverride } : {}),
+          blogConfig: persistedBlogConfig,
           socialLinks: cleanSocialLinks,
           themeSettings,
         });
@@ -568,7 +744,7 @@ export const CreateWebsitePage: React.FC = () => {
           .filter((p) => p.websiteId === createdSiteId)
           .slice()
           .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
-        const validItems = items.filter((it) => it.name?.trim());
+        const validItems = activeProductsForSite.filter((it) => it.name?.trim());
 
         for (let idx = 0; idx < validItems.length; idx++) {
           const item = validItems[idx];
@@ -612,7 +788,40 @@ export const CreateWebsitePage: React.FC = () => {
           await deleteProduct(existingSiteProducts[extraIdx].id);
         }
 
-        setStep(5);
+        // Keep website_blog_posts rows in sync if the user returned to Step 4 to edit posts
+        const existingSiteBlogPosts = websiteBlogPosts
+          .filter((bp) => bp.websiteId === createdSiteId)
+          .slice()
+          .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+
+        for (let idx = 0; idx < preparedInitialBlogPosts.length; idx++) {
+          const draftPost = preparedInitialBlogPosts[idx];
+          const existingPost = existingSiteBlogPosts[idx];
+          if (existingPost) {
+            await updateWebsiteBlogPost(existingPost.id, {
+              title: draftPost.title,
+              category: draftPost.category || '',
+              content: draftPost.content,
+              coverImageUrl: draftPost.coverImageUrl || '',
+              status: 'published',
+            });
+          } else {
+            await createWebsiteBlogPost({
+              websiteId: createdSiteId,
+              title: draftPost.title,
+              category: draftPost.category,
+              content: draftPost.content,
+              coverImageUrl: draftPost.coverImageUrl,
+              status: 'published',
+            });
+          }
+        }
+
+        for (let extraIdx = preparedInitialBlogPosts.length; extraIdx < existingSiteBlogPosts.length; extraIdx++) {
+          await deleteWebsiteBlogPost(existingSiteBlogPosts[extraIdx].id);
+        }
+
+        setStep(6);
         return;
       }
 
@@ -648,7 +857,10 @@ export const CreateWebsitePage: React.FC = () => {
         headline: headline.trim(),
         subheadline: subheadline.trim(),
         aboutText: aboutText.trim(),
-        servicesOrProducts: items,
+        servicesOrProducts: activeProductsForSite,
+        sections: wizardSectionsOverride,
+        blogConfig: persistedBlogConfig,
+        initialBlogPosts: preparedInitialBlogPosts,
         whatsappNumber: whatsappNumber.trim(),
         socialLinks: cleanSocialLinks,
         themeSettings,
@@ -663,7 +875,7 @@ export const CreateWebsitePage: React.FC = () => {
       if (savedSite.subdomain && savedSite.subdomain !== subdomain) {
         setSubdomain(savedSite.subdomain);
       }
-      setStep(5);
+      setStep(6);
     } catch (err: unknown) {
       console.error('Failed to create website draft:', err);
       const message =
@@ -738,8 +950,8 @@ export const CreateWebsitePage: React.FC = () => {
 
         {/* Wizard Progress Stepper */}
         <div className="p-3 sm:p-4 rounded-2xl bg-slate-50/80 dark:bg-[#111827] border border-slate-200/90 dark:border-slate-800">
-          <div className="flex items-center justify-between max-w-3xl mx-auto text-xs font-semibold gap-1">
-            {[1, 2, 3, 4, 5].map((num) => {
+          <div className="flex items-center justify-between max-w-4xl mx-auto text-xs font-semibold gap-1 overflow-x-auto">
+            {[1, 2, 3, 4, 5, 6].map((num) => {
               const label = cw.steps[num - 1];
               const isCurrent = step === num;
               const isDone = step > num;
@@ -748,7 +960,7 @@ export const CreateWebsitePage: React.FC = () => {
                   key={num}
                   type="button"
                   onClick={() => {
-                    if (num <= step) setStep(num as 1 | 2 | 3 | 4 | 5);
+                    if (num <= step) setStep(num as 1 | 2 | 3 | 4 | 5 | 6);
                   }}
                   className={`min-h-[38px] flex items-center gap-2 py-1.5 px-2.5 rounded-xl transition-colors whitespace-nowrap ${
                     isCurrent
@@ -781,7 +993,7 @@ export const CreateWebsitePage: React.FC = () => {
           <div className="space-y-7">
             <div className="text-center max-w-2xl mx-auto space-y-2">
               <p className="text-xs font-semibold text-blue-600 dark:text-blue-400">
-                {cw.stepOf(1, 5)}
+                {cw.stepOf(1, 6)}
               </p>
               <h1 className="text-2xl sm:text-4xl font-extrabold text-slate-950 dark:text-white tracking-tight text-balance">
                 {cw.step1.title}
@@ -868,7 +1080,7 @@ export const CreateWebsitePage: React.FC = () => {
           <div className="space-y-6 max-w-2xl mx-auto">
             <div className="text-center space-y-2">
               <p className="text-xs font-semibold text-blue-600 dark:text-blue-400">
-                {cw.stepOf(2, 5)} · {localizedSelectedCat.label}
+                {cw.stepOf(2, 6)} · {localizedSelectedCat.label}
               </p>
               <h2 className="text-2xl sm:text-3xl font-bold text-slate-950 dark:text-white tracking-tight">
                 {cw.step2.title}
@@ -1142,7 +1354,7 @@ export const CreateWebsitePage: React.FC = () => {
           <div className="space-y-6 max-w-3xl mx-auto">
             <div className="text-center space-y-2">
               <p className="text-xs font-semibold text-blue-600 dark:text-blue-400">
-                {cw.stepOf(3, 5)} · {localizedSelectedCat.label}
+                {cw.stepOf(3, 6)} · {localizedSelectedCat.label}
               </p>
               <h2 className="text-2xl sm:text-3xl font-bold text-slate-950 dark:text-white tracking-tight">
                 {cw.step3.title(localizedSelectedCat.itemTypeLabel)}
@@ -1150,131 +1362,171 @@ export const CreateWebsitePage: React.FC = () => {
               <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
                 {cw.step3.subtitle}
               </p>
+              <div className="pt-1 flex justify-center">
+                {skipProducts ? (
+                  <button
+                    type="button"
+                    onClick={() => setSkipProducts(false)}
+                    className="min-h-[36px] px-4 py-1.5 rounded-xl border border-blue-200 dark:border-blue-800 bg-blue-50/70 dark:bg-blue-950/30 text-blue-700 dark:text-blue-300 text-xs font-semibold hover:bg-blue-100/80 dark:hover:bg-blue-950/50 transition-colors cursor-pointer"
+                  >
+                    {cw.step3.resumeProducts}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSkipProducts(true);
+                      setStep(4);
+                    }}
+                    className="min-h-[36px] px-4 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                  >
+                    {cw.step3.skipForBlogOnly}
+                  </button>
+                )}
+              </div>
             </div>
 
-            <div className="space-y-4">
-              {items.map((item, idx) => (
-                <div
-                  key={item.id}
-                  className="p-5 sm:p-6 rounded-2xl bg-slate-50/70 dark:bg-slate-900/70 border border-slate-200/90 dark:border-slate-800 space-y-4"
+            {skipProducts ? (
+              <div className="p-6 sm:p-8 rounded-2xl bg-slate-50/80 dark:bg-slate-900/70 border border-slate-200/90 dark:border-slate-800 text-center space-y-3">
+                <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                  {cw.step3.productsSkippedTitle}
+                </h3>
+                <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 max-w-md mx-auto leading-relaxed">
+                  {cw.step3.productsSkippedDesc}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setSkipProducts(false)}
+                  className="min-h-[40px] px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"
                 >
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-blue-600 dark:text-blue-400 font-mono tabular-nums">
-                      {cw.step3.itemNumber(idx + 1)}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => handleRemoveItem(item.id)}
-                      className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer"
-                      title={cw.step3.removeItemTitle}
-                      aria-label={cw.step3.removeItemTitle}
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
-                    <div className="sm:col-span-2">
-                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                        {cw.step3.itemNameLabel}
-                      </label>
-                      <input
-                        type="text"
-                        value={item.name}
-                        onChange={(e) => handleUpdateItem(item.id, 'name', e.target.value)}
-                        className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs sm:text-sm font-semibold"
-                      />
+                  {cw.step3.resumeProducts}
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {items.map((item, idx) => (
+                  <div
+                    key={item.id}
+                    className="p-5 sm:p-6 rounded-2xl bg-slate-50/70 dark:bg-slate-900/70 border border-slate-200/90 dark:border-slate-800 space-y-4"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-blue-600 dark:text-blue-400 font-mono tabular-nums">
+                        {cw.step3.itemNumber(idx + 1)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveItem(item.id)}
+                        className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer"
+                        title={cw.step3.removeItemTitle}
+                        aria-label={cw.step3.removeItemTitle}
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
                     </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                      <div className="sm:col-span-2">
+                        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                          {cw.step3.itemNameLabel}
+                        </label>
+                        <input
+                          type="text"
+                          value={item.name}
+                          onChange={(e) => handleUpdateItem(item.id, 'name', e.target.value)}
+                          className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs sm:text-sm font-semibold"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                          {cw.step3.priceLabel}
+                        </label>
+                        <input
+                          type="text"
+                          value={item.price || ''}
+                          onChange={(e) => handleUpdateItem(item.id, 'price', e.target.value)}
+                          placeholder="৳1,850"
+                          className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs sm:text-sm font-mono font-bold tabular-nums"
+                        />
+                      </div>
+                    </div>
+
                     <div>
                       <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                        {cw.step3.priceLabel}
+                        {cw.step3.descLabel}
                       </label>
-                      <input
-                        type="text"
-                        value={item.price || ''}
-                        onChange={(e) => handleUpdateItem(item.id, 'price', e.target.value)}
-                        placeholder="৳1,850"
-                        className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs sm:text-sm font-mono font-bold tabular-nums"
+                      <textarea
+                        rows={2}
+                        value={item.description}
+                        onChange={(e) => handleUpdateItem(item.id, 'description', e.target.value)}
+                        className="w-full px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs sm:text-sm leading-relaxed"
                       />
                     </div>
-                  </div>
 
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      {cw.step3.descLabel}
-                    </label>
-                    <textarea
-                      rows={2}
-                      value={item.description}
-                      onChange={(e) => handleUpdateItem(item.id, 'description', e.target.value)}
-                      className="w-full px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs sm:text-sm leading-relaxed"
-                    />
+                    {/* Product Image Upload */}
+                    <div className="flex flex-wrap items-center gap-3 pt-1">
+                      {item.imageUrl ? (
+                        <div className="flex items-center gap-2.5 p-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+                          <img
+                            src={item.imageUrl}
+                            alt={item.name}
+                            referrerPolicy="no-referrer"
+                            className="w-10 h-10 rounded-lg object-cover"
+                          />
+                          <span className="text-xs text-slate-600 dark:text-slate-300 font-medium">
+                            {cw.step3.photoAttached}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleUpdateItem(item.id, 'imageUrl', '')}
+                            className="p-1 text-slate-400 hover:text-rose-500 cursor-pointer"
+                            title={cw.step3.removeItemTitle}
+                          >
+                            <XCircle className="w-4 h-4" />
+                          </button>
+                        </div>
+                      ) : (
+                        <label className="min-h-[40px] inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer">
+                          {uploadingAssetKey === `prod-${item.id}` ? (
+                            <Loader2 className="w-4 h-4 animate-spin text-blue-600" />
+                          ) : (
+                            <ImageIcon className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                          )}
+                          <span>
+                            {uploadingAssetKey === `prod-${item.id}`
+                              ? cw.step3.uploading
+                              : cw.step3.uploadProductImage}
+                          </span>
+                          <input
+                            type="file"
+                            accept="image/png,image/jpeg,image/webp,image/gif,image/avif"
+                            className="hidden"
+                            onChange={(e) => {
+                              const f = e.target.files?.[0];
+                              e.target.value = '';
+                              void handleAssetFileUpload(
+                                f,
+                                'products',
+                                `prod-${item.id}`,
+                                (url) => handleUpdateItem(item.id, 'imageUrl', url)
+                              );
+                            }}
+                          />
+                        </label>
+                      )}
+                    </div>
                   </div>
+                ))}
 
-                  {/* Product Image Upload */}
-                  <div className="flex flex-wrap items-center gap-3 pt-1">
-                    {item.imageUrl ? (
-                      <div className="flex items-center gap-2.5 p-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
-                        <img
-                          src={item.imageUrl}
-                          alt={item.name}
-                          referrerPolicy="no-referrer"
-                          className="w-10 h-10 rounded-lg object-cover"
-                        />
-                        <span className="text-xs text-slate-600 dark:text-slate-300 font-medium">
-                          {cw.step3.photoAttached}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => handleUpdateItem(item.id, 'imageUrl', '')}
-                          className="p-1 text-slate-400 hover:text-rose-500 cursor-pointer"
-                          title={cw.step3.removeItemTitle}
-                        >
-                          <XCircle className="w-4 h-4" />
-                        </button>
-                      </div>
-                    ) : (
-                      <label className="min-h-[40px] inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer">
-                        {uploadingAssetKey === `prod-${item.id}` ? (
-                          <Loader2 className="w-4 h-4 animate-spin text-blue-600" />
-                        ) : (
-                          <ImageIcon className="w-4 h-4 text-blue-600 dark:text-blue-400" />
-                        )}
-                        <span>
-                          {uploadingAssetKey === `prod-${item.id}`
-                            ? cw.step3.uploading
-                            : cw.step3.uploadProductImage}
-                        </span>
-                        <input
-                          type="file"
-                          accept="image/png,image/jpeg,image/webp,image/gif,image/avif"
-                          className="hidden"
-                          onChange={(e) => {
-                            const f = e.target.files?.[0];
-                            e.target.value = '';
-                            void handleAssetFileUpload(
-                              f,
-                              'products',
-                              `prod-${item.id}`,
-                              (url) => handleUpdateItem(item.id, 'imageUrl', url)
-                            );
-                          }}
-                        />
-                      </label>
-                    )}
-                  </div>
-                </div>
-              ))}
-
-              <button
-                type="button"
-                onClick={handleAddItem}
-                className="w-full min-h-[48px] py-3 rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 hover:border-blue-500 hover:bg-blue-50/40 dark:hover:bg-blue-950/20 text-xs sm:text-sm font-semibold text-slate-700 dark:text-slate-300 transition-colors flex items-center justify-center gap-2 cursor-pointer"
-              >
-                <Plus className="w-4 h-4 text-blue-600 dark:text-blue-400" />
-                <span>{cw.step3.addAnother}</span>
-              </button>
-            </div>
+                <button
+                  type="button"
+                  onClick={handleAddItem}
+                  className="w-full min-h-[48px] py-3 rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 hover:border-blue-500 hover:bg-blue-50/40 dark:hover:bg-blue-950/20 text-xs sm:text-sm font-semibold text-slate-700 dark:text-slate-300 transition-colors flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <Plus className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                  <span>{cw.step3.addAnother}</span>
+                </button>
+              </div>
+            )}
 
             <div className="flex items-center justify-between gap-3 pt-2">
               <button
@@ -1290,19 +1542,353 @@ export const CreateWebsitePage: React.FC = () => {
                 onClick={() => setStep(4)}
                 className="min-h-[44px] px-6 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs sm:text-sm font-semibold flex items-center gap-2 cursor-pointer"
               >
-                <span>{cw.step3.continueDesign}</span>
+                <span>{cw.step3.continueBlog}</span>
                 <ArrowRight className="w-4 h-4" />
               </button>
             </div>
           </div>
         )}
 
-        {/* STEP 4: BRAND ASSETS, THEME & LIVE DESKTOP/MOBILE PREVIEW */}
+        {/* STEP 4: BLOG (OPTIONAL) */}
         {step === 4 && (
+          <div className="space-y-6 max-w-3xl mx-auto">
+            <div className="text-center space-y-2">
+              <p className="text-xs font-semibold text-blue-600 dark:text-blue-400">
+                {cw.stepOf(4, 6)} · {cw.blogStep.subtitleBadge}
+              </p>
+              <h2 className="text-2xl sm:text-3xl font-bold text-slate-950 dark:text-white tracking-tight">
+                {cw.blogStep.title}
+              </h2>
+              <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+                {cw.blogStep.subtitle}
+              </p>
+            </div>
+
+            <div className="p-5 sm:p-6 rounded-2xl bg-slate-50/70 dark:bg-slate-900/70 border border-slate-200/90 dark:border-slate-800 space-y-5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <label className="flex items-start gap-3 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={isBlogEnabled}
+                    onChange={(e) => setIsBlogEnabled(e.target.checked)}
+                    className="mt-0.5 w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                  />
+                  <div>
+                    <span className="text-sm font-bold text-slate-950 dark:text-white flex items-center gap-2">
+                      <BookOpen className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+                      <span>{cw.blogStep.enableToggleLabel}</span>
+                    </span>
+                    <span className="text-xs text-slate-500 dark:text-slate-400 block mt-0.5 leading-relaxed">
+                      {cw.blogStep.enableToggleHint}
+                    </span>
+                  </div>
+                </label>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsBlogEnabled(false);
+                    setStep(5);
+                  }}
+                  className="self-start sm:self-center min-h-[38px] px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {cw.blogStep.skipBlogBtn}
+                </button>
+              </div>
+
+              {isBlogEnabled && (
+                <div className="pt-5 border-t border-slate-200/80 dark:border-slate-800 space-y-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div className="sm:col-span-2">
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                        {cw.blogStep.blogTitleLabel}
+                      </label>
+                      <input
+                        type="text"
+                        value={blogTitle}
+                        onChange={(e) => setBlogTitle(e.target.value)}
+                        placeholder={cw.blogStep.blogTitlePlaceholder}
+                        className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs sm:text-sm font-semibold"
+                      />
+                    </div>
+
+                    <div className="sm:col-span-2">
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                        {cw.blogStep.shortDescLabel}
+                      </label>
+                      <textarea
+                        rows={2}
+                        value={blogDescription}
+                        onChange={(e) => setBlogDescription(e.target.value)}
+                        placeholder={cw.blogStep.shortDescPlaceholder}
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs sm:text-sm leading-relaxed"
+                      />
+                    </div>
+
+                    <div className="sm:col-span-2">
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                        {cw.blogStep.coverImageLabel}
+                      </label>
+                      {blogCoverUrl ? (
+                        <div className="flex items-center justify-between gap-3 p-2.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+                          <img
+                            src={blogCoverUrl}
+                            alt="Blog Cover"
+                            referrerPolicy="no-referrer"
+                            className="w-20 h-12 rounded-lg object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                          />
+                          <div className="flex items-center gap-3 text-xs">
+                            <label className="text-blue-600 dark:text-blue-400 font-semibold hover:underline cursor-pointer inline-flex items-center gap-1">
+                              {uploadingAssetKey === 'blog-cover' && (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              )}
+                              <span>Replace</span>
+                              <input
+                                type="file"
+                                accept="image/png,image/jpeg,image/webp,image/gif,image/avif"
+                                className="hidden"
+                                onChange={(e) => {
+                                  const f = e.target.files?.[0];
+                                  e.target.value = '';
+                                  void handleAssetFileUpload(f, 'blog', 'blog-cover', setBlogCoverUrl);
+                                }}
+                              />
+                            </label>
+                            <button
+                              type="button"
+                              onClick={() => setBlogCoverUrl('')}
+                              className="text-rose-600 font-semibold hover:underline cursor-pointer"
+                            >
+                              {cw.blogStep.removeCoverBtn}
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <label className="min-h-[44px] inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:border-blue-500 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer">
+                          {uploadingAssetKey === 'blog-cover' ? (
+                            <Loader2 className="w-4 h-4 animate-spin text-blue-600" />
+                          ) : (
+                            <Upload className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                          )}
+                          <span>
+                            {uploadingAssetKey === 'blog-cover'
+                              ? cw.step3.uploading
+                              : cw.blogStep.uploadCoverBtn}
+                          </span>
+                          <input
+                            type="file"
+                            accept="image/png,image/jpeg,image/webp,image/gif,image/avif"
+                            className="hidden"
+                            onChange={(e) => {
+                              const f = e.target.files?.[0];
+                              e.target.value = '';
+                              void handleAssetFileUpload(f, 'blog', 'blog-cover', setBlogCoverUrl);
+                            }}
+                          />
+                        </label>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {isBlogEnabled && (
+              <div className="space-y-4">
+                <div className="flex items-center justify-between gap-3">
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                    {cw.blogStep.postsSectionTitle}
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={handleAddDraftBlogPost}
+                    className="min-h-[38px] px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>{cw.blogStep.addPostBtn}</span>
+                  </button>
+                </div>
+
+                {draftBlogPosts.length === 0 ? (
+                  <div className="p-6 rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 text-center text-xs text-slate-500 dark:text-slate-400">
+                    {cw.blogStep.noPostsYet}
+                  </div>
+                ) : (
+                  <div className="space-y-4">
+                    {draftBlogPosts.map((post, idx) => (
+                      <div
+                        key={post.tempId}
+                        className="p-5 sm:p-6 rounded-2xl bg-slate-50/70 dark:bg-slate-900/70 border border-slate-200/90 dark:border-slate-800 space-y-4"
+                      >
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs font-bold text-blue-600 dark:text-blue-400 font-mono tabular-nums">
+                            #{idx + 1}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveDraftBlogPost(post.tempId)}
+                            className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer"
+                            title={cw.blogStep.removePostTitle}
+                            aria-label={cw.blogStep.removePostTitle}
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                          <div className="sm:col-span-2">
+                            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                              {cw.blogStep.postTitleLabel}
+                            </label>
+                            <input
+                              type="text"
+                              value={post.title}
+                              onChange={(e) =>
+                                handleUpdateDraftBlogPost(post.tempId, 'title', e.target.value)
+                              }
+                              placeholder={cw.blogStep.postTitlePlaceholder}
+                              className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs sm:text-sm font-semibold"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                              {cw.blogStep.postCategoryLabel}
+                            </label>
+                            <input
+                              type="text"
+                              value={post.category || ''}
+                              onChange={(e) =>
+                                handleUpdateDraftBlogPost(post.tempId, 'category', e.target.value)
+                              }
+                              placeholder={cw.blogStep.postCategoryPlaceholder}
+                              className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs sm:text-sm"
+                            />
+                          </div>
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                            {cw.blogStep.postContentLabel}
+                          </label>
+                          <textarea
+                            rows={3}
+                            value={post.content}
+                            onChange={(e) =>
+                              handleUpdateDraftBlogPost(post.tempId, 'content', e.target.value)
+                            }
+                            placeholder={cw.blogStep.postContentPlaceholder}
+                            className="w-full px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs sm:text-sm leading-relaxed"
+                          />
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-3 pt-1">
+                          {post.coverImageUrl ? (
+                            <div className="flex items-center gap-2.5 p-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+                              <img
+                                src={post.coverImageUrl}
+                                alt={post.title || 'Post Cover'}
+                                referrerPolicy="no-referrer"
+                                className="w-14 h-10 rounded-lg object-cover"
+                              />
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleUpdateDraftBlogPost(post.tempId, 'coverImageUrl', '')
+                                }
+                                className="p-1 text-slate-400 hover:text-rose-500 cursor-pointer"
+                                title={cw.blogStep.removeCoverBtn}
+                              >
+                                <XCircle className="w-4 h-4" />
+                              </button>
+                            </div>
+                          ) : (
+                            <label className="min-h-[40px] inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer">
+                              {uploadingAssetKey === `blog-post-${post.tempId}` ? (
+                                <Loader2 className="w-4 h-4 animate-spin text-blue-600" />
+                              ) : (
+                                <ImageIcon className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                              )}
+                              <span>
+                                {uploadingAssetKey === `blog-post-${post.tempId}`
+                                  ? cw.step3.uploading
+                                  : cw.blogStep.postCoverLabel}
+                              </span>
+                              <input
+                                type="file"
+                                accept="image/png,image/jpeg,image/webp,image/gif,image/avif"
+                                className="hidden"
+                                onChange={(e) => {
+                                  const f = e.target.files?.[0];
+                                  e.target.value = '';
+                                  void handleAssetFileUpload(
+                                    f,
+                                    'blog',
+                                    `blog-post-${post.tempId}`,
+                                    (url) =>
+                                      handleUpdateDraftBlogPost(
+                                        post.tempId,
+                                        'coverImageUrl',
+                                        url
+                                      )
+                                  );
+                                }}
+                              />
+                            </label>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="flex items-center justify-between gap-3 pt-2">
+              <button
+                type="button"
+                onClick={() => setStep(3)}
+                className="min-h-[44px] px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs sm:text-sm font-semibold flex items-center gap-1.5 cursor-pointer"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                <span>{cw.step3.back}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (isBlogEnabled) {
+                    const hasIncompletePost = draftBlogPosts.some(
+                      (p) =>
+                        !p.title.trim() &&
+                        Boolean(
+                          p.content.trim() ||
+                            p.category?.trim() ||
+                            p.coverImageUrl?.trim()
+                        )
+                    );
+                    if (hasIncompletePost) {
+                      showToast(cw.blogStep.postNeedsTitle, 'warning');
+                      return;
+                    }
+                  }
+                  setStep(5);
+                }}
+                className="min-h-[44px] px-6 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs sm:text-sm font-semibold flex items-center gap-2 cursor-pointer"
+              >
+                <span>
+                  {isBlogEnabled ? cw.blogStep.continueDesign : cw.blogStep.skipBlogBtn}
+                </span>
+                <ArrowRight className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* STEP 5: BRAND ASSETS, THEME & LIVE DESKTOP/MOBILE PREVIEW */}
+        {step === 5 && (
           <div className="space-y-6">
             <div className="text-center max-w-2xl mx-auto space-y-2">
               <p className="text-xs font-semibold text-blue-600 dark:text-blue-400">
-                {cw.stepOf(4, 5)} · {cw.step4.subtitleBadge}
+                {cw.stepOf(5, 6)} · {cw.step4.subtitleBadge}
               </p>
               <h2 className="text-2xl sm:text-3xl font-bold text-slate-950 dark:text-white tracking-tight">
                 {cw.step4.title}
@@ -1613,7 +2199,7 @@ export const CreateWebsitePage: React.FC = () => {
                 disabled={isSubmitting}
                 onClick={() => {
                   setSubmitError(null);
-                  setStep(3);
+                  setStep(4);
                 }}
                 className="min-h-[44px] px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 text-xs sm:text-sm font-semibold flex items-center gap-1.5 cursor-pointer"
               >
@@ -1642,8 +2228,8 @@ export const CreateWebsitePage: React.FC = () => {
           </div>
         )}
 
-        {/* STEP 5: LAUNCH, PRICING & PAYMENT */}
-        {step === 5 && (
+        {/* STEP 6: LAUNCH, PRICING & PAYMENT */}
+        {step === 6 && (
           <div className="space-y-6 max-w-2xl mx-auto">
             <div className="text-center space-y-2">
               <div className="w-12 h-12 rounded-2xl bg-emerald-50 dark:bg-emerald-950/70 border border-emerald-200 dark:border-emerald-900 text-emerald-600 dark:text-emerald-400 flex items-center justify-center mx-auto">

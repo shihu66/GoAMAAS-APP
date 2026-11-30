@@ -23,6 +23,9 @@
 --   7. Align SECURITY DEFINER ownership and verify post-migration security invariants.
 -- ==============================================================================
 
+BEGIN;
+
+
 -- ------------------------------------------------------------------------------
 -- 1. Prerequisite Checks
 -- ------------------------------------------------------------------------------
@@ -1186,3 +1189,6 @@ BEGIN
     RAISE EXCEPTION 'Security invariant check failed in 20261029: Forbidden anon/authenticated EXECUTE privilege detected.';
   END IF;
 END $$;
+
+COMMIT;
+

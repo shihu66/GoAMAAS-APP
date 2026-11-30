@@ -46,6 +46,7 @@ import { AnalyticsPage } from './pages/dashboard/AnalyticsPage';
 import { BillingPage } from './pages/dashboard/BillingPage';
 import { WebsiteRequestPage } from './pages/dashboard/WebsiteRequestPage';
 import { SubscribedWebsitePage } from './pages/dashboard/SubscribedWebsitePage';
+import { BlogPage } from './pages/dashboard/BlogPage';
 import { TeamSettingsPage } from './pages/dashboard/TeamSettingsPage';
 import { SupportPage } from './pages/dashboard/SupportPage';
 
@@ -166,6 +167,7 @@ export default function App() {
             <Route path="analytics" element={<AnalyticsPage />} />
             <Route path="subscribed-website" element={<SubscribedWebsitePage />} />
             <Route path="website" element={<SubscribedWebsitePage />} />
+            <Route path="blog" element={<BlogPage />} />
             <Route path="billing" element={<BillingPage />} />
             <Route path="website-requests" element={<WebsiteRequestPage />} />
             <Route path="settings" element={<TeamSettingsPage />} />

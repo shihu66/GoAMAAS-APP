@@ -159,6 +159,7 @@ const SECTION_TYPE_LABELS: Record<WebsiteSectionType, string> = {
   products: 'Product Showcase',
   testimonials: 'Customer Testimonials',
   faq: 'FAQ Accordion',
+  blog: 'Blog & Articles',
   contact: 'Contact & Details',
   location: 'Google Maps & Location',
 };
@@ -171,6 +172,7 @@ export const SubscribedWebsitePage: React.FC = () => {
     isWebsitesLoading,
     websiteSubscriptionPlan,
     products,
+    websiteBlogPosts,
     updateProduct,
     updateSubscribedWebsite,
     saveWebsiteDraft,
@@ -656,12 +658,19 @@ export const SubscribedWebsitePage: React.FC = () => {
     }
   };
 
+  const websiteBlogPostsList = useMemo(() => {
+    if (!activeWebsite) return [];
+    const fromState = websiteBlogPosts.filter((p) => p.websiteId === activeWebsite.id);
+    return fromState.length > 0 ? fromState : activeWebsite.blogPosts || [];
+  }, [websiteBlogPosts, activeWebsite]);
+
   // Live Real-Time Preview Object
   const livePreviewSite = useMemo<Partial<SubscribedWebsite>>(() => {
     if (!activeWebsite) return {};
     return {
       ...activeWebsite,
       ...buildEditablePayload(),
+      blogPosts: websiteBlogPostsList,
     };
   }, [
     activeWebsite,
@@ -696,6 +705,7 @@ export const SubscribedWebsitePage: React.FC = () => {
     editSections,
     editThemeSettings,
     unifiedWebsiteProducts,
+    websiteBlogPostsList,
   ]);
 
   const handleApplyCuratedTemplate = (tpl: CuratedWebsiteTemplate) => {
@@ -2681,6 +2691,24 @@ export const SubscribedWebsitePage: React.FC = () => {
                       </button>
                     )
                   )}
+                </div>
+
+                <div className="p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/50 flex items-center justify-between gap-2">
+                  <div>
+                    <span className="font-bold text-slate-900 dark:text-white block">
+                      Website Blog ({websiteBlogPostsList.filter((p) => p.status === 'published').length} published)
+                    </span>
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Create and publish blog posts independently from Dashboard → Blog.
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => navigate('/dashboard/blog')}
+                    className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-semibold text-[11px] whitespace-nowrap cursor-pointer"
+                  >
+                    Manage Blog →
+                  </button>
                 </div>
 
                 {/* Ordered Section List */}

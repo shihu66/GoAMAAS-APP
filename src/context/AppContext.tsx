@@ -34,6 +34,8 @@ import {
   AdminWebsiteDeleteResult,
   AdminStorageCleanupRetryResult,
   WebsiteStorageCleanupJob,
+  WebsiteBlogPost,
+  WebsiteBlogPostDraftInput,
 } from '../types';
 import {
   INITIAL_STORES,
@@ -117,6 +119,11 @@ import {
   adminDeleteSubscribedWebsiteInDb,
   adminRetryWebsiteStorageCleanupInDb,
   fetchPendingWebsiteStorageCleanupsFromDb,
+  fetchWebsiteBlogPostsFromDb,
+  fetchPublishedBlogPostsByWebsiteIdFromDb,
+  createWebsiteBlogPostInDb,
+  updateWebsiteBlogPostInDb,
+  deleteWebsiteBlogPostInDb,
   fetchUserStoresFromDb,
   createStoreInDb,
   updateStoreInDb,
@@ -342,10 +349,21 @@ interface AppContextType {
   publishWebsiteUpdates: (id: string, updates?: Partial<SubscribedWebsite>) => Promise<{ success: boolean; message: string }>;
   uploadWebsiteAsset: (params: {
     file: File;
-    folder: 'logos' | 'heroes' | 'banners' | 'products' | 'sections';
+    folder: 'logos' | 'heroes' | 'banners' | 'products' | 'sections' | 'blog';
     websiteId?: string;
   }) => Promise<{ publicUrl: string | null; error: Error | null }>;
   removeWebsiteAsset: (publicUrl: string) => Promise<void>;
+  websiteBlogPosts: WebsiteBlogPost[];
+  isBlogPostsLoading: boolean;
+  refreshWebsiteBlogPosts: (websiteId?: string) => Promise<void>;
+  createWebsiteBlogPost: (
+    input: WebsiteBlogPostDraftInput & { websiteId: string }
+  ) => Promise<{ data: WebsiteBlogPost | null; error: Error | null }>;
+  updateWebsiteBlogPost: (
+    postId: string,
+    updates: Partial<WebsiteBlogPostDraftInput>
+  ) => Promise<{ data: WebsiteBlogPost | null; error: Error | null }>;
+  deleteWebsiteBlogPost: (postId: string) => Promise<{ success: boolean; error: Error | null }>;
   renewSubscribedWebsite: (id: string, reason?: string) => Promise<{ success: boolean; message: string }>;
   suspendSubscribedWebsite: (id: string, reason?: string) => Promise<{ success: boolean; message: string }>;
   reactivateSubscribedWebsite: (id: string, reason?: string) => Promise<{ success: boolean; message: string }>;
@@ -738,6 +756,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setInvoices([]);
       setNotifications([]);
       setSubscribedWebsites([]);
+      setWebsiteBlogPosts([]);
       setPaymentRequests([]);
       setServiceTrials([]);
       setWebsiteLifecycleAuditLogs([]);
@@ -761,6 +780,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       localStorage.removeItem('goamaas_supportTickets');
       localStorage.removeItem('goamaas_invoices');
       localStorage.removeItem('goamaas_subscribedWebsites');
+      localStorage.removeItem('goamaas_websiteBlogPosts');
       localStorage.removeItem('goamaas_payment_requests');
       localStorage.removeItem('goamaas_service_trials');
       if (isSupabaseConfigured) {
@@ -1266,6 +1286,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const { data } = await fetchUserSubscribedWebsitesFromDb();
         if (data) setSubscribedWebsites(data);
       })(),
+      (async () => {
+        const { data } = await fetchWebsiteBlogPostsFromDb();
+        if (data) setWebsiteBlogPosts(data);
+      })(),
     ]);
   }, [resolveMerchantStoreForAction]);
 
@@ -1526,6 +1550,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setStored('subscribedWebsites', subscribedWebsites);
     }
   }, [subscribedWebsites]);
+
+  const [websiteBlogPosts, setWebsiteBlogPosts] = useState<WebsiteBlogPost[]>(() =>
+    isSupabaseConfigured ? [] : getStored('websiteBlogPosts', [])
+  );
+  const [isBlogPostsLoading, setIsBlogPostsLoading] = useState(false);
+
+  useEffect(() => {
+    if (isSupabaseConfigured) {
+      localStorage.removeItem('goamaas_websiteBlogPosts');
+    } else {
+      setStored('websiteBlogPosts', websiteBlogPosts);
+    }
+  }, [websiteBlogPosts]);
 
   const [productSyncStatusMap, setProductSyncStatusMap] = useState<
     Record<string, 'saving' | 'saved' | 'syncing' | 'synced' | 'error'>
@@ -3320,6 +3357,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return;
       }
       void refreshSubscribedWebsites();
+      void fetchWebsiteBlogPostsFromDb().then(({ data }) => {
+        if (data) setWebsiteBlogPosts(data);
+      });
     }
   }, [isAuthLoading, user?.id, sessionScope, refreshSubscribedWebsites]);
 
@@ -3342,7 +3382,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const uploadWebsiteAsset = async (params: {
     file: File;
-    folder: 'logos' | 'heroes' | 'banners' | 'products' | 'sections';
+    folder: 'logos' | 'heroes' | 'banners' | 'products' | 'sections' | 'blog';
     websiteId?: string;
   }): Promise<{ publicUrl: string | null; error: Error | null }> => {
     const res = await uploadWebsiteAssetToStorage({
@@ -3361,6 +3401,140 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const removeWebsiteAsset = async (publicUrl: string): Promise<void> => {
     if (!publicUrl) return;
     await deleteWebsiteAssetFromStorage(publicUrl);
+  };
+
+  const refreshWebsiteBlogPosts = useCallback(async (websiteId?: string): Promise<void> => {
+    if (!isSupabaseConfigured || !supabase || !userRef.current?.id) return;
+    setIsBlogPostsLoading(true);
+    try {
+      const { data, error } = await fetchWebsiteBlogPostsFromDb(websiteId);
+      if (!error && data) {
+        if (websiteId) {
+          setWebsiteBlogPosts((prev) => [
+            ...data,
+            ...prev.filter((p) => p.websiteId !== websiteId),
+          ]);
+        } else {
+          setWebsiteBlogPosts(data);
+        }
+      }
+    } finally {
+      setIsBlogPostsLoading(false);
+    }
+  }, []);
+
+  const createWebsiteBlogPost = async (
+    input: WebsiteBlogPostDraftInput & { websiteId: string }
+  ): Promise<{ data: WebsiteBlogPost | null; error: Error | null }> => {
+    const cleanTitle = (input.title || '').trim();
+    if (!cleanTitle) {
+      const err = new Error('Blog post title is required.');
+      showToast(err.message, 'error');
+      return { data: null, error: err };
+    }
+
+    if (isSupabaseConfigured && supabase) {
+      const targetSite = subscribedWebsitesRef.current.find((w) => w.id === input.websiteId);
+      const { data: created, error } = await createWebsiteBlogPostInDb({
+        websiteId: input.websiteId,
+        userId: targetSite?.userId || user?.id || '',
+        storeId: targetSite?.storeId || activeStore?.id,
+        title: cleanTitle,
+        category: input.category,
+        content: input.content,
+        coverImageUrl: input.coverImageUrl,
+        status: input.status || 'published',
+      });
+      if (error || !created) {
+        const msg = error?.message || 'Failed to save blog post.';
+        showToast(msg, 'error');
+        return { data: null, error: error || new Error(msg) };
+      }
+      setWebsiteBlogPosts((prev) => [created, ...prev.filter((p) => p.id !== created.id)]);
+      return { data: created, error: null };
+    }
+
+    const nowIso = new Date().toISOString();
+    const status = input.status === 'draft' ? 'draft' : 'published';
+    const localSlug =
+      cleanTitle
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '') || `post-${Date.now()}`;
+    const localPost: WebsiteBlogPost = {
+      id: typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `blog-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      websiteId: input.websiteId,
+      userId: user?.id,
+      storeId: activeStore?.id,
+      title: cleanTitle,
+      slug: `${localSlug}-${Date.now().toString(36).slice(-4)}`,
+      category: (input.category || '').trim() || 'Updates',
+      content: (input.content || '').trim(),
+      coverImageUrl: input.coverImageUrl?.trim() || undefined,
+      status,
+      publishedAt: status === 'published' ? nowIso : undefined,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    setWebsiteBlogPosts((prev) => [localPost, ...prev]);
+    return { data: localPost, error: null };
+  };
+
+  const updateWebsiteBlogPost = async (
+    postId: string,
+    updates: Partial<WebsiteBlogPostDraftInput>
+  ): Promise<{ data: WebsiteBlogPost | null; error: Error | null }> => {
+    if (isSupabaseConfigured && supabase) {
+      const { data: updated, error } = await updateWebsiteBlogPostInDb(postId, updates);
+      if (error || !updated) {
+        const msg = error?.message || 'Failed to update blog post.';
+        showToast(msg, 'error');
+        return { data: null, error: error || new Error(msg) };
+      }
+      setWebsiteBlogPosts((prev) => prev.map((p) => (p.id === postId ? updated : p)));
+      return { data: updated, error: null };
+    }
+
+    let nextUpdated: WebsiteBlogPost | null = null;
+    const nowIso = new Date().toISOString();
+    setWebsiteBlogPosts((prev) =>
+      prev.map((p) => {
+        if (p.id !== postId) return p;
+        const nextStatus = updates.status !== undefined ? updates.status : p.status;
+        nextUpdated = {
+          ...p,
+          ...(updates.title !== undefined ? { title: updates.title.trim() } : {}),
+          ...(updates.category !== undefined ? { category: updates.category.trim() || 'Updates' } : {}),
+          ...(updates.content !== undefined ? { content: updates.content.trim() } : {}),
+          ...(updates.coverImageUrl !== undefined
+            ? { coverImageUrl: updates.coverImageUrl?.trim() || undefined }
+            : {}),
+          status: nextStatus,
+          publishedAt: nextStatus === 'published' ? p.publishedAt || nowIso : p.publishedAt,
+          updatedAt: nowIso,
+        };
+        return nextUpdated;
+      })
+    );
+    return { data: nextUpdated, error: null };
+  };
+
+  const deleteWebsiteBlogPost = async (
+    postId: string
+  ): Promise<{ success: boolean; error: Error | null }> => {
+    if (isSupabaseConfigured && supabase) {
+      const { success, error } = await deleteWebsiteBlogPostInDb(postId);
+      if (!success || error) {
+        const msg = error?.message || 'Failed to delete blog post.';
+        showToast(msg, 'error');
+        return { success: false, error: error || new Error(msg) };
+      }
+      setWebsiteBlogPosts((prev) => prev.filter((p) => p.id !== postId));
+      return { success: true, error: null };
+    }
+
+    setWebsiteBlogPosts((prev) => prev.filter((p) => p.id !== postId));
+    return { success: true, error: null };
   };
 
   const createSubscribedWebsite = async (
@@ -3448,6 +3622,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       customLinks: data.customLinks || [],
       sections: data.sections || [],
       themeSettings: data.themeSettings || {},
+      ...(data.blogConfig ? { blogConfig: data.blogConfig } : {}),
       customDomain: data.customDomain || '',
       ownerName: data.ownerName || user?.name || 'Store Owner',
       email: data.email || '',
@@ -3572,16 +3747,99 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           );
         }
       }
+
+      if (Array.isArray(data.initialBlogPosts) && data.initialBlogPosts.length > 0) {
+        const createdBlogPosts: WebsiteBlogPost[] = [];
+        let failedBlogCount = 0;
+        for (const post of data.initialBlogPosts) {
+          if (!post.title?.trim()) continue;
+          const { data: createdPost, error: blogErr } = await createWebsiteBlogPostInDb({
+            websiteId: newSite.id,
+            userId: newSite.userId || user?.id || '',
+            storeId: targetStoreId,
+            title: post.title.trim(),
+            category: post.category,
+            content: post.content,
+            coverImageUrl: post.coverImageUrl,
+            status: post.status || 'published',
+          });
+          if (blogErr || !createdPost) {
+            failedBlogCount++;
+            console.warn(
+              `[GoAMAAS] Initial blog post "${post.title}" could not be saved:`,
+              blogErr?.message
+            );
+          } else {
+            createdBlogPosts.push(createdPost);
+          }
+        }
+        if (createdBlogPosts.length > 0) {
+          newSite = {
+            ...newSite,
+            blogPosts: createdBlogPosts,
+          };
+          setWebsiteBlogPosts((prev) => [
+            ...createdBlogPosts,
+            ...prev.filter((bp) => !createdBlogPosts.some((cp) => cp.id === bp.id)),
+          ]);
+        }
+        if (failedBlogCount > 0) {
+          showToast(
+            `Website saved, but ${failedBlogCount} initial blog post(s) could not be synced. You can manage them from Dashboard → Blog.`,
+            'warning'
+          );
+        }
+      }
     } else {
       const today = new Date().toISOString().split('T')[0];
+
+      const siteId =
+        typeof crypto !== 'undefined' && crypto.randomUUID
+          ? crypto.randomUUID()
+          : `site-${Date.now()}`;
+      const nowIso = new Date().toISOString();
+      const localBlogPosts: WebsiteBlogPost[] = (data.initialBlogPosts || [])
+        .filter((p) => p.title?.trim())
+        .map((p, idx) => {
+          const status = p.status === 'draft' ? 'draft' : 'published';
+          const slugBase =
+            p.title
+              .trim()
+              .toLowerCase()
+              .replace(/[^a-z0-9]+/g, '-')
+              .replace(/^-+|-+$/g, '') || `post-${idx + 1}`;
+          return {
+            id:
+              typeof crypto !== 'undefined' && crypto.randomUUID
+                ? crypto.randomUUID()
+                : `blog-${Date.now()}-${idx}`,
+            websiteId: siteId,
+            userId: user?.id,
+            storeId: resolvedStoreId || data.storeId || activeStore?.id || 'store-1',
+            title: p.title.trim(),
+            slug: `${slugBase}-${idx + 1}`,
+            category: (p.category || '').trim() || 'Updates',
+            content: (p.content || '').trim(),
+            coverImageUrl: p.coverImageUrl?.trim() || undefined,
+            status,
+            publishedAt: status === 'published' ? nowIso : undefined,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          };
+        });
+
+      if (localBlogPosts.length > 0) {
+        setWebsiteBlogPosts((prev) => [...localBlogPosts, ...prev]);
+      }
 
       newSite = {
         ...data,
         userId: user?.id,
         storeId: resolvedStoreId || data.storeId || activeStore?.id || 'store-1',
-        id: typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `site-${Date.now()}`,
+        id: siteId,
         subdomain: cleanSub,
         fullDomainUrl: `${cleanSub}.amaas.xyz`,
+        ...(localBlogPosts.length > 0 ? { blogPosts: localBlogPosts } : {}),
         planName: websiteSubscriptionPlan.name,
         monthlyFee: websiteSubscriptionPlan.priceMonthly,
         subscriptionStatus: 'draft',
@@ -4517,6 +4775,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           customLinks: storefrontMeta.customLinks || [],
           sections: storefrontMeta.sections,
           themeSettings: storefrontMeta.themeSettings,
+          blogConfig: storefrontMeta.blogConfig,
+          blogPosts: Array.isArray(data.blogPosts)
+            ? data.blogPosts
+            : UUID_REGEX.test(data.id || '')
+            ? (await fetchPublishedBlogPostsByWebsiteIdFromDb(data.id)).data
+            : [],
           planName: data.planName || data.plan_tier || 'GoAMAAS Website',
           monthlyFee: Number(data.monthlyFee || data.monthly_fee || 600),
           subscriptionStatus: data.subscriptionStatus || data.status || 'active',
@@ -4558,10 +4822,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               .map((p, idx) => buildWebsiteProductItemFromProduct(p, idx))
           : (local.servicesOrProducts || []).filter((item) => item.isVisible !== false);
 
+      const resolvedBlogPosts = websiteBlogPosts.filter(
+        (p) => p.websiteId === local.id && p.status === 'published'
+      );
+
       return {
         site: {
           ...local,
           servicesOrProducts: resolvedProducts,
+          blogPosts: resolvedBlogPosts.length > 0 ? resolvedBlogPosts : (local.blogPosts || []).filter((p) => p.status === 'published'),
           hasUnpublishedDraft: false,
           draftConfig: undefined,
         },
@@ -6610,6 +6879,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         publishWebsiteUpdates,
         uploadWebsiteAsset,
         removeWebsiteAsset,
+        websiteBlogPosts,
+        isBlogPostsLoading,
+        refreshWebsiteBlogPosts,
+        createWebsiteBlogPost,
+        updateWebsiteBlogPost,
+        deleteWebsiteBlogPost,
         renewSubscribedWebsite,
         suspendSubscribedWebsite,
         reactivateSubscribedWebsite,

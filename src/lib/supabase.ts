@@ -21,8 +21,11 @@ import {
   AdminWebsiteDeleteResult,
   AdminStorageCleanupRetryResult,
   WebsiteStorageCleanupJob,
+  WebsiteBlogConfig,
+  WebsiteBlogPost,
+  WebsiteBlogPostDraftInput,
 } from '../types';
-import { validateImageFileBinaryAndExtension } from './security';
+import { validateImageFileBinaryAndExtension, sanitizeImageUrl } from './security';
 import {
   AI_AUTOMATION_PACKAGES,
   DASHBOARD_SUBSCRIPTION_PLANS,
@@ -42,6 +45,8 @@ import {
   embedPublicStorefrontMetaInConfig,
   extractOrderMetadataFromItems,
   extractPublicStorefrontMeta,
+  normalizeWebsiteBlogConfig,
+  slugifyBlogTitle,
 } from './storefrontSync';
 
 export const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -1567,7 +1572,16 @@ export async function signInWithGoogle(
       return { data: null, error };
     }
 
-    if (data?.url && !options?.skipWindowRedirect && typeof window !== 'undefined') {
+    if (!data?.url) {
+      return {
+        data: null,
+        error: new Error(
+          'Google Sign-In did not return an authorization URL from Supabase Auth. Verify the Google provider and Redirect URLs in Supabase Dashboard.'
+        ),
+      };
+    }
+
+    if (data.url && !options?.skipWindowRedirect && typeof window !== 'undefined') {
       let isInIframe = false;
       try {
         isInIframe = window.self !== window.top;
@@ -3223,7 +3237,7 @@ export function classifyWebsiteStorageUploadError(
 
 export async function uploadWebsiteAssetToStorage(params: {
   file: File;
-  folder: 'logos' | 'heroes' | 'banners' | 'products' | 'sections';
+  folder: 'logos' | 'heroes' | 'banners' | 'products' | 'sections' | 'blog';
   websiteId?: string;
   storeId?: string;
 }): Promise<{ publicUrl: string | null; storagePath?: string; usedCompactFallback?: boolean; error: Error | null }> {
@@ -3580,6 +3594,7 @@ export function mapDatabaseRowToSubscribedWebsite(row: any): SubscribedWebsite {
     customLinks: storefrontMeta.customLinks || [],
     sections: storefrontMeta.sections,
     themeSettings: storefrontMeta.themeSettings,
+    blogConfig: storefrontMeta.blogConfig,
     hasUnpublishedDraft: hasDraft,
     draftConfig: hasDraft ? draftRaw : undefined,
     planName: row.plan_tier || 'GoAMAAS Website',
@@ -3900,6 +3915,10 @@ function normalizeResolvedPublicSitePayload(rawSite: Record<string, any>): Recor
     customLinks: storefrontMeta.customLinks || [],
     sections: storefrontMeta.sections,
     themeSettings: storefrontMeta.themeSettings,
+    blogConfig: storefrontMeta.blogConfig || normalizeWebsiteBlogConfig(rawSite.blogConfig),
+    blogPosts: Array.isArray(rawSite.blogPosts)
+      ? rawSite.blogPosts.map(mapBlogPostRow)
+      : undefined,
     servicesOrProducts: visibleItems,
   };
 }
@@ -4114,6 +4133,7 @@ export async function updateClientWebsiteInDb(
       ...(updates.customLinks !== undefined && { customLinks: updates.customLinks }),
       ...(updates.sections !== undefined && { sections: updates.sections }),
       ...(updates.themeSettings !== undefined && { themeSettings: updates.themeSettings }),
+      ...(updates.blogConfig !== undefined && { blogConfig: updates.blogConfig }),
       ...(updates.customDomain !== undefined && { customDomain: updates.customDomain }),
       ...(updates.nicheLabel !== undefined && { nicheLabel: updates.nicheLabel }),
       ...(updates.ownerName !== undefined && { ownerName: updates.ownerName }),
@@ -6839,5 +6859,223 @@ export async function updateSupportTicketInDb(
     return { data: null, error: err instanceof Error ? err : new Error('Failed to update support ticket') };
   }
 }
+
+// ==============================================================================
+// Website Blog Posts API (Multi-Tenant Persistent Storage)
+// ==============================================================================
+
+export function mapBlogPostRow(row: any): WebsiteBlogPost {
+  const safeCover = row?.cover_image_url ?? row?.coverImageUrl ?? '';
+  return {
+    id: String(row?.id || ''),
+    websiteId: String(row?.website_id ?? row?.websiteId ?? ''),
+    userId: row?.user_id ? String(row.user_id) : undefined,
+    storeId: row?.store_id ? String(row.store_id) : null,
+    title: String(row?.title || ''),
+    slug: String(row?.slug || ''),
+    category: String(row?.category || 'General'),
+    content: String(row?.content || ''),
+    coverImageUrl: safeCover ? sanitizeImageUrl(String(safeCover)) || undefined : undefined,
+    status: row?.status === 'draft' ? 'draft' : 'published',
+    publishedAt: row?.published_at || row?.publishedAt || undefined,
+    createdAt: String(row?.created_at || row?.createdAt || new Date().toISOString()),
+    updatedAt: row?.updated_at || row?.updatedAt || undefined,
+  };
+}
+
+function isMissingBlogTableError(err: any): boolean {
+  const code = String(err?.code || '');
+  const msg = String(err?.message || '').toLowerCase();
+  return code === '42P01' || code === 'PGRST205' || msg.includes('website_blog_posts') && msg.includes('does not exist');
+}
+
+export async function fetchWebsiteBlogPostsFromDb(
+  websiteId?: string
+): Promise<{ data: WebsiteBlogPost[]; error: Error | null; tableMissing?: boolean }> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { data: [], error: null };
+  }
+  try {
+    let query = supabase
+      .from('website_blog_posts')
+      .select('*')
+      .order('published_at', { ascending: false, nullsFirst: false })
+      .order('created_at', { ascending: false });
+
+    if (websiteId && UUID_REGEX.test(websiteId.trim())) {
+      query = query.eq('website_id', websiteId.trim());
+    }
+
+    const { data, error } = await query;
+    if (error) {
+      if (isMissingBlogTableError(error)) {
+        return { data: [], error: null, tableMissing: true };
+      }
+      return { data: [], error: new Error(error.message || 'Failed to load blog posts') };
+    }
+    return { data: (data || []).map(mapBlogPostRow), error: null };
+  } catch (err: unknown) {
+    return {
+      data: [],
+      error: err instanceof Error ? err : new Error('Failed to load blog posts'),
+    };
+  }
+}
+
+export async function fetchPublishedBlogPostsByWebsiteIdFromDb(
+  websiteId: string
+): Promise<{ data: WebsiteBlogPost[]; error: Error | null }> {
+  if (!isSupabaseConfigured || !supabase || !UUID_REGEX.test((websiteId || '').trim())) {
+    return { data: [], error: null };
+  }
+  try {
+    const { data, error } = await supabase
+      .from('website_blog_posts')
+      .select('id,website_id,title,slug,category,content,cover_image_url,status,published_at,created_at')
+      .eq('website_id', websiteId.trim())
+      .eq('status', 'published')
+      .order('published_at', { ascending: false, nullsFirst: false })
+      .order('created_at', { ascending: false });
+
+    if (error) {
+      if (isMissingBlogTableError(error)) {
+        return { data: [], error: null };
+      }
+      return { data: [], error: new Error(error.message || 'Failed to load published blog posts') };
+    }
+    return { data: (data || []).map(mapBlogPostRow), error: null };
+  } catch (err: unknown) {
+    return {
+      data: [],
+      error: err instanceof Error ? err : new Error('Failed to load published blog posts'),
+    };
+  }
+}
+
+export async function createWebsiteBlogPostInDb(params: {
+  websiteId: string;
+  userId: string;
+  storeId?: string | null;
+  title: string;
+  slug?: string;
+  category?: string;
+  content: string;
+  coverImageUrl?: string;
+  status?: 'draft' | 'published';
+}): Promise<{ data: WebsiteBlogPost | null; error: Error | null }> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { data: null, error: new Error('Supabase client is not configured') };
+  }
+  const cleanWebsiteId = (params.websiteId || '').trim();
+  const cleanUserId = (params.userId || '').trim();
+  if (!UUID_REGEX.test(cleanWebsiteId) || !UUID_REGEX.test(cleanUserId)) {
+    return { data: null, error: new Error('Invalid website or user identifier') };
+  }
+  const cleanTitle = (params.title || '').trim();
+  if (!cleanTitle) {
+    return { data: null, error: new Error('Blog post title is required') };
+  }
+  const cleanSlug =
+    (params.slug || '').trim().toLowerCase() ||
+    `${slugifyBlogTitle(cleanTitle)}-${Math.random().toString(36).slice(2, 6)}`;
+  const safeCover = params.coverImageUrl ? sanitizeImageUrl(params.coverImageUrl) : '';
+
+  try {
+    const { data, error } = await supabase
+      .from('website_blog_posts')
+      .insert({
+        website_id: cleanWebsiteId,
+        user_id: cleanUserId,
+        store_id: params.storeId && UUID_REGEX.test(params.storeId) ? params.storeId : null,
+        title: cleanTitle,
+        slug: cleanSlug,
+        category: (params.category || '').trim() || 'General',
+        content: (params.content || '').trim(),
+        cover_image_url: safeCover || null,
+        status: params.status === 'draft' ? 'draft' : 'published',
+      })
+      .select('*')
+      .single();
+
+    if (error || !data) {
+      return {
+        data: null,
+        error: new Error(error?.message || 'Failed to create blog post'),
+      };
+    }
+    return { data: mapBlogPostRow(data), error: null };
+  } catch (err: unknown) {
+    return {
+      data: null,
+      error: err instanceof Error ? err : new Error('Failed to create blog post'),
+    };
+  }
+}
+
+export async function updateWebsiteBlogPostInDb(
+  postId: string,
+  updates: Partial<WebsiteBlogPostDraftInput>
+): Promise<{ data: WebsiteBlogPost | null; error: Error | null }> {
+  if (!isSupabaseConfigured || !supabase || !UUID_REGEX.test((postId || '').trim())) {
+    return { data: null, error: new Error('Invalid blog post ID') };
+  }
+  try {
+    const payload: Record<string, unknown> = {
+      updated_at: new Date().toISOString(),
+    };
+    if (updates.title !== undefined) payload.title = updates.title.trim();
+    if (updates.slug !== undefined && updates.slug.trim()) payload.slug = updates.slug.trim().toLowerCase();
+    if (updates.category !== undefined) payload.category = updates.category.trim() || 'General';
+    if (updates.content !== undefined) payload.content = updates.content.trim();
+    if (updates.coverImageUrl !== undefined) {
+      payload.cover_image_url = updates.coverImageUrl ? sanitizeImageUrl(updates.coverImageUrl) || null : null;
+    }
+    if (updates.status !== undefined) {
+      payload.status = updates.status === 'draft' ? 'draft' : 'published';
+    }
+
+    const { data, error } = await supabase
+      .from('website_blog_posts')
+      .update(payload)
+      .eq('id', postId.trim())
+      .select('*')
+      .single();
+
+    if (error || !data) {
+      return { data: null, error: new Error(error?.message || 'Failed to update blog post') };
+    }
+    return { data: mapBlogPostRow(data), error: null };
+  } catch (err: unknown) {
+    return {
+      data: null,
+      error: err instanceof Error ? err : new Error('Failed to update blog post'),
+    };
+  }
+}
+
+export async function deleteWebsiteBlogPostInDb(
+  postId: string
+): Promise<{ success: boolean; error: Error | null }> {
+  if (!isSupabaseConfigured || !supabase || !UUID_REGEX.test((postId || '').trim())) {
+    return { success: false, error: new Error('Invalid blog post ID') };
+  }
+  try {
+    const { error } = await supabase
+      .from('website_blog_posts')
+      .delete()
+      .eq('id', postId.trim());
+
+    if (error) {
+      return { success: false, error: new Error(error.message || 'Failed to delete blog post') };
+    }
+    return { success: true, error: null };
+  } catch (err: unknown) {
+    return {
+      success: false,
+      error: err instanceof Error ? err : new Error('Failed to delete blog post'),
+    };
+  }
+}
+
 
 

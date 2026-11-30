@@ -11,6 +11,9 @@ import { validateAndNormalizeGoogleMapsUrl } from '../../lib/storefrontSync';
 import { compressImageFileToCompactDataUrl, isSupabaseConfigured, UUID_REGEX } from '../../lib/supabase';
 import {
   SubscribedWebsite,
+  WebsiteBlogConfig,
+  WebsiteBlogPost,
+  WebsiteBlogPostDraftInput,
   WebsiteProductItem,
   WebsiteSectionConfig,
   WebsiteThemeSettings,
@@ -18,6 +21,7 @@ import {
 import {
   ArrowLeft,
   ArrowRight,
+  BookOpen,
   Check,
   CheckCircle2,
   AlertCircle,
@@ -31,6 +35,7 @@ import {
   Loader2,
   Image as ImageIcon,
   Sparkles,
+  XCircle,
 } from 'lucide-react';
 
 export interface WizardDraftItem {
@@ -79,7 +84,7 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
     ? activeStore.name
     : onboarding.businessName?.trim() || '';
 
-  const [step, setStep] = useState<1 | 2 | 3 | 4 | 5 | 6>(1);
+  const [step, setStep] = useState<1 | 2 | 3 | 4 | 5 | 6 | 7>(1);
 
   // Step 1: Business Info
   const [businessName, setBusinessName] = useState(initialBusinessName);
@@ -95,6 +100,7 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
   const [logoUploading, setLogoUploading] = useState(false);
 
   // Step 3: First Products (Optional)
+  const [hasSkippedProducts, setHasSkippedProducts] = useState(false);
   const [items, setItems] = useState<WizardDraftItem[]>([
     {
       id: `item-${Date.now()}`,
@@ -106,7 +112,16 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
   ]);
   const [uploadingItemId, setUploadingItemId] = useState<string | null>(null);
 
-  // Step 4: Contact & Map
+  // Step 4: Blog (Optional)
+  const [isBlogEnabled, setIsBlogEnabled] = useState(false);
+  const [blogTitle, setBlogTitle] = useState('');
+  const [blogDescription, setBlogDescription] = useState('');
+  const [blogCoverUrl, setBlogCoverUrl] = useState('');
+  const [blogCoverUploading, setBlogCoverUploading] = useState(false);
+  const [blogPosts, setBlogPosts] = useState<Array<WebsiteBlogPostDraftInput & { tempId: string }>>([]);
+  const [uploadingBlogPostId, setUploadingBlogPostId] = useState<string | null>(null);
+
+  // Step 5: Contact & Map
   const [phone, setPhone] = useState(activeStore?.phone || '');
   const [whatsapp, setWhatsapp] = useState(activeStore?.phone || '');
   const [email, setEmail] = useState(user?.email || '');
@@ -114,7 +129,7 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
   const [mapsShareUrl, setMapsShareUrl] = useState('');
   const [mapsError, setMapsError] = useState<string | null>(null);
 
-  // Step 5: Subdomain
+  // Step 6: Subdomain
   const [subdomain, setSubdomain] = useState(() =>
     sanitizeSubdomainSlug(initialBusinessName)
   );
@@ -125,7 +140,7 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
     reason?: string;
   } | null>(null);
 
-  // Step 6: Preview & Submit
+  // Step 7: Preview & Submit
   const [previewDevice, setPreviewDevice] = useState<'desktop' | 'mobile'>('desktop');
   const [isCreating, setIsCreating] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -225,14 +240,70 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
     }
   };
 
+  const handleBlogCoverUpload = async (file: File | undefined) => {
+    if (!file) return;
+    setBlogCoverUploading(true);
+    try {
+      const { publicUrl, error } = await uploadWebsiteAsset({
+        file,
+        folder: 'blog',
+      });
+      if (publicUrl && !error) {
+        setBlogCoverUrl(publicUrl);
+        return;
+      }
+      const fallback = await compressImageFileToCompactDataUrl(file);
+      if (fallback) setBlogCoverUrl(fallback);
+    } catch {
+      showToast('Could not upload blog cover image.', 'error');
+    } finally {
+      setBlogCoverUploading(false);
+    }
+  };
+
+  const handleBlogPostPhotoUpload = async (tempId: string, file: File | undefined) => {
+    if (!file) return;
+    setUploadingBlogPostId(tempId);
+    try {
+      const { publicUrl, error } = await uploadWebsiteAsset({
+        file,
+        folder: 'blog',
+      });
+      if (publicUrl && !error) {
+        setBlogPosts((prev) =>
+          prev.map((p) => (p.tempId === tempId ? { ...p, coverImageUrl: publicUrl } : p))
+        );
+        return;
+      }
+      const fallback = await compressImageFileToCompactDataUrl(file);
+      if (fallback) {
+        setBlogPosts((prev) =>
+          prev.map((p) => (p.tempId === tempId ? { ...p, coverImageUrl: fallback } : p))
+        );
+      }
+    } catch {
+      showToast('Could not upload blog post cover.', 'error');
+    } finally {
+      setUploadingBlogPostId(null);
+    }
+  };
+
   const validEnteredItems = useMemo(
     () => items.filter((it) => it.name.trim().length > 0),
     [items]
   );
 
+  const validEnteredBlogPosts = useMemo(
+    () => blogPosts.filter((p) => p.title.trim().length > 0),
+    [blogPosts]
+  );
+
   const previewWebsiteObject: SubscribedWebsite = useMemo(() => {
     const cleanSub = sanitizeSubdomainSlug(subdomain) || 'yourbrand';
     const displayTitle = businessName.trim() || 'Your Business Name';
+    const isBlogOnlySelection =
+      hasSkippedProducts && validEnteredItems.length === 0 && isBlogEnabled;
+
     const previewProducts: WebsiteProductItem[] =
       validEnteredItems.length > 0
         ? validEnteredItems.map((it, idx) => {
@@ -249,6 +320,8 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
               sortOrder: idx,
             };
           })
+        : isBlogOnlySelection
+        ? []
         : selectedCategory.defaultItems.map((def, idx) => ({
             id: `sample-${idx}`,
             name: def.name,
@@ -258,6 +331,38 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
             isVisible: true,
             sortOrder: idx,
           }));
+
+    const resolvedBlogConfig: WebsiteBlogConfig | undefined = isBlogEnabled
+      ? {
+          enabled: true,
+          title: blogTitle.trim() || `${displayTitle} Blog`,
+          description: blogDescription.trim(),
+          coverImageUrl: blogCoverUrl.trim() || undefined,
+        }
+      : undefined;
+
+    const nowIso = new Date().toISOString();
+    const previewBlogPosts: WebsiteBlogPost[] = isBlogEnabled
+      ? validEnteredBlogPosts.map((post, idx) => ({
+          id: post.tempId,
+          websiteId: 'wizard-preview',
+          userId: user?.id || 'preview',
+          title: post.title.trim(),
+          slug:
+            post.title
+              .trim()
+              .toLowerCase()
+              .replace(/[^a-z0-9]+/g, '-')
+              .replace(/^-+|-+$/g, '') || `post-${idx + 1}`,
+          content: post.content.trim(),
+          coverImageUrl: post.coverImageUrl?.trim() || undefined,
+          category: post.category?.trim() || 'General',
+          status: 'published',
+          publishedAt: nowIso,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        }))
+      : [];
 
     const normalizedMap = mapsShareUrl.trim()
       ? validateAndNormalizeGoogleMapsUrl(mapsShareUrl.trim())
@@ -288,7 +393,6 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
         : undefined,
     };
 
-    const nowIso = new Date().toISOString();
     const sections: WebsiteSectionConfig[] = [
       {
         id: 'sec-hero',
@@ -315,16 +419,28 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
         type: 'products',
         title: selectedCategory.itemTypeLabel || 'Featured Products',
         subtitle: 'Browse available items below and place your order online.',
-        enabled: true,
+        enabled: !isBlogOnlySelection,
         order: 2,
       },
+      ...(isBlogEnabled
+        ? [
+            {
+              id: 'sec-blog',
+              type: 'blog' as const,
+              title: resolvedBlogConfig?.title || 'Blog & Stories',
+              subtitle: resolvedBlogConfig?.description,
+              enabled: true,
+              order: 3,
+            },
+          ]
+        : []),
       {
         id: 'sec-location',
         type: 'location',
         title: 'Visit Our Location',
         subtitle: address.trim() || undefined,
         enabled: Boolean(normalizedMap?.valid || address.trim()),
-        order: 3,
+        order: isBlogEnabled ? 4 : 3,
       },
       {
         id: 'sec-contact',
@@ -332,7 +448,7 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
         title: 'Get in Touch',
         subtitle: 'Reach out directly for quick assistance or orders.',
         enabled: true,
-        order: 4,
+        order: isBlogEnabled ? 5 : 4,
       },
     ];
 
@@ -364,6 +480,8 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
       servicesOrProducts: previewProducts,
       socialLinks: {},
       sections,
+      blogConfig: resolvedBlogConfig,
+      blogPosts: previewBlogPosts,
       themeSettings,
       planName: websiteSubscriptionPlan.name || 'GoAMAAS Website',
       monthlyFee: websiteSubscriptionPlan.priceMonthly || 600,
@@ -389,7 +507,13 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
   }, [
     subdomain,
     businessName,
+    hasSkippedProducts,
     validEnteredItems,
+    validEnteredBlogPosts,
+    isBlogEnabled,
+    blogTitle,
+    blogDescription,
+    blogCoverUrl,
     selectedCategory,
     selectedTemplate,
     whatsapp,
@@ -416,7 +540,19 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
       }
       return true;
     }
-    if (step === 4 && mapsShareUrl.trim()) {
+    if (step === 4 && isBlogEnabled) {
+      const hasIncompletePost = blogPosts.some(
+        (p) =>
+          !p.title.trim() &&
+          Boolean(p.content.trim() || p.category?.trim() || p.coverImageUrl?.trim())
+      );
+      if (hasIncompletePost) {
+        setSubmitError(t.createWebsitePage.blogStep.postNeedsTitle);
+        return false;
+      }
+      return true;
+    }
+    if (step === 5 && mapsShareUrl.trim()) {
       const check = validateAndNormalizeGoogleMapsUrl(mapsShareUrl.trim());
       if (!check.valid) {
         setMapsError(check.error || 'Please paste a valid Google Maps URL.');
@@ -425,7 +561,7 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
       setMapsError(null);
       return true;
     }
-    if (step === 5) {
+    if (step === 6) {
       const clean = sanitizeSubdomainSlug(subdomain);
       if (!clean || clean.length < 3) {
         setSubmitError(t.createWebsitePage.step2.subdomainMinChars);
@@ -446,15 +582,15 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
 
   const handleNext = () => {
     if (!validateCurrentStep()) return;
-    if (step < 6) {
-      setStep((s) => (s + 1) as 1 | 2 | 3 | 4 | 5 | 6);
+    if (step < 7) {
+      setStep((s) => (s + 1) as 1 | 2 | 3 | 4 | 5 | 6 | 7);
     }
   };
 
   const handleBack = () => {
     setSubmitError(null);
     if (step > 1) {
-      setStep((s) => (s - 1) as 1 | 2 | 3 | 4 | 5 | 6);
+      setStep((s) => (s - 1) as 1 | 2 | 3 | 4 | 5 | 6 | 7);
     } else if (onCancel) {
       onCancel();
     }
@@ -462,14 +598,21 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
 
   const handleSkipProducts = () => {
     setSubmitError(null);
+    setHasSkippedProducts(true);
     setStep(4);
+  };
+
+  const handleSkipBlog = () => {
+    setSubmitError(null);
+    setIsBlogEnabled(false);
+    setStep(5);
   };
 
   const handleCreateWebsite = async () => {
     if (isCreating) return;
     const clean = sanitizeSubdomainSlug(subdomain);
     if (!clean || clean.length < 3) {
-      setStep(5);
+      setStep(6);
       setSubmitError(t.createWebsitePage.step2.subdomainMinChars);
       return;
     }
@@ -479,11 +622,21 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
     try {
       const availability = await checkSubdomainAvailabilityAsync(clean);
       if (!availability.available) {
-        setStep(5);
+        setStep(6);
         setSubmitError(availability.reason || ob.subdomainTaken);
         setIsCreating(false);
         return;
       }
+
+      const initialBlogPostsPayload: WebsiteBlogPostDraftInput[] = isBlogEnabled
+        ? validEnteredBlogPosts.map((p) => ({
+            title: p.title.trim(),
+            category: p.category?.trim() || undefined,
+            content: p.content.trim(),
+            coverImageUrl: p.coverImageUrl?.trim() || undefined,
+            status: 'published' as const,
+          }))
+        : [];
 
       const created = await createSubscribedWebsite({
         expectedUserId: user?.id,
@@ -509,6 +662,8 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
         whatsappNumber: previewWebsiteObject.whatsappNumber,
         socialLinks: previewWebsiteObject.socialLinks,
         sections: previewWebsiteObject.sections,
+        blogConfig: previewWebsiteObject.blogConfig,
+        initialBlogPosts: initialBlogPostsPayload,
         themeSettings: previewWebsiteObject.themeSettings,
       });
 
@@ -564,14 +719,14 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
       <div className="bg-white dark:bg-[#111827] border border-slate-200/80 dark:border-slate-800 rounded-2xl p-4 sm:p-5">
         <div className="flex items-center justify-between gap-2 mb-3">
           <span className="text-xs font-semibold text-blue-600 dark:text-blue-400">
-            {ob.stepOf(step, 6)}
+            {ob.stepOf(step, 7)}
           </span>
           <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
             {ob.stepLabels[step - 1]}
           </span>
         </div>
-        <div className="grid grid-cols-6 gap-1.5">
-          {[1, 2, 3, 4, 5, 6].map((idx) => {
+        <div className="grid grid-cols-7 gap-1.5">
+          {[1, 2, 3, 4, 5, 6, 7].map((idx) => {
             const done = idx < step;
             const current = idx === step;
             return (
@@ -894,7 +1049,7 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
                         )}
                         <input
                           type="file"
-                          accept="image/*"
+                          accept="image/png,image/jpeg,image/webp,image/gif,image/avif"
                           className="hidden"
                           onChange={(e) =>
                             void handleProductPhotoUpload(item.id, e.target.files?.[0])
@@ -909,13 +1064,14 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
                         <input
                           type="text"
                           value={item.name}
-                          onChange={(e) =>
+                          onChange={(e) => {
+                            setHasSkippedProducts(false);
                             setItems((prev) =>
                               prev.map((it) =>
                                 it.id === item.id ? { ...it, name: e.target.value } : it
                               )
-                            )
-                          }
+                            );
+                          }}
                           placeholder={ob.productNamePlaceholder}
                           className="w-full min-h-[42px] px-3 py-2 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
                         />
@@ -960,7 +1116,8 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
 
             <button
               type="button"
-              onClick={() =>
+              onClick={() => {
+                setHasSkippedProducts(false);
                 setItems((prev) => [
                   ...prev,
                   {
@@ -970,8 +1127,8 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
                     stock: '15',
                     description: '',
                   },
-                ])
-              }
+                ]);
+              }}
               className="min-h-[42px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 hover:border-blue-500 text-xs font-semibold text-blue-600 dark:text-blue-400 cursor-pointer"
             >
               <Plus className="w-4 h-4" />
@@ -980,8 +1137,261 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
           </div>
         )}
 
-        {/* STEP 4: CONTACT & MAP */}
+        {/* STEP 4: BLOG (OPTIONAL + SKIP) */}
         {step === 4 && (
+          <div className="space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h2 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white">
+                  {ob.blogStepTitle}
+                </h2>
+                <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1">
+                  {ob.blogStepSubtitle}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleSkipBlog}
+                className="self-start sm:self-auto min-h-[40px] px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 shrink-0 cursor-pointer"
+              >
+                {ob.skipBlogBtn}
+              </button>
+            </div>
+
+            <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 space-y-4">
+              <label className="flex items-start gap-3 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={isBlogEnabled}
+                  onChange={(e) => setIsBlogEnabled(e.target.checked)}
+                  className="mt-0.5 w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                />
+                <div>
+                  <span className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
+                    <BookOpen className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                    <span>{ob.enableBlogLabel}</span>
+                  </span>
+                  <span className="text-xs text-slate-500 dark:text-slate-400 block mt-0.5">
+                    {ob.enableBlogHint}
+                  </span>
+                </div>
+              </label>
+
+              {isBlogEnabled && (
+                <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-3.5">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                      {ob.blogTitleLabel}
+                    </label>
+                    <input
+                      type="text"
+                      value={blogTitle}
+                      onChange={(e) => setBlogTitle(e.target.value)}
+                      placeholder={ob.blogTitlePlaceholder}
+                      className="w-full min-h-[42px] px-3.5 py-2 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                      {ob.blogDescLabel}
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={blogDescription}
+                      onChange={(e) => setBlogDescription(e.target.value)}
+                      placeholder={ob.blogDescPlaceholder}
+                      className="w-full px-3.5 py-2 text-xs sm:text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                      {ob.blogCoverLabel}
+                    </label>
+                    {blogCoverUrl ? (
+                      <div className="flex items-center justify-between gap-3 p-2.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+                        <img
+                          src={blogCoverUrl}
+                          alt="Blog cover preview"
+                          referrerPolicy="no-referrer"
+                          className="w-16 h-11 rounded-lg object-cover"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setBlogCoverUrl('')}
+                          className="text-xs font-medium text-rose-600 hover:underline cursor-pointer"
+                        >
+                          {ob.logoRemoveBtn}
+                        </button>
+                      </div>
+                    ) : (
+                      <label className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
+                        {blogCoverUploading ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Upload className="w-3.5 h-3.5" />
+                        )}
+                        <span>{ob.uploadPhotoBtn}</span>
+                        <input
+                          type="file"
+                          accept="image/png,image/jpeg,image/webp,image/gif,image/avif"
+                          className="hidden"
+                          onChange={(e) => void handleBlogCoverUpload(e.target.files?.[0])}
+                        />
+                      </label>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {isBlogEnabled && (
+              <div className="space-y-3">
+                {blogPosts.map((post, idx) => (
+                  <div
+                    key={post.tempId}
+                    className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/50 space-y-3"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                        #{idx + 1}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setBlogPosts((prev) => prev.filter((p) => p.tempId !== post.tempId))
+                        }
+                        className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg cursor-pointer"
+                        aria-label="Remove blog post"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+
+                    <div className="flex flex-col sm:flex-row gap-3.5">
+                      <div className="shrink-0">
+                        <label className="w-24 h-24 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 flex flex-col items-center justify-center gap-1 cursor-pointer overflow-hidden hover:border-blue-500 transition-colors relative">
+                          {post.coverImageUrl ? (
+                            <>
+                              <img
+                                src={post.coverImageUrl}
+                                alt={post.title || 'Post cover'}
+                                referrerPolicy="no-referrer"
+                                className="w-full h-full object-cover"
+                              />
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.preventDefault();
+                                  setBlogPosts((prev) =>
+                                    prev.map((p) =>
+                                      p.tempId === post.tempId ? { ...p, coverImageUrl: '' } : p
+                                    )
+                                  );
+                                }}
+                                className="absolute top-1 right-1 p-0.5 rounded-full bg-white/90 text-rose-600 shadow-xs"
+                                aria-label="Clear post cover"
+                              >
+                                <XCircle className="w-3.5 h-3.5" />
+                              </button>
+                            </>
+                          ) : uploadingBlogPostId === post.tempId ? (
+                            <Loader2 className="w-5 h-5 text-blue-600 animate-spin" />
+                          ) : (
+                            <>
+                              <Upload className="w-4 h-4 text-slate-400" />
+                              <span className="text-[10px] font-medium text-slate-500 px-1 text-center">
+                                {ob.uploadPhotoBtn}
+                              </span>
+                            </>
+                          )}
+                          <input
+                            type="file"
+                            accept="image/png,image/jpeg,image/webp,image/gif,image/avif"
+                            className="hidden"
+                            onChange={(e) =>
+                              void handleBlogPostPhotoUpload(post.tempId, e.target.files?.[0])
+                            }
+                          />
+                        </label>
+                      </div>
+
+                      <div className="flex-1 space-y-2.5">
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                          <input
+                            type="text"
+                            value={post.title}
+                            onChange={(e) =>
+                              setBlogPosts((prev) =>
+                                prev.map((p) =>
+                                  p.tempId === post.tempId ? { ...p, title: e.target.value } : p
+                                )
+                              )
+                            }
+                            placeholder={ob.blogPostTitlePlaceholder}
+                            className="sm:col-span-2 w-full min-h-[40px] px-3 py-2 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                          />
+                          <input
+                            type="text"
+                            value={post.category || ''}
+                            onChange={(e) =>
+                              setBlogPosts((prev) =>
+                                prev.map((p) =>
+                                  p.tempId === post.tempId
+                                    ? { ...p, category: e.target.value }
+                                    : p
+                                )
+                              )
+                            }
+                            placeholder={ob.blogPostCategoryPlaceholder}
+                            className="w-full min-h-[40px] px-3 py-2 text-xs sm:text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                          />
+                        </div>
+                        <textarea
+                          rows={2}
+                          value={post.content}
+                          onChange={(e) =>
+                            setBlogPosts((prev) =>
+                              prev.map((p) =>
+                                p.tempId === post.tempId ? { ...p, content: e.target.value } : p
+                              )
+                            )
+                          }
+                          placeholder={ob.blogPostContentPlaceholder}
+                          className="w-full px-3 py-2 text-xs rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                ))}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsBlogEnabled(true);
+                    setBlogPosts((prev) => [
+                      ...prev,
+                      {
+                        tempId: `bp-${Date.now()}-${prev.length}`,
+                        title: '',
+                        category: '',
+                        content: '',
+                        coverImageUrl: '',
+                        status: 'published',
+                      },
+                    ]);
+                  }}
+                  className="min-h-[42px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 hover:border-blue-500 text-xs font-semibold text-blue-600 dark:text-blue-400 cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>{ob.addBlogPostBtn}</span>
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* STEP 5: CONTACT & MAP */}
+        {step === 5 && (
           <div className="space-y-5">
             <div>
               <h2 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white">
@@ -1071,8 +1481,8 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
           </div>
         )}
 
-        {/* STEP 5: WEBSITE ADDRESS */}
-        {step === 5 && (
+        {/* STEP 6: WEBSITE ADDRESS */}
+        {step === 6 && (
           <div className="space-y-5">
             <div>
               <h2 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white">
@@ -1134,8 +1544,8 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
           </div>
         )}
 
-        {/* STEP 6: LIVE PREVIEW & CREATE */}
-        {step === 6 && (
+        {/* STEP 7: LIVE PREVIEW & CREATE */}
+        {step === 7 && (
           <div className="space-y-5">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
@@ -1204,7 +1614,7 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
             <span>{ob.backBtn}</span>
           </button>
 
-          {step < 6 ? (
+          {step < 7 ? (
             <button
               type="button"
               onClick={handleNext}

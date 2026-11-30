@@ -484,7 +484,7 @@ export interface TranslationDictionary {
     seoDescription: string;
     planBarPeriod: string;
     openVisualEditor: string;
-    steps: [string, string, string, string, string];
+    steps: [string, string, string, string, string, string];
     stepOf: (current: number, total: number) => string;
     groups: Record<string, string>;
     categories: Record<BusinessNiche, LocalizedCategoryMeta>;
@@ -542,6 +542,39 @@ export interface TranslationDictionary {
       addAnother: string;
       back: string;
       continueDesign: string;
+      continueBlog: string;
+      skipForBlogOnly: string;
+      resumeProducts: string;
+      productsSkippedTitle: string;
+      productsSkippedDesc: string;
+    };
+    blogStep: {
+      subtitleBadge: string;
+      title: string;
+      subtitle: string;
+      enableToggleLabel: string;
+      enableToggleHint: string;
+      skipBlogBtn: string;
+      blogTitleLabel: string;
+      blogTitlePlaceholder: string;
+      shortDescLabel: string;
+      shortDescPlaceholder: string;
+      coverImageLabel: string;
+      uploadCoverBtn: string;
+      removeCoverBtn: string;
+      postsSectionTitle: string;
+      addPostBtn: string;
+      postTitleLabel: string;
+      postTitlePlaceholder: string;
+      postCategoryLabel: string;
+      postCategoryPlaceholder: string;
+      postCoverLabel: string;
+      postContentLabel: string;
+      postContentPlaceholder: string;
+      removePostTitle: string;
+      noPostsYet: string;
+      continueDesign: string;
+      postNeedsTitle: string;
     };
     step4: {
       subtitleBadge: string;
@@ -772,6 +805,7 @@ export interface TranslationDictionary {
     nav: {
       overview: string;
       myWebsite: string;
+      blog: string;
       products: string;
       orders: string;
       inventory: string;
@@ -829,6 +863,20 @@ export interface TranslationDictionary {
       productStockPlaceholder: string;
       productDescPlaceholder: string;
       uploadPhotoBtn: string;
+      blogStepTitle: string;
+      blogStepSubtitle: string;
+      skipBlogBtn: string;
+      enableBlogLabel: string;
+      enableBlogHint: string;
+      blogTitleLabel: string;
+      blogTitlePlaceholder: string;
+      blogDescLabel: string;
+      blogDescPlaceholder: string;
+      blogCoverLabel: string;
+      addBlogPostBtn: string;
+      blogPostTitlePlaceholder: string;
+      blogPostCategoryPlaceholder: string;
+      blogPostContentPlaceholder: string;
       step4Title: string;
       step4Subtitle: string;
       phoneLabel: string;
@@ -2042,8 +2090,9 @@ export const TRANSLATIONS: Record<Language, TranslationDictionary> = {
         '1. Category',
         '2. Business & Domain',
         '3. Products',
-        '4. Design & Preview',
-        '5. Activate & Publish',
+        '4. Blog (Optional)',
+        '5. Design & Preview',
+        '6. Activate & Publish',
       ],
       stepOf: (current, total) => `Step ${current} of ${total}`,
       groups: {
@@ -2188,6 +2237,42 @@ export const TRANSLATIONS: Record<Language, TranslationDictionary> = {
         addAnother: 'Add Another Product / Service',
         back: 'Back',
         continueDesign: 'Continue to Design & Preview',
+        continueBlog: 'Continue to Blog (Optional)',
+        skipForBlogOnly: 'Skip Products (Use Blog Only)',
+        resumeProducts: 'Add Products',
+        productsSkippedTitle: 'Products skipped — creating a Blog-only website',
+        productsSkippedDesc:
+          'You can still add products anytime later from your Merchant Dashboard.',
+      },
+      blogStep: {
+        subtitleBadge: 'Optional Editorial Section',
+        title: 'Add a Blog Section (Optional)',
+        subtitle:
+          'Publish stories, guides, or updates alongside your business. Skip this step if you want a Products-only website.',
+        enableToggleLabel: 'Include a Blog on my website',
+        enableToggleHint:
+          'Your public Blog link and section will appear automatically whenever at least one post is published.',
+        skipBlogBtn: 'Skip Blog & Continue',
+        blogTitleLabel: 'Blog Title',
+        blogTitlePlaceholder: 'e.g. Our Journal & Guides',
+        shortDescLabel: 'Short Description',
+        shortDescPlaceholder: 'Stories, product care guides, and announcements from our team.',
+        coverImageLabel: 'Blog Cover Image (Optional)',
+        uploadCoverBtn: 'Upload Cover Image',
+        removeCoverBtn: 'Remove Cover',
+        postsSectionTitle: 'Initial Blog Posts',
+        addPostBtn: 'Add Blog Post',
+        postTitleLabel: 'Post Title *',
+        postTitlePlaceholder: 'e.g. How We Source Authentic Craftsmanship',
+        postCategoryLabel: 'Category',
+        postCategoryPlaceholder: 'e.g. Guides, Stories, News',
+        postCoverLabel: 'Post Cover Image',
+        postContentLabel: 'Content',
+        postContentPlaceholder: 'Write your article or announcement here...',
+        removePostTitle: 'Remove blog post',
+        noPostsYet: 'No initial blog posts added yet. Add a post below or skip this step.',
+        continueDesign: 'Continue to Design & Preview',
+        postNeedsTitle: 'Please give every blog post a title or remove blank posts.',
       },
       step4: {
         subtitleBadge: 'Design, Media & Live Preview',
@@ -2445,6 +2530,7 @@ export const TRANSLATIONS: Record<Language, TranslationDictionary> = {
       nav: {
         overview: 'Overview',
         myWebsite: 'My Website',
+        blog: 'Blog',
         products: 'Products',
         orders: 'Orders',
         inventory: 'Your Stock',
@@ -2481,6 +2567,7 @@ export const TRANSLATIONS: Record<Language, TranslationDictionary> = {
           'Business Info',
           'Brand & Design',
           'First Products',
+          'Blog (Optional)',
           'Contact & Map',
           'Website Address',
           'Preview & Create',
@@ -2510,6 +2597,20 @@ export const TRANSLATIONS: Record<Language, TranslationDictionary> = {
         productStockPlaceholder: 'Stock qty',
         productDescPlaceholder: 'Short details for shoppers...',
         uploadPhotoBtn: 'Upload Photo',
+        blogStepTitle: 'Add a Blog section (Optional)',
+        blogStepSubtitle: 'Share updates, guides, or stories — or skip and continue without a blog.',
+        skipBlogBtn: 'Skip for now',
+        enableBlogLabel: 'Enable Blog Section',
+        enableBlogHint: 'Add a blog title, cover photo, and publish posts anytime from Dashboard → Blog.',
+        blogTitleLabel: 'Blog Title',
+        blogTitlePlaceholder: 'e.g. Stories & Updates',
+        blogDescLabel: 'Short Description',
+        blogDescPlaceholder: 'News, product tips, and stories from our team.',
+        blogCoverLabel: 'Blog Cover Image (Optional)',
+        addBlogPostBtn: 'Add Blog Post',
+        blogPostTitlePlaceholder: 'Post title *',
+        blogPostCategoryPlaceholder: 'Category (e.g. Guides)',
+        blogPostContentPlaceholder: 'Write your blog post content...',
         step4Title: 'How can customers reach you?',
         step4Subtitle: 'Add your phone, WhatsApp, and location so buyers can contact or visit you easily.',
         phoneLabel: 'Phone Number',
@@ -3746,8 +3847,9 @@ export const TRANSLATIONS: Record<Language, TranslationDictionary> = {
         '১. ক্যাটাগরি',
         '২. ব্যবসা ও ডোমেইন',
         '৩. পণ্যসমূহ',
-        '৪. ডিজাইন ও প্রিভিউ',
-        '৫. পেমেন্ট ও পাবলিশ',
+        '৪. ব্লগ (ঐচ্ছিক)',
+        '৫. ডিজাইন ও প্রিভিউ',
+        '৬. পেমেন্ট ও পাবলিশ',
       ],
       stepOf: (current, total) => `ধাপ ${current} / ${total}`,
       groups: {
@@ -3892,6 +3994,41 @@ export const TRANSLATIONS: Record<Language, TranslationDictionary> = {
         addAnother: 'আরেকটি পণ্য / সেবা যুক্ত করুন',
         back: 'পেছনে যান',
         continueDesign: 'ডিজাইন ও প্রিভিউতে যান',
+        continueBlog: 'ব্লগ ধাপে যান (ঐচ্ছিক)',
+        skipForBlogOnly: 'পণ্য বাদ দিন (শুধু ব্লগ ব্যবহার করুন)',
+        resumeProducts: 'পণ্য যুক্ত করুন',
+        productsSkippedTitle: 'পণ্য বাদ দেওয়া হয়েছে — শুধু ব্লগ ওয়েবসাইট তৈরি হচ্ছে',
+        productsSkippedDesc: 'আপনি পরবর্তীতে যেকোনো সময় মার্চেন্ট ড্যাশবোর্ড থেকে পণ্য যোগ করতে পারবেন।',
+      },
+      blogStep: {
+        subtitleBadge: 'ঐচ্ছিক ব্লগ ও আর্টিকেল সেকশন',
+        title: 'একটি ব্লগ সেকশন যোগ করুন (ঐচ্ছিক)',
+        subtitle:
+          'আপনার ব্যবসার পাশাপাশি গল্প, গাইড বা আপডেট প্রকাশ করুন। শুধু পণ্যের ওয়েবসাইট চাইলে এই ধাপটি স্কিপ করুন।',
+        enableToggleLabel: 'আমার ওয়েবসাইটে ব্লগ সেকশন চালু করুন',
+        enableToggleHint:
+          'কমপক্ষে একটি ব্লগ পোস্ট পাবলিশ থাকলেই পাবলিক ওয়েবসাইটে ব্লগ মেনু ও সেকশন স্বয়ংক্রিয়ভাবে দেখাবে।',
+        skipBlogBtn: 'ব্লগ স্কিপ করে এগিয়ে যান',
+        blogTitleLabel: 'ব্লগের শিরোনাম',
+        blogTitlePlaceholder: 'যেমন: আমাদের গল্প ও গাইড',
+        shortDescLabel: 'সংক্ষিপ্ত বিবরণ',
+        shortDescPlaceholder: 'আমাদের টিমের গল্প, পণ্যের গাইড ও সর্বশেষ ঘোষণা।',
+        coverImageLabel: 'ব্লগ কভার ছবি (ঐচ্ছিক)',
+        uploadCoverBtn: 'কভার ছবি আপলোড করুন',
+        removeCoverBtn: 'কভার সরান',
+        postsSectionTitle: 'প্রাথমিক ব্লগ পোস্টসমূহ',
+        addPostBtn: 'নতুন ব্লগ পোস্ট যোগ করুন',
+        postTitleLabel: 'পোস্টের শিরোনাম *',
+        postTitlePlaceholder: 'যেমন: আমাদের কারুশিল্প ও মানের গল্প',
+        postCategoryLabel: 'ক্যাটাগরি',
+        postCategoryPlaceholder: 'যেমন: গাইড, গল্প, খবর',
+        postCoverLabel: 'পোস্টের কভার ছবি',
+        postContentLabel: 'বিস্তারিত লেখা',
+        postContentPlaceholder: 'আপনার ব্লগ পোস্টের লেখা এখানে লিখুন...',
+        removePostTitle: 'পোস্ট মুছুন',
+        noPostsYet: 'এখনো কোনো ব্লগ পোস্ট যোগ করা হয়নি। নিচে বাটনে ক্লিক করে যোগ করুন অথবা ধাপটি স্কিপ করুন।',
+        continueDesign: 'ডিজাইন ও প্রিভিউতে যান',
+        postNeedsTitle: 'প্রতিটি ব্লগ পোস্টের শিরোনাম দিন অথবা খালি পোস্টটি মুছে দিন।',
       },
       step4: {
         subtitleBadge: 'ডিজাইন, মিডিয়া ও লাইভ প্রিভিউ',
@@ -4149,6 +4286,7 @@ export const TRANSLATIONS: Record<Language, TranslationDictionary> = {
       nav: {
         overview: 'ওভারভিউ',
         myWebsite: 'আমার ওয়েবসাইট',
+        blog: 'ব্লগ',
         products: 'পণ্যসমূহ',
         orders: 'অর্ডার',
         inventory: 'আপনার স্টক',
@@ -4185,6 +4323,7 @@ export const TRANSLATIONS: Record<Language, TranslationDictionary> = {
           'ব্যবসার তথ্য',
           'ব্র্যান্ড ও ডিজাইন',
           'প্রথম পণ্য',
+          'ব্লগ (ঐচ্ছিক)',
           'যোগাযোগ ও ম্যাপ',
           'ওয়েবসাইট ঠিকানা',
           'প্রিভিউ ও তৈরি',
@@ -4214,6 +4353,20 @@ export const TRANSLATIONS: Record<Language, TranslationDictionary> = {
         productStockPlaceholder: 'স্টক সংখ্যা',
         productDescPlaceholder: 'ক্রেতাদের জন্য সংক্ষিপ্ত বিবরণ...',
         uploadPhotoBtn: 'ছবি আপলোড করুন',
+        blogStepTitle: 'ব্লগ সেকশন যোগ করুন (ঐচ্ছিক)',
+        blogStepSubtitle: 'খবর, গাইড বা গল্প শেয়ার করুন — অথবা স্কিপ করে পরের ধাপে যান।',
+        skipBlogBtn: 'আপাতত স্কিপ করুন',
+        enableBlogLabel: 'ব্লগ সেকশন চালু করুন',
+        enableBlogHint: 'ব্লগ শিরোনাম ও কভার ছবি দিন এবং ড্যাশবোর্ড → ব্লগ থেকে যেকোনো সময় পোস্ট পরিচালনা করুন।',
+        blogTitleLabel: 'ব্লগের শিরোনাম',
+        blogTitlePlaceholder: 'যেমন: গল্প ও আপডেট',
+        blogDescLabel: 'সংক্ষিপ্ত বিবরণ',
+        blogDescPlaceholder: 'আমাদের টিমের গল্প, টিপস ও আপডেট।',
+        blogCoverLabel: 'ব্লগ কভার ছবি (ঐচ্ছিক)',
+        addBlogPostBtn: 'ব্লগ পোস্ট যোগ করুন',
+        blogPostTitlePlaceholder: 'পোস্টের শিরোনাম *',
+        blogPostCategoryPlaceholder: 'ক্যাটাগরি (যেমন: গাইড)',
+        blogPostContentPlaceholder: 'আপনার ব্লগ পোস্টের লেখা লিখুন...',
         step4Title: 'ক্রেতারা কীভাবে যোগাযোগ করবে?',
         step4Subtitle: 'ফোন, WhatsApp এবং ঠিকানা দিন যাতে ক্রেতারা সহজে অর্ডার ও যোগাযোগ করতে পারে।',
         phoneLabel: 'ফোন নম্বর',

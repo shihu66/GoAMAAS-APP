@@ -31,6 +31,7 @@ import {
   Store as StoreIcon,
   MoreHorizontal,
   ArrowUpRight,
+  BookOpen,
 } from 'lucide-react';
 import { ToastContainer } from '../ui/Toast';
 
@@ -114,6 +115,7 @@ export const DashboardLayout: React.FC = () => {
       { label: navText.overview, path: '/dashboard', icon: LayoutDashboard },
       { label: navText.myWebsite, path: '/dashboard/subscribed-website', icon: Globe2 },
       { label: navText.products, path: '/dashboard/products', icon: Package },
+      { label: navText.blog, path: '/dashboard/blog', icon: BookOpen },
       {
         label: navText.orders,
         path: '/dashboard/orders',

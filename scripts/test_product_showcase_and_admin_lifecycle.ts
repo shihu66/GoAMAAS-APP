@@ -678,8 +678,8 @@ async function runTests() {
           : [];
         storageDeleteRequests.push({ url, prefixes });
         if (forceStorageDeleteFail) {
-          return new Response(JSON.stringify({ error: 'Storage delete error' }), {
-            status: 500,
+          return new Response(JSON.stringify({ error: 'Rate limit exceeded' }), {
+            status: 429,
             headers: { 'Content-Type': 'application/json' },
           });
         }
@@ -2673,6 +2673,89 @@ async function runTests() {
         rpcHttpErrorOverride = null;
       }
     });
+
+    await check('2.35 /api/admin-website-action rejects empty PATCH results (409 PAYMENT_STATUS_CHANGED), audit write failures (502), and unowned reactivate (400 PAYMENT_REQUIRED)', async () => {
+      const savedFetch = globalThis.fetch;
+      try {
+        // Case A: Concurrent payment_status flip -> PATCH returns [] (0 rows) -> 409 PAYMENT_STATUS_CHANGED, no audit insert
+        let auditPostCount = 0;
+        globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+          const method = String(init?.method || 'GET').toUpperCase();
+          if (url.includes('/rest/v1/subscribed_websites') && method === 'PATCH') {
+            return new Response(JSON.stringify([]), { status: 200, headers: { 'Content-Type': 'application/json' } });
+          }
+          if (url.includes('/rest/v1/website_lifecycle_audit_logs') && method === 'POST') {
+            auditPostCount += 1;
+          }
+          return savedFetch(input, init);
+        }) as typeof fetch;
+
+        const emptyPatchRes = makeMockReqRes({
+          origin: 'https://app.amaas.xyz',
+          authorization: `Bearer ${adminToken}`,
+          ip: '203.0.113.91',
+          body: { action: 'reactivate', websiteId: WEBSITE_UUID, reason: 'Concurrency check' },
+        });
+        await adminWebsiteActionHandler(emptyPatchRes.req, emptyPatchRes.res);
+        assert.equal(emptyPatchRes.getResult().statusCode, 409);
+        assert.equal(emptyPatchRes.getResult().json?.code, 'PAYMENT_STATUS_CHANGED');
+        assert.equal(auditPostCount, 0);
+
+        // Case B: Audit log POST failure -> 502 LIFECYCLE_AUDIT_LOG_FAILED
+        globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+          const method = String(init?.method || 'GET').toUpperCase();
+          if (url.includes('/rest/v1/website_lifecycle_audit_logs') && method === 'POST') {
+            return new Response(JSON.stringify({ message: 'Audit table error' }), {
+              status: 500,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          }
+          return savedFetch(input, init);
+        }) as typeof fetch;
+
+        const auditFailRes = makeMockReqRes({
+          origin: 'https://app.amaas.xyz',
+          authorization: `Bearer ${adminToken}`,
+          ip: '203.0.113.91',
+          body: { action: 'suspend', websiteId: WEBSITE_UUID, reason: 'Audit failure check' },
+        });
+        await adminWebsiteActionHandler(auditFailRes.req, auditFailRes.res);
+        assert.equal(auditFailRes.getResult().statusCode, 502);
+        assert.equal(auditFailRes.getResult().json?.code, 'LIFECYCLE_AUDIT_LOG_FAILED');
+
+        // Case C: Null user_id website on reactivate -> 400 PAYMENT_REQUIRED without querying payment_requests
+        let paymentLookupCount = 0;
+        globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+          const method = String(init?.method || 'GET').toUpperCase();
+          if (url.includes('/rest/v1/subscribed_websites') && method === 'GET' && url.includes(`id=eq.${WEBSITE_UUID}`)) {
+            return new Response(JSON.stringify([{ ...currentSiteState, user_id: null }]), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          }
+          if (url.includes('/rest/v1/payment_requests')) {
+            paymentLookupCount += 1;
+          }
+          return savedFetch(input, init);
+        }) as typeof fetch;
+
+        const nullOwnerRes = makeMockReqRes({
+          origin: 'https://app.amaas.xyz',
+          authorization: `Bearer ${adminToken}`,
+          ip: '203.0.113.91',
+          body: { action: 'reactivate', websiteId: WEBSITE_UUID, reason: 'Unowned site check' },
+        });
+        await adminWebsiteActionHandler(nullOwnerRes.req, nullOwnerRes.res);
+        assert.equal(nullOwnerRes.getResult().statusCode, 400);
+        assert.equal(nullOwnerRes.getResult().json?.code, 'PAYMENT_REQUIRED');
+        assert.equal(paymentLookupCount, 0);
+      } finally {
+        globalThis.fetch = savedFetch;
+      }
+    });
   } finally {
     globalThis.fetch = originalFetch;
     process.env.VITE_SUPABASE_URL = prevEnv.VITE_SUPABASE_URL;
@@ -4292,7 +4375,7 @@ async function runTests() {
     assert.equal(verifyBlocked, true);
   });
 
-  await check('3.17 Concurrent DB writes flip storage_deletion_reservations to referenced_aborted via triggers, verification excludes them, retries deduplicate, and unauthorized RPC calls fail', async () => {
+  await check('3.17 BEFORE guard trigger blocks concurrent DB writes to reserved storage paths, verification excludes referenced_aborted/manual_review, retries deduplicate, and unauthorized RPC calls fail', async () => {
     await setDbSession(null, null, 'postgres');
 
     const storeRaceId = (
@@ -4377,9 +4460,21 @@ async function runTests() {
     assert.equal(resRows.rows.length, 4);
     assert.ok(resRows.rows.every((r) => r.status === 'reserved'));
 
-    // Concurrent DB writers reference 3 of those paths AFTER deletion committed
+    // Concurrent DB writers attempting to reference reserved paths AFTER deletion committed MUST be rejected by BEFORE trigger
     await setDbSession(null, null, 'postgres');
-    await db.exec(`
+    const assertReservedWriteRejected = async (label: string, sql: string) => {
+      let rejected = false;
+      try {
+        await db.exec(sql);
+      } catch (err: any) {
+        if (String(err?.message || '').includes('currently reserved for permanent deletion')) {
+          rejected = true;
+        }
+      }
+      assert.equal(rejected, true, `${label} should be rejected while path is reserved`);
+    };
+
+    await assertReservedWriteRejected('orders.items', `
       INSERT INTO public.orders (store_id, order_number, customer_name, customer_phone, address, city, total, subtotal, source, items)
       VALUES (
         '${storeRaceId}', 'ORD-RACE-CONC', 'Concurrent Buyer', '01766666666', 'Dhaka', 'Dhaka', 150, 150,
@@ -4390,11 +4485,15 @@ async function runTests() {
           'imageUrl', 'https://mock.supabase.co/storage/v1/object/public/website-assets/${pathOrderRace}'
         ))
       );
+    `);
 
+    await assertReservedWriteRejected('products.image_url', `
       UPDATE public.products
       SET image_url = 'https://mock.supabase.co/storage/v1/object/public/website-assets/${pathProdRace}'
       WHERE id = '${survProdRaceId}'::uuid;
+    `);
 
+    await assertReservedWriteRejected('subscribed_websites.config', `
       UPDATE public.subscribed_websites
       SET config = jsonb_build_object(
         'bannerImageUrl', 'https://mock.supabase.co/storage/v1/object/public/website-assets/${pathSiteRace}'
@@ -4402,16 +4501,15 @@ async function runTests() {
       WHERE id = '${siteRaceSurvId}'::uuid;
     `);
 
-    await setDbSession(null, null, 'service_role');
-    const postWriteResRows = await db.query<{ object_path: string; status: string }>(
-      `SELECT object_path, status FROM public.storage_deletion_reservations WHERE website_id = '${siteRaceDelId}'::uuid;`
-    );
-    const statusMap = new Map(postWriteResRows.rows.map((r) => [r.object_path, r.status]));
-    assert.equal(statusMap.get(pathOrderRace), 'referenced_aborted');
-    assert.equal(statusMap.get(pathProdRace), 'referenced_aborted');
-    assert.equal(statusMap.get(pathSiteRace), 'referenced_aborted');
-    assert.equal(statusMap.get(pathSafeDelete), 'reserved');
+    // Simulate legacy/recovered referenced_aborted reservations to verify exclusion by verification & recording RPCs
+    await db.exec(`
+      UPDATE public.storage_deletion_reservations
+      SET status = 'referenced_aborted', aborted_reason = 'Pre-existing reference conflict'
+      WHERE website_id = '${siteRaceDelId}'::uuid
+        AND object_path IN ('${pathOrderRace}', '${pathProdRace}', '${pathSiteRace}');
+    `);
 
+    await setDbSession(null, null, 'service_role');
     // Global verify RPC sees all 3 aborted paths + excludes them, returning only pathSafeDelete
     const raceVerify = await db.query<{
       res: {
@@ -4797,6 +4895,120 @@ async function runTests() {
       `SELECT public.is_verified_aal2_platform_admin('${DB_ADMIN}'::uuid) AS ok;`
     );
     assert.equal(aal2WithFactor.rows[0].ok, true);
+  });
+
+  await check('3.21 20261123 migration is wrapped in top-level BEGIN/COMMIT and is idempotent on rerun', async () => {
+    await setDbSession(null, null, 'postgres');
+    const stripped = PROPOSED_PERMANENT_DELETE_SQL
+      .replace(/--.*$/gm, '')
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .trim();
+    assert.match(stripped, /^BEGIN;/i, '20261123 must start with top-level BEGIN;');
+    assert.match(stripped, /COMMIT;\s*$/i, '20261123 must end with top-level COMMIT;');
+
+    // Re-run entire 20261123 migration against already-migrated schema
+    await db.exec(PROPOSED_PERMANENT_DELETE_SQL);
+
+    const fnCount = await db.query<{ cnt: string }>(
+      `SELECT COUNT(*)::text AS cnt FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public' AND p.proname = 'admin_permanently_delete_website';`
+    );
+    assert.equal(Number(fnCount.rows[0].cnt), 1, 'Expected single overload of admin_permanently_delete_website');
+  });
+
+  await check('3.22 20261123 Section 0 preflight fails cleanly if 20261029 objects (products.image_url or publish_client_website) are missing', async () => {
+    const preflightDb = new PGlite();
+    try {
+      await preflightDb.exec(`
+        DO $$ BEGIN
+          IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'anon') THEN CREATE ROLE anon; END IF;
+          IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'authenticated') THEN CREATE ROLE authenticated; END IF;
+          IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'service_role') THEN CREATE ROLE service_role BYPASSRLS; END IF;
+        END $$;
+        CREATE SCHEMA IF NOT EXISTS auth;
+        CREATE TABLE IF NOT EXISTS auth.users (id UUID PRIMARY KEY, email TEXT);
+        CREATE OR REPLACE FUNCTION auth.uid() RETURNS UUID AS $$ SELECT NULL::uuid; $$ LANGUAGE sql;
+        CREATE OR REPLACE FUNCTION auth.email() RETURNS TEXT AS $$ SELECT NULL::text; $$ LANGUAGE sql;
+        CREATE OR REPLACE FUNCTION auth.role() RETURNS TEXT AS $$ SELECT 'postgres'::text; $$ LANGUAGE sql;
+        CREATE OR REPLACE FUNCTION auth.jwt() RETURNS JSONB AS $$ SELECT '{}'::jsonb; $$ LANGUAGE sql;
+      `);
+      await preflightDb.exec(baseSchemaSql);
+      // Simulate Production environment missing 20261029 objects (products.image_url & publish_client_website)
+      await preflightDb.exec(`
+        DROP TABLE IF EXISTS public.products CASCADE;
+        CREATE TABLE public.products (id UUID PRIMARY KEY, store_id UUID);
+        DROP FUNCTION IF EXISTS public.publish_client_website(uuid);
+      `);
+      let preflightErr = '';
+      try {
+        await preflightDb.exec(PROPOSED_PERMANENT_DELETE_SQL);
+      } catch (err) {
+        preflightErr = err instanceof Error ? err.message : String(err);
+      }
+      try {
+        await preflightDb.exec('ROLLBACK;');
+      } catch {}
+      assert.ok(preflightErr.includes('Migration preflight failed'), `Expected preflight failure, got: ${preflightErr}`);
+      // Verify atomic rollback / zero partial tables created by Section 2+
+      const cleanupTbl = await preflightDb.query<{ oid: string | null }>(
+        `SELECT pg_catalog.to_regclass('public.website_deletion_storage_cleanups')::text AS oid;`
+      );
+      assert.equal(cleanupTbl.rows[0].oid, null);
+    } finally {
+      await preflightDb.close();
+    }
+  });
+
+  await check('3.23 SQL extract_website_asset_path handles percent-encoded special chars (%2B, %26, %28, UTF-8) matching TypeScript while rejecting %00 and traversal', async () => {
+    await setDbSession(null, null, 'postgres');
+    const res = await db.query<{
+      plus_decoded: string | null;
+      amp_parens_decoded: string | null;
+      null_byte_blocked: string | null;
+      traversal_blocked: string | null;
+    }>(`
+      SELECT
+        public.extract_website_asset_path('https://mock.supabase.co/storage/v1/object/public/website-assets/u1/s1/file%2B1%20hero.png') AS plus_decoded,
+        public.extract_website_asset_path('website-assets/u1/s1/a%26b%20%28v2%29.png') AS amp_parens_decoded,
+        public.extract_website_asset_path('website-assets/u1/s1/evil%00.png') AS null_byte_blocked,
+        public.extract_website_asset_path('https://mock.supabase.co/storage/v1/object/public/website-assets/u1/%2e%2e/secret.png') AS traversal_blocked;
+    `);
+    assert.equal(res.rows[0].plus_decoded, 'u1/s1/file+1 hero.png');
+    assert.equal(res.rows[0].amp_parens_decoded, 'u1/s1/a&b (v2).png');
+    assert.equal(res.rows[0].null_byte_blocked, null);
+    assert.equal(res.rows[0].traversal_blocked, null);
+  });
+
+  await check('3.24 storage_deletion_reservations preserves deleted state and cannot revert to reserved', async () => {
+    await setDbSession(null, null, 'postgres');
+    const delWebsiteId = '99999999-2222-4222-8222-999999999999';
+    const testPath = `${DB_MERCH_B}/already-gone/img.png`;
+    await db.exec(`
+      INSERT INTO public.website_deletion_storage_cleanups (
+        website_id, admin_id, owner_user_id, subdomain, cleanup_status
+      ) VALUES (
+        '${delWebsiteId}'::uuid, '${DB_ADMIN}'::uuid, '${DB_MERCH_B}'::uuid, 'gone-sub', 'completed'
+      )
+      ON CONFLICT (website_id) DO NOTHING;
+
+      INSERT INTO public.storage_deletion_reservations (
+        object_path, object_path_lower, website_id, owner_user_id, status
+      ) VALUES (
+        '${testPath}', lower('${testPath}'), '${delWebsiteId}'::uuid, '${DB_MERCH_B}'::uuid, 'deleted'
+      )
+      ON CONFLICT (object_path_lower) DO UPDATE SET status = 'deleted';
+    `);
+
+    await setDbSession(null, null, 'service_role');
+    await db.query(
+      `SELECT public.admin_verify_storage_paths_for_deletion('${DB_ADMIN}'::uuid, $1::jsonb, '${delWebsiteId}'::uuid) AS res;`,
+      [JSON.stringify([testPath])]
+    );
+
+    await setDbSession(null, null, 'postgres');
+    const row = await db.query<{ status: string }>(
+      `SELECT status FROM public.storage_deletion_reservations WHERE object_path_lower = lower('${testPath}');`
+    );
+    assert.equal(row.rows[0].status, 'deleted', 'deleted reservation must never revert to reserved');
   });
 
   await db.close();

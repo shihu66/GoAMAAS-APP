@@ -354,10 +354,46 @@ export type WebsiteSectionType =
   | 'about'
   | 'highlights'
   | 'products'
+  | 'blog'
   | 'testimonials'
   | 'faq'
   | 'contact'
   | 'location';
+
+export type WebsiteBlogPostStatus = 'draft' | 'published';
+
+export interface WebsiteBlogConfig {
+  enabled: boolean;
+  title?: string;
+  description?: string;
+  coverImageUrl?: string;
+}
+
+export interface WebsiteBlogPost {
+  id: string;
+  websiteId: string;
+  userId?: string;
+  storeId?: string | null;
+  title: string;
+  slug: string;
+  category: string;
+  content: string;
+  coverImageUrl?: string;
+  status: WebsiteBlogPostStatus;
+  publishedAt?: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface WebsiteBlogPostDraftInput {
+  id?: string;
+  title: string;
+  slug?: string;
+  category?: string;
+  content: string;
+  coverImageUrl?: string;
+  status?: WebsiteBlogPostStatus;
+}
 
 export interface WebsiteSectionItem {
   id: string;
@@ -504,6 +540,7 @@ export interface WebsiteEditableFields {
   customLinks?: WebsiteCustomLink[];
   sections?: WebsiteSectionConfig[];
   themeSettings?: WebsiteThemeSettings;
+  blogConfig?: WebsiteBlogConfig;
   customDomain?: string;
 }
 
@@ -551,6 +588,8 @@ export interface SubscribedWebsite {
   customLinks?: WebsiteCustomLink[];
   sections?: WebsiteSectionConfig[];
   themeSettings?: WebsiteThemeSettings;
+  blogConfig?: WebsiteBlogConfig;
+  blogPosts?: WebsiteBlogPost[];
   hasUnpublishedDraft?: boolean;
   draftConfig?: WebsiteEditableFields;
   planName: string; // 'GoAMAAS Website'
@@ -612,6 +651,8 @@ export interface CreateSubscribedWebsiteInput {
   customLinks?: WebsiteCustomLink[];
   sections?: WebsiteSectionConfig[];
   themeSettings?: WebsiteThemeSettings;
+  blogConfig?: WebsiteBlogConfig;
+  initialBlogPosts?: WebsiteBlogPostDraftInput[];
 }
 
 export interface WebsiteSubscriptionPlanConfig {

@@ -2,9 +2,11 @@ import { PGlite } from '@electric-sql/pglite';
 import * as fs from 'fs';
 import {
   DASHBOARD_SUBSCRIPTION_PLANS,
+  FREE_MERCHANT_DASHBOARD_PLAN,
   AI_AUTOMATION_PACKAGES,
   WEBSITE_DEVELOPMENT_PACKAGES,
   DEFAULT_WEBSITE_SUBSCRIPTION_PLAN,
+  getDashboardPlanById,
   normalizeDashboardPlanId,
   resolveCatalogPlanState,
   resolveAuthoritativeServicePrice,
@@ -117,6 +119,7 @@ async function runRemediation20261026Suite() {
 
   async function setupFixture(db: PGlite) {
     await db.exec(baseSchema);
+    await db.exec(migration20261026);
 
     const userA = '11111111-1111-4111-8111-111111111111';
     const userB = '22222222-2222-4222-8222-222222222222';
@@ -553,16 +556,30 @@ async function runRemediation20261026Suite() {
     }
   });
 
-  // TEST 5: Authoritative pricing enforcement + re-runnable service_pricing_catalog preservation + Bank Transfer deduplication
-  await test('5. Tampered payment amounts are rejected, service_pricing_catalog reruns preserve admin prices, and Bank Transfer + publish work atomically', async (db) => {
+  // TEST 5: Authoritative pricing enforcement + free dashboard block + re-runnable service_pricing_catalog preservation + Bank Transfer deduplication
+  await test('5. Tampered payment amounts & paid dashboard_plan requests are rejected, service_pricing_catalog reruns preserve admin prices, and Bank Transfer + publish work atomically', async (db) => {
     const { userA, adminUser } = await setupFixture(db);
 
     // Check TS helper parity with DB catalog
     if (resolveAuthoritativeServicePrice({ serviceType: 'website_subscription', serviceId: 'any', websiteMonthlyFee: 600 }) !== 600) {
       throw new Error('TS pricing mismatch for website_subscription');
     }
-    if (resolveAuthoritativeServicePrice({ serviceType: 'dashboard_plan', serviceId: 'pro' }) !== 999) {
-      throw new Error('TS pricing mismatch for dashboard_plan pro');
+    if (
+      FREE_MERCHANT_DASHBOARD_PLAN.priceMonthly !== 0 ||
+      !DASHBOARD_SUBSCRIPTION_PLANS.every((p) => p.priceMonthly === 0 && p.trialDays === 0)
+    ) {
+      throw new Error('TS pricing mismatch: dashboard plans must all be 0 BDT permanently free');
+    }
+    if (
+      resolveAuthoritativeServicePrice({ serviceType: 'dashboard_plan', serviceId: 'pro', catalog: [], requireCatalog: true }) !== null ||
+      resolveCatalogPlanState({
+        serviceType: 'dashboard_plan',
+        serviceId: 'pro',
+        fallbackLabel: 'Pro',
+        fallbackPriceBdt: 0,
+      }).isAvailable
+    ) {
+      throw new Error('TS pricing helper unexpectedly allowed paid checkout for free dashboard_plan pro');
     }
     if (resolveAuthoritativeServicePrice({ serviceType: 'ai_automation', serviceId: 'growth_auto' }) !== 2499) {
       throw new Error('TS pricing mismatch for ai_automation growth_auto');
@@ -583,43 +600,57 @@ async function runRemediation20261026Suite() {
       `)
     ).rows[0].id;
 
-    // Tampered amounts and unrecognized service codes MUST fail at PostgreSQL trigger layer
-    const invalidPayloads = [
+    // Tampered amounts, unrecognized service codes, and paid dashboard_plan requests MUST fail at PostgreSQL trigger layer
+    const invalidPayloads: Array<{ sql: string; expectedSubstring?: string }> = [
       // 1 BDT instead of 600 BDT for website_subscription
-      `INSERT INTO public.payment_requests (user_id, customer_name, customer_phone, customer_email, service_type, service_id, service_name, plan_tier, amount, payment_method, transaction_id)
-       VALUES ('${userA}', 'M', '01700000000', 'm@t.com', 'website_subscription', '${siteId}', 'AMAAS Website Lite', '৳600/month', 1, 'bKash', 'TAMP_1')`,
-      // 100 BDT instead of 999 BDT for dashboard_plan 'pro'
-      `INSERT INTO public.payment_requests (user_id, customer_name, customer_phone, customer_email, service_type, service_id, service_name, plan_tier, amount, payment_method, transaction_id)
-       VALUES ('${userA}', 'M', '01700000000', 'm@t.com', 'dashboard_plan', 'pro', 'Dashboard Pro', 'Pro', 100, 'bKash', 'TAMP_2')`,
-      // Unrecognized dashboard_plan code
-      `INSERT INTO public.payment_requests (user_id, customer_name, customer_phone, customer_email, service_type, service_id, service_name, plan_tier, amount, payment_method, transaction_id)
-       VALUES ('${userA}', 'M', '01700000000', 'm@t.com', 'dashboard_plan', 'hacked_free_tier', 'Hacked', 'Hacked', 299, 'bKash', 'TAMP_3')`,
+      {
+        sql: `INSERT INTO public.payment_requests (user_id, customer_name, customer_phone, customer_email, service_type, service_id, service_name, plan_tier, amount, payment_method, transaction_id)
+         VALUES ('${userA}', 'M', '01700000000', 'm@t.com', 'website_subscription', '${siteId}', 'AMAAS Website Lite', '৳600/month', 1, 'bKash', 'TAMP_1')`,
+      },
+      // Any dashboard_plan payment request ('pro' or legacy alias) must be rejected with FREE_DASHBOARD / NO_PAYMENT_REQUIRED
+      {
+        sql: `INSERT INTO public.payment_requests (user_id, customer_name, customer_phone, customer_email, service_type, service_id, service_name, plan_tier, amount, payment_method, transaction_id)
+         VALUES ('${userA}', 'M', '01700000000', 'm@t.com', 'dashboard_plan', 'pro', 'Dashboard Pro', 'Pro', 999, 'bKash', 'TAMP_2')`,
+        expectedSubstring: 'FREE_DASHBOARD / NO_PAYMENT_REQUIRED',
+      },
+      {
+        sql: `INSERT INTO public.payment_requests (user_id, customer_name, customer_phone, customer_email, service_type, service_id, service_name, plan_tier, amount, payment_method, transaction_id)
+         VALUES ('${userA}', 'M', '01700000000', 'm@t.com', 'dashboard_plan', 'hacked_free_tier', 'Hacked', 'Hacked', 299, 'bKash', 'TAMP_3')`,
+        expectedSubstring: 'FREE_DASHBOARD / NO_PAYMENT_REQUIRED',
+      },
       // 50 BDT instead of 2499 BDT for ai_automation 'growth_auto'
-      `INSERT INTO public.payment_requests (user_id, customer_name, customer_phone, customer_email, service_type, service_id, service_name, plan_tier, amount, payment_method, transaction_id)
-       VALUES ('${userA}', 'M', '01700000000', 'm@t.com', 'ai_automation', 'growth_auto', 'GROWTH AUTOMATION', 'GROWTH AUTOMATION', 50, 'bKash', 'TAMP_4')`,
+      {
+        sql: `INSERT INTO public.payment_requests (user_id, customer_name, customer_phone, customer_email, service_type, service_id, service_name, plan_tier, amount, payment_method, transaction_id)
+         VALUES ('${userA}', 'M', '01700000000', 'm@t.com', 'ai_automation', 'growth_auto', 'GROWTH AUTOMATION', 'GROWTH AUTOMATION', 50, 'bKash', 'TAMP_4')`,
+      },
       // 500 BDT instead of 15000 BDT for Business Website package
-      `INSERT INTO public.payment_requests (user_id, customer_name, customer_phone, customer_email, service_type, service_id, service_name, plan_tier, amount, payment_method, transaction_id)
-       VALUES ('${userA}', 'M', '01700000000', 'm@t.com', 'website_package', '${siteId}', 'Business Website', 'Business Website', 500, 'bKash', 'TAMP_5')`,
+      {
+        sql: `INSERT INTO public.payment_requests (user_id, customer_name, customer_phone, customer_email, service_type, service_id, service_name, plan_tier, amount, payment_method, transaction_id)
+         VALUES ('${userA}', 'M', '01700000000', 'm@t.com', 'website_package', '${siteId}', 'Business Website', 'Business Website', 500, 'bKash', 'TAMP_5')`,
+      },
     ];
 
-    for (const sql of invalidPayloads) {
+    for (const item of invalidPayloads) {
       let rejected = false;
       try {
-        await db.query(sql);
-      } catch {
-        rejected = true;
+        await db.query(item.sql);
+      } catch (err: any) {
+        const msg = err?.message || '';
+        if (!item.expectedSubstring || msg.includes(item.expectedSubstring)) {
+          rejected = true;
+        }
       }
       if (!rejected) {
-        throw new Error(`Expected tampered payment payload to be rejected:\n${sql}`);
+        throw new Error(`Expected tampered/free-dashboard payment payload to be rejected:\n${item.sql}`);
       }
     }
 
-    // Administrator / service_role updates prices in service_pricing_catalog -> re-running 20261026 & schema.sql MUST NOT overwrite them
+    // Administrator / service_role updates prices in service_pricing_catalog -> re-running 20261026 MUST NOT overwrite them and must keep dashboard_plan absent
     await asUser(db, null, null, 'service_role');
     await db.exec(`
       UPDATE public.service_pricing_catalog
-      SET price_bdt = 1299
-      WHERE service_type = 'dashboard_plan' AND service_code = 'pro';
+      SET price_bdt = 2999
+      WHERE service_type = 'ai_automation' AND service_code = 'growth_auto';
 
       UPDATE public.service_pricing_catalog
       SET price_bdt = 9500
@@ -627,29 +658,35 @@ async function runRemediation20261026Suite() {
 
       UPDATE public.service_pricing_catalog
       SET is_active = false
-      WHERE service_type = 'dashboard_plan' AND service_code = 'starter';
+      WHERE service_type = 'ai_automation' AND service_code = 'ai_bot';
     `);
 
     await db.exec(migration20261026);
-    await db.exec(baseSchema);
+
+    const dashboardCatalogCount = await db.query<{ cnt: string }>(
+      `SELECT COUNT(*)::text AS cnt FROM public.service_pricing_catalog WHERE service_type = 'dashboard_plan';`
+    );
+    if (dashboardCatalogCount.rows[0].cnt !== '0') {
+      throw new Error(`Expected 0 dashboard_plan rows in service_pricing_catalog, found ${dashboardCatalogCount.rows[0].cnt}`);
+    }
 
     const catalogAfterRerun = await db.query<{ service_code: string; price_bdt: string; is_active: boolean }>(`
       SELECT service_code, price_bdt::text, is_active
       FROM public.service_pricing_catalog
-      WHERE (service_type = 'dashboard_plan' AND service_code IN ('pro', 'starter'))
+      WHERE (service_type = 'ai_automation' AND service_code IN ('growth_auto', 'ai_bot'))
          OR (service_type = 'website_package' AND service_code = 'starter_web')
       ORDER BY service_code;
     `);
     const byCode = Object.fromEntries(catalogAfterRerun.rows.map((r) => [r.service_code, r]));
     if (
-      byCode.pro?.price_bdt !== '1299' ||
+      byCode.growth_auto?.price_bdt !== '2999' ||
       byCode.starter_web?.price_bdt !== '9500' ||
-      byCode.starter?.is_active !== false
+      byCode.ai_bot?.is_active !== false
     ) {
       throw new Error(`service_pricing_catalog rerun overwrote admin-managed prices: ${JSON.stringify(byCode)}`);
     }
 
-    // Verify DB trigger enforces the updated admin-managed catalog prices (old 999 rejected, new 1299 accepted)
+    // Verify DB trigger enforces the updated admin-managed catalog prices (old 2499 rejected, new 2999 required)
     await asUser(db, userA, 'merchant_a@test.com', 'authenticated');
     let stalePriceRejected = false;
     try {
@@ -659,14 +696,14 @@ async function runRemediation20261026Suite() {
           service_type, service_id, service_name, plan_tier, amount, payment_method, transaction_id
         ) VALUES (
           '${userA}', 'Merchant A', '01700000000', 'merchant_a@test.com',
-          'dashboard_plan', 'pro', 'Dashboard Pro', 'Pro', 999, 'bKash', 'OLD_PRO_999'
+          'ai_automation', 'growth_auto', 'GROWTH AUTOMATION', 'GROWTH AUTOMATION', 2499, 'bKash', 'OLD_GROWTH_2499'
         );
       `);
     } catch {
       stalePriceRejected = true;
     }
     if (!stalePriceRejected) {
-      throw new Error('Stale 999 BDT price was accepted after admin updated dashboard_plan pro to 1299 BDT');
+      throw new Error('Stale 2499 BDT price was accepted after admin updated ai_automation growth_auto to 2999 BDT');
     }
 
     // Legitimate Bank Transfer with bank_reference (matching fixed ManualPaymentModal)
@@ -686,7 +723,7 @@ async function runRemediation20261026Suite() {
       throw new Error('bank_reference was not trimmed cleanly');
     }
 
-    // Duplicate case-varied bank_reference is rejected with 23505 (using updated 1299 BDT price for pro)
+    // Duplicate case-varied bank_reference is rejected with 23505 (using updated 2999 BDT price for ai_automation growth_auto)
     let dupBankRefBlocked = false;
     try {
       await db.query(`
@@ -696,7 +733,7 @@ async function runRemediation20261026Suite() {
           payment_method, bank_reference
         ) VALUES (
           '${userA}', 'Merchant A', '01700000000', 'merchant_a@test.com',
-          'dashboard_plan', 'pro', 'Dashboard Pro', 'Pro', 1299,
+          'ai_automation', 'growth_auto', 'GROWTH AUTOMATION', 'GROWTH AUTOMATION', 2999,
           'Bank Transfer', 'CITY-SLIP-88412'
         );
       `);
@@ -790,6 +827,46 @@ async function runRemediation20261026Suite() {
         blocked = true;
       }
       if (!blocked) throw new Error(`Non-admin executed privileged website RPC: ${sql}`);
+    }
+
+    // Legacy admin_delete_subscribed_website(UUID) must be revoked from anon & authenticated and fail closed even under service_role
+    const legacyDeletePrivs = await db.query<{ anon_exec: boolean; auth_exec: boolean }>(`
+      SELECT
+        has_function_privilege('anon', 'public.admin_delete_subscribed_website(uuid)', 'EXECUTE') AS anon_exec,
+        has_function_privilege('authenticated', 'public.admin_delete_subscribed_website(uuid)', 'EXECUTE') AS auth_exec;
+    `);
+    if (legacyDeletePrivs.rows[0].anon_exec || legacyDeletePrivs.rows[0].auth_exec) {
+      throw new Error(`Legacy admin_delete_subscribed_website(uuid) still grants EXECUTE to client role(s): ${JSON.stringify(legacyDeletePrivs.rows[0])}`);
+    }
+
+    // Even a verified admin authenticated session cannot execute the legacy deletion RPC
+    await asUser(db, adminUser, 'admin@amaas.xyz', 'authenticated');
+    let adminLegacyDeleteBlocked = false;
+    try {
+      await db.query(`SELECT public.admin_delete_subscribed_website('${siteId}');`);
+    } catch {
+      adminLegacyDeleteBlocked = true;
+    }
+    if (!adminLegacyDeleteBlocked) {
+      throw new Error('Verified admin executed revoked legacy admin_delete_subscribed_website(uuid) RPC');
+    }
+
+    // Even service_role fails closed and never deletes the website row via the legacy RPC
+    await asUser(db, null, null, 'service_role');
+    let serviceRoleLegacyDeleteFailedClosed = false;
+    try {
+      await db.query(`SELECT public.admin_delete_subscribed_website('${siteId}');`);
+    } catch (err: any) {
+      if ((err.message || '').includes('Legacy non-atomic admin_delete_subscribed_website is disabled')) {
+        serviceRoleLegacyDeleteFailedClosed = true;
+      }
+    }
+    if (!serviceRoleLegacyDeleteFailedClosed) {
+      throw new Error('service_role did not fail closed when calling legacy admin_delete_subscribed_website(uuid)');
+    }
+    const stillExistsAfterLegacy = await db.query<{ id: string }>(`SELECT id FROM public.subscribed_websites WHERE id = '${siteId}';`);
+    if (stillExistsAfterLegacy.rows.length !== 1) {
+      throw new Error('Legacy admin_delete_subscribed_website(uuid) deleted a website row despite being disabled');
     }
 
     // 1) Verified admin CANNOT reactivate OR renew an unpaid website (must NOT set payment_status = 'paid')
@@ -1377,16 +1454,20 @@ async function runRemediation20261026Suite() {
     }
   });
 
-  // TEST 9: Dashboard pricing catalog parity, legacy alias migration, inactive plan handling, and strict payment validation
-  await test('9. Dashboard plan IDs/labels/prices match active service_pricing_catalog, legacy plan_* aliases migrate safely, and inactive/unavailable plans never fall back to static prices', async (db) => {
+  // TEST 9: Core Merchant Dashboard permanently FREE (0 BDT), legacy alias normalization, retired dashboard catalog enforcement, and website/AI catalog parity
+  await test('9. Core Merchant Dashboard tiers are permanently 0 BDT, legacy plan_* aliases normalize to free plans, dashboard_plan payments fail with FREE_DASHBOARD / NO_PAYMENT_REQUIRED, and paid website/AI catalog validation stays strict', async (db) => {
     const { userA } = await setupFixture(db);
 
-    // 9a. Verify exact dashboard plan IDs, labels, prices, and zero duplicate IDs across all config arrays
+    // 9a. Verify exact dashboard plan IDs, labels, priceMonthly === 0, trialDays === 0, and zero duplicate IDs across all config arrays
+    if (FREE_MERCHANT_DASHBOARD_PLAN.priceMonthly !== 0) {
+      throw new Error(`Expected FREE_MERCHANT_DASHBOARD_PLAN.priceMonthly === 0, got ${FREE_MERCHANT_DASHBOARD_PLAN.priceMonthly}`);
+    }
+
     const expectedDashboardPlans = [
-      { id: 'starter', name: 'Starter', price: 299 },
-      { id: 'business', name: 'Business', price: 599 },
-      { id: 'pro', name: 'Pro', price: 999 },
-      { id: 'enterprise', name: 'Enterprise', price: 1999 },
+      { id: 'starter', name: 'Starter', price: 0 },
+      { id: 'business', name: 'Business', price: 0 },
+      { id: 'pro', name: 'Pro', price: 0 },
+      { id: 'enterprise', name: 'Enterprise', price: 0 },
     ];
     if (DASHBOARD_SUBSCRIPTION_PLANS.length !== 4) {
       throw new Error(`Expected 4 dashboard plans, got ${DASHBOARD_SUBSCRIPTION_PLANS.length}`);
@@ -1394,9 +1475,9 @@ async function runRemediation20261026Suite() {
     for (let i = 0; i < expectedDashboardPlans.length; i++) {
       const actual = DASHBOARD_SUBSCRIPTION_PLANS[i];
       const exp = expectedDashboardPlans[i];
-      if (actual.id !== exp.id || actual.name !== exp.name || actual.priceMonthly !== exp.price) {
+      if (actual.id !== exp.id || actual.name !== exp.name || actual.priceMonthly !== exp.price || actual.trialDays !== 0) {
         throw new Error(
-          `Dashboard plan mismatch at index ${i}: expected ${JSON.stringify(exp)}, got id=${actual.id}, name=${actual.name}, price=${actual.priceMonthly}`
+          `Dashboard plan mismatch at index ${i}: expected id=${exp.id}, name=${exp.name}, priceMonthly=${exp.price}, trialDays=0; got id=${actual.id}, name=${actual.name}, priceMonthly=${actual.priceMonthly}, trialDays=${actual.trialDays}`
         );
       }
     }
@@ -1411,21 +1492,21 @@ async function runRemediation20261026Suite() {
       throw new Error(`Duplicate plan/package IDs detected in pricingConfig: ${allIds.join(', ')}`);
     }
 
-    // 9b. Verify legacy aliases migrate to canonical IDs and NEVER resolve to 500/1500/2500
-    const aliasExpectations: Array<[string, string, number]> = [
-      ['plan_starter', 'starter', 299],
-      ['plan_growth', 'business', 599],
-      ['growth', 'business', 599],
-      ['plan_pro', 'pro', 999],
-      ['plan_enterprise', 'enterprise', 1999],
-      ['dashboard_starter', 'starter', 299],
-      ['dashboard_business', 'business', 599],
-      ['dashboard_pro', 'pro', 999],
-      ['dashboard_enterprise', 'enterprise', 1999],
-      ['STARTER', 'starter', 299],
-      ['BUSINESS', 'business', 599],
-      ['PRO', 'pro', 999],
-      ['ENTERPRISE', 'enterprise', 1999],
+    // 9b. Verify legacy aliases migrate to canonical IDs, resolve to 0 BDT, and have zero paid entries in service_pricing_catalog
+    const aliasExpectations: Array<[string, string]> = [
+      ['plan_starter', 'starter'],
+      ['plan_growth', 'business'],
+      ['growth', 'business'],
+      ['plan_pro', 'pro'],
+      ['plan_enterprise', 'enterprise'],
+      ['dashboard_starter', 'starter'],
+      ['dashboard_business', 'business'],
+      ['dashboard_pro', 'pro'],
+      ['dashboard_enterprise', 'enterprise'],
+      ['STARTER', 'starter'],
+      ['BUSINESS', 'business'],
+      ['PRO', 'pro'],
+      ['ENTERPRISE', 'enterprise'],
     ];
 
     await asUser(db, userA, 'merchant_a@test.com', 'authenticated');
@@ -1447,10 +1528,19 @@ async function runRemediation20261026Suite() {
       isActive: r.is_active,
     }));
 
-    for (const [alias, expectedId, expectedPrice] of aliasExpectations) {
+    const paidDashboardRows = liveCatalog.filter((entry) => entry.serviceType === 'dashboard_plan');
+    if (paidDashboardRows.length !== 0) {
+      throw new Error(`Expected 0 dashboard_plan rows in service_pricing_catalog, found: ${JSON.stringify(paidDashboardRows)}`);
+    }
+
+    for (const [alias, expectedId] of aliasExpectations) {
       const normalized = normalizeDashboardPlanId(alias);
       if (normalized !== expectedId) {
         throw new Error(`Alias "${alias}" normalized to "${normalized}" instead of "${expectedId}"`);
+      }
+      const resolvedPlan = getDashboardPlanById(alias);
+      if (!resolvedPlan || resolvedPlan.id !== expectedId || resolvedPlan.priceMonthly !== 0) {
+        throw new Error(`getDashboardPlanById("${alias}") expected id=${expectedId}, priceMonthly=0; got ${JSON.stringify(resolvedPlan)}`);
       }
       const resolvedWithCatalog = resolveAuthoritativeServicePrice({
         serviceType: 'dashboard_plan',
@@ -1458,18 +1548,22 @@ async function runRemediation20261026Suite() {
         catalog: liveCatalog,
         requireCatalog: true,
       });
-      if (resolvedWithCatalog !== expectedPrice) {
+      if (resolvedWithCatalog !== null) {
         throw new Error(
-          `Alias "${alias}" resolved to ${resolvedWithCatalog} with live catalog instead of ${expectedPrice}`
+          `Alias "${alias}" resolved to ${resolvedWithCatalog} with live catalog instead of null (free dashboard checkout retired)`
         );
       }
-      const resolvedOffline = resolveAuthoritativeServicePrice({
+      const resolvedState = resolveCatalogPlanState({
         serviceType: 'dashboard_plan',
         serviceId: alias,
+        fallbackLabel: alias,
+        fallbackPriceBdt: 0,
+        catalog: liveCatalog,
+        requireCatalog: true,
       });
-      if (resolvedOffline !== expectedPrice) {
+      if (resolvedState.isAvailable || resolvedState.priceBdt !== null) {
         throw new Error(
-          `Alias "${alias}" resolved to ${resolvedOffline} offline instead of ${expectedPrice}`
+          `Alias "${alias}" expected free catalog state (isAvailable: false, priceBdt: null), got: ${JSON.stringify(resolvedState)}`
         );
       }
     }
@@ -1478,7 +1572,7 @@ async function runRemediation20261026Suite() {
       throw new Error('normalizeDashboardPlanId accepted unknown_plan');
     }
 
-    // 9c. Verify every frontend plan/package ID matches an active row in public.service_pricing_catalog
+    // 9c. Verify Core Merchant Dashboard is 100% free permanently (retired from paid catalog checkout) while website & AI automation packages remain active
     for (const plan of DASHBOARD_SUBSCRIPTION_PLANS) {
       const state = resolveCatalogPlanState({
         serviceType: 'dashboard_plan',
@@ -1488,9 +1582,9 @@ async function runRemediation20261026Suite() {
         catalog: liveCatalog,
         requireCatalog: true,
       });
-      if (!state.isAvailable || state.priceBdt !== plan.priceMonthly || state.planTierLabel !== plan.name) {
+      if (state.isAvailable || state.priceBdt !== null) {
         throw new Error(
-          `Frontend dashboard plan ${plan.id} failed live catalog parity: ${JSON.stringify(state)}`
+          `Frontend dashboard plan ${plan.id} expected free catalog state (isAvailable: false, priceBdt: null), got: ${JSON.stringify(state)}`
         );
       }
     }
@@ -1527,53 +1621,88 @@ async function runRemediation20261026Suite() {
       }
     }
 
-    // 9d. Verify NO fallback prices bypass catalog validation when catalog is empty or plan is inactive
+    // 9d. Verify NO fallback prices bypass catalog validation when catalog is empty or paid service plan is inactive
     if (
       resolveAuthoritativeServicePrice({
         serviceType: 'dashboard_plan',
         serviceId: 'business',
         catalog: [],
         requireCatalog: true,
+      }) !== null ||
+      resolveAuthoritativeServicePrice({
+        serviceType: 'ai_automation',
+        serviceId: 'growth_auto',
+        catalog: [],
+        requireCatalog: true,
+      }) !== null ||
+      resolveAuthoritativeServicePrice({
+        serviceType: 'website_package',
+        serviceId: 'starter_web',
+        catalog: [],
+        requireCatalog: true,
       }) !== null
     ) {
-      throw new Error('Empty catalog fell back to static dashboard_plan price');
+      throw new Error('Empty catalog fell back to static service price');
     }
 
-    const catalogWithInactivePro = liveCatalog.map((entry) =>
-      entry.serviceType === 'dashboard_plan' && entry.serviceCode === 'pro'
+    const catalogWithInactiveGrowth = liveCatalog.map((entry) =>
+      entry.serviceType === 'ai_automation' && entry.serviceCode === 'growth_auto'
         ? { ...entry, isActive: false }
         : entry
     );
     if (
       resolveAuthoritativeServicePrice({
-        serviceType: 'dashboard_plan',
-        serviceId: 'pro',
-        catalog: catalogWithInactivePro,
+        serviceType: 'ai_automation',
+        serviceId: 'growth_auto',
+        catalog: catalogWithInactiveGrowth,
       }) !== null
     ) {
-      throw new Error('Inactive pro plan fell back to static 999 BDT price');
+      throw new Error('Inactive growth_auto plan fell back to static 2499 BDT price');
     }
-    const inactiveProState = resolveCatalogPlanState({
-      serviceType: 'dashboard_plan',
-      serviceId: 'pro',
-      fallbackLabel: 'Pro',
-      fallbackPriceBdt: 999,
-      catalog: catalogWithInactivePro,
+    const inactiveGrowthState = resolveCatalogPlanState({
+      serviceType: 'ai_automation',
+      serviceId: 'growth_auto',
+      fallbackLabel: 'Growth Automation',
+      fallbackPriceBdt: 2499,
+      catalog: catalogWithInactiveGrowth,
       requireCatalog: true,
     });
-    if (inactiveProState.isAvailable || inactiveProState.priceBdt !== null) {
-      throw new Error('resolveCatalogPlanState marked inactive Pro plan as available');
+    if (inactiveGrowthState.isAvailable || inactiveGrowthState.priceBdt !== null) {
+      throw new Error('resolveCatalogPlanState marked inactive growth_auto plan as available');
     }
 
-    // 9e. Verify database trigger accepts exact 299/599/999/1999 canonical submissions and rejects legacy 500/1500/2500 amounts on canonical IDs + rejects inactive plans
-    const wrongCanonicalPayloads: Array<[string, string, number]> = [
-      ['starter', 'Starter', 500],
-      ['business', 'Business', 1500],
-      ['pro', 'Pro', 2500],
-      ['enterprise', 'Enterprise', 2500],
+    // 9e. Verify database trigger rejects ALL dashboard_plan submissions (amount=0 rejected as non-payable, positive amounts rejected with FREE_DASHBOARD / NO_PAYMENT_REQUIRED)
+    let zeroDashboardRejected = false;
+    try {
+      await db.query(`
+        INSERT INTO public.payment_requests (
+          user_id, customer_name, customer_phone, customer_email,
+          service_type, service_id, service_name, plan_tier, amount, payment_method, transaction_id
+        ) VALUES (
+          '${userA}', 'Merchant A', '01700000000', 'merchant_a@test.com',
+          'dashboard_plan', 'starter', 'GoAMAAS Dashboard — Starter Plan', 'Starter', 0, 'bKash', 'FREE_DASH_ZERO'
+        );
+      `);
+    } catch {
+      zeroDashboardRejected = true;
+    }
+    if (!zeroDashboardRejected) {
+      throw new Error('Zero-amount dashboard_plan payment_request insert was not rejected');
+    }
+
+    const blockedDashboardSubmissions: Array<[string, string, number]> = [
+      ['starter', 'Starter', 299],
+      ['business', 'Business', 599],
+      ['pro', 'Pro', 999],
+      ['enterprise', 'Enterprise', 1999],
+      ['dashboard_starter', 'Starter', 299],
+      ['plan_starter', 'Starter', 500],
+      ['plan_growth', 'Growth', 1500],
+      ['plan_pro', 'Pro', 2500],
+      ['plan_enterprise', 'Enterprise', 2500],
     ];
-    for (const [planCode, tierLabel, wrongAmount] of wrongCanonicalPayloads) {
-      let rejected = false;
+    for (const [idx, [planCode, tierLabel, attemptedAmount]] of blockedDashboardSubmissions.entries()) {
+      let rejectedFreeDashboard = false;
       try {
         await db.query(`
           INSERT INTO public.payment_requests (
@@ -1581,46 +1710,89 @@ async function runRemediation20261026Suite() {
             service_type, service_id, service_name, plan_tier, amount, payment_method, transaction_id
           ) VALUES (
             '${userA}', 'Merchant A', '01700000000', 'merchant_a@test.com',
-            'dashboard_plan', '${planCode}', 'GoAMAAS Dashboard — ${tierLabel} Plan', '${tierLabel}', ${wrongAmount}, 'bKash', 'WRONG_${planCode.toUpperCase()}'
+            'dashboard_plan', '${planCode}', 'GoAMAAS Dashboard — ${tierLabel} Plan', '${tierLabel}', ${attemptedAmount}, 'bKash', 'FREE_DASH_BLK_${idx}'
           );
         `);
       } catch (err: any) {
-        if ((err.message || '').includes('Invalid payment amount')) {
-          rejected = true;
+        if ((err.message || '').includes('FREE_DASHBOARD / NO_PAYMENT_REQUIRED')) {
+          rejectedFreeDashboard = true;
         }
       }
-      if (!rejected) {
-        throw new Error(`Canonical plan "${planCode}" accepted legacy mismatched amount ${wrongAmount}`);
+      if (!rejectedFreeDashboard) {
+        throw new Error(`dashboard_plan "${planCode}" (amount=${attemptedAmount}) was not rejected with FREE_DASHBOARD / NO_PAYMENT_REQUIRED`);
       }
     }
 
-    // Valid canonical submissions for all 4 dashboard plans (clearing pending between each due to partial unique index per service)
-    for (const exp of expectedDashboardPlans) {
-      const inserted = await db.query<{ id: string; service_id: string; plan_tier: string; amount: string }>(`
+    // Privileged backend / service_role / table-owner sessions must ALSO be rejected with FREE_DASHBOARD / NO_PAYMENT_REQUIRED (no role-based early return bypass)
+    for (const privRole of ['service_role', 'postgres'] as const) {
+      if (privRole === 'service_role') {
+        await asUser(db, null, null, 'service_role');
+      } else {
+        await db.exec(`RESET ROLE; UPDATE public._test_session SET current_user_id = NULL, current_email = NULL, session_role = 'postgres'; SELECT set_config('request.jwt.claim.role', '', false);`);
+      }
+      let privRejectedFreeDashboard = false;
+      try {
+        await db.query(`
+          INSERT INTO public.payment_requests (
+            user_id, customer_name, customer_phone, customer_email,
+            service_type, service_id, service_name, plan_tier, amount, payment_method, transaction_id
+          ) VALUES (
+            '${userA}', 'Merchant A', '01700000000', 'merchant_a@test.com',
+            'dashboard_plan', 'pro', 'GoAMAAS Dashboard — Pro Plan', 'Pro', 999, 'bKash', 'FREE_DASH_PRIV_${privRole.toUpperCase()}'
+          );
+        `);
+      } catch (err: any) {
+        if ((err.message || '').includes('FREE_DASHBOARD / NO_PAYMENT_REQUIRED')) {
+          privRejectedFreeDashboard = true;
+        }
+      }
+      if (!privRejectedFreeDashboard) {
+        throw new Error(`Privileged role "${privRole}" bypassed FREE_DASHBOARD / NO_PAYMENT_REQUIRED restriction for dashboard_plan`);
+      }
+    }
+
+    await asUser(db, userA, 'merchant_a@test.com', 'authenticated');
+
+    // Verify database trigger still enforces exact AI automation catalog pricing and blocks inactive AI automation plans
+    let wrongAutoRejected = false;
+    try {
+      await db.query(`
         INSERT INTO public.payment_requests (
           user_id, customer_name, customer_phone, customer_email,
           service_type, service_id, service_name, plan_tier, amount, payment_method, transaction_id
         ) VALUES (
           '${userA}', 'Merchant A', '01700000000', 'merchant_a@test.com',
-          'dashboard_plan', '${exp.id}', 'GoAMAAS Dashboard — ${exp.name} Plan', '${exp.name}', ${exp.price}, 'bKash', 'VALID_${exp.id.toUpperCase()}_2026'
-        ) RETURNING id, service_id, plan_tier, amount::text;
+          'ai_automation', 'growth_auto', 'GROWTH AUTOMATION', 'GROWTH AUTOMATION', 500, 'bKash', 'WRONG_AUTO_500'
+        );
       `);
-      if (
-        inserted.rows[0].service_id !== exp.id ||
-        inserted.rows[0].plan_tier !== exp.name ||
-        Number(inserted.rows[0].amount) !== exp.price
-      ) {
-        throw new Error(`Unexpected inserted payment_request row for ${exp.id}: ${JSON.stringify(inserted.rows[0])}`);
+    } catch (err: any) {
+      if ((err.message || '').includes('Invalid payment amount')) {
+        wrongAutoRejected = true;
       }
     }
+    if (!wrongAutoRejected) {
+      throw new Error('AI automation growth_auto accepted wrong payment amount 500');
+    }
 
-    // Mark 'enterprise' inactive in DB catalog and confirm DB trigger blocks new enterprise payment requests
+    const validAuto = await db.query<{ id: string; service_id: string; amount: string }>(`
+      INSERT INTO public.payment_requests (
+        user_id, customer_name, customer_phone, customer_email,
+        service_type, service_id, service_name, plan_tier, amount, payment_method, transaction_id
+      ) VALUES (
+        '${userA}', 'Merchant A', '01700000000', 'merchant_a@test.com',
+        'ai_automation', 'growth_auto', 'GROWTH AUTOMATION', 'GROWTH AUTOMATION', 2499, 'bKash', 'VALID_AUTO_2499'
+      ) RETURNING id, service_id, amount::text;
+    `);
+    if (validAuto.rows[0].service_id !== 'growth_auto' || Number(validAuto.rows[0].amount) !== 2499) {
+      throw new Error(`Unexpected valid ai_automation payment row: ${JSON.stringify(validAuto.rows[0])}`);
+    }
+
+    // Mark 'biz_auto_pro' inactive in DB catalog and confirm DB trigger blocks new biz_auto_pro payment requests
     await asUser(db, null, null, 'service_role');
     await db.exec(`
-      DELETE FROM public.payment_requests WHERE user_id = '${userA}' AND service_id = 'enterprise';
       UPDATE public.service_pricing_catalog
       SET is_active = false
-      WHERE service_type = 'dashboard_plan' AND service_code = 'enterprise';
+      WHERE service_type = 'ai_automation' AND service_code = 'biz_auto_pro';
     `);
 
     await asUser(db, userA, 'merchant_a@test.com', 'authenticated');
@@ -1632,7 +1804,7 @@ async function runRemediation20261026Suite() {
           service_type, service_id, service_name, plan_tier, amount, payment_method, transaction_id
         ) VALUES (
           '${userA}', 'Merchant A', '01700000000', 'merchant_a@test.com',
-          'dashboard_plan', 'enterprise', 'GoAMAAS Dashboard — Enterprise Plan', 'Enterprise', 1999, 'bKash', 'INACTIVE_ENT_1999'
+          'ai_automation', 'biz_auto_pro', 'BUSINESS AUTOMATION PRO', 'BUSINESS AUTOMATION PRO', 7999, 'bKash', 'INACTIVE_BIZ_AUTO_7999'
         );
       `);
     } catch (err: any) {
@@ -1641,7 +1813,7 @@ async function runRemediation20261026Suite() {
       }
     }
     if (!inactiveDbRejected) {
-      throw new Error('Inactive enterprise dashboard_plan was accepted by payment_requests trigger');
+      throw new Error('Inactive biz_auto_pro ai_automation plan was accepted by payment_requests trigger');
     }
   });
 

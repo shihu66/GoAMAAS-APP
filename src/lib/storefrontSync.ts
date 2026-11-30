@@ -4,11 +4,13 @@ import {
   Product,
   ProductCatalogMetaEntry,
   SubscribedWebsite,
+  WebsiteBlogConfig,
   WebsiteCustomLink,
   WebsiteProductItem,
   WebsiteSectionConfig,
   WebsiteThemeSettings,
 } from '../types';
+import { sanitizeImageUrl } from './security';
 
 export const STOREFRONT_META_SOCIAL_KEY = '__storefrontMeta';
 
@@ -145,8 +147,44 @@ export interface PublicStorefrontMetaEnvelope {
   customLinks?: WebsiteCustomLink[];
   sections?: WebsiteSectionConfig[];
   themeSettings?: WebsiteThemeSettings;
+  blogConfig?: WebsiteBlogConfig;
   customDomain?: string;
   nicheLabel?: string;
+}
+
+export function slugifyBlogTitle(title: string, fallbackId?: string): string {
+  const base = String(title || '')
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9\s-]/g, '')
+    .replace(/\s+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 72);
+  if (base) return base;
+  const suffix = (fallbackId || Math.random().toString(36).slice(2, 8))
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '')
+    .slice(0, 8);
+  return `post-${suffix || 'entry'}`;
+}
+
+export function normalizeWebsiteBlogConfig(raw: unknown): WebsiteBlogConfig | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return undefined;
+  }
+  const obj = raw as Record<string, unknown>;
+  const title = typeof obj.title === 'string' ? obj.title.trim() : '';
+  const description = typeof obj.description === 'string' ? obj.description.trim() : '';
+  const rawCover = typeof obj.coverImageUrl === 'string' ? obj.coverImageUrl.trim() : '';
+  const coverImageUrl = rawCover ? sanitizeImageUrl(rawCover) : '';
+  const enabled = typeof obj.enabled === 'boolean' ? obj.enabled : Boolean(title || description || coverImageUrl);
+  return {
+    enabled,
+    ...(title ? { title } : {}),
+    ...(description ? { description } : {}),
+    ...(coverImageUrl ? { coverImageUrl } : {}),
+  };
 }
 
 export function sanitizeSocialLinksObject(raw: unknown): SubscribedWebsite['socialLinks'] {
@@ -202,6 +240,7 @@ export function embedPublicStorefrontMetaInConfig(
       !Array.isArray(rawConfig.themeSettings)
         ? rawConfig.themeSettings
         : undefined,
+    blogConfig: normalizeWebsiteBlogConfig(rawConfig.blogConfig),
     customDomain: typeof rawConfig.customDomain === 'string' ? rawConfig.customDomain.trim() : '',
     nicheLabel: typeof rawConfig.nicheLabel === 'string' ? rawConfig.nicheLabel.trim() : '',
   };
@@ -230,6 +269,7 @@ export function extractPublicStorefrontMeta(raw: Record<string, any> | null | un
   customLinks: WebsiteCustomLink[];
   sections?: WebsiteSectionConfig[];
   themeSettings?: WebsiteThemeSettings;
+  blogConfig?: WebsiteBlogConfig;
   customDomain?: string;
   nicheLabel?: string;
 } {
@@ -288,6 +328,11 @@ export function extractPublicStorefrontMeta(raw: Record<string, any> | null | un
       ? metaRaw.themeSettings
       : undefined;
 
+  const blogConfig =
+    normalizeWebsiteBlogConfig(src.blogConfig) ||
+    normalizeWebsiteBlogConfig(cfg.blogConfig) ||
+    normalizeWebsiteBlogConfig(metaRaw.blogConfig);
+
   return {
     socialLinks: sanitizeSocialLinksObject(rawSocials),
     heroImageUrl: pickStr('heroImageUrl'),
@@ -303,6 +348,7 @@ export function extractPublicStorefrontMeta(raw: Record<string, any> | null | un
     customLinks,
     sections,
     themeSettings,
+    blogConfig,
     customDomain: pickStr('customDomain'),
     nicheLabel: pickStr('nicheLabel'),
   };

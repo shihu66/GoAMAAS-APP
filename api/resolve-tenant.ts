@@ -627,12 +627,52 @@ export default async function handler(req: RequestWithQuery, res: ServerResponse
                   })
                   .sort((a: any, b: any) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
 
+                let resolvedBlogPosts: any[] = Array.isArray(site.blogPosts) ? site.blogPosts : [];
+                if (uuidRe.test(resolvedWebsiteId) && resolvedBlogPosts.length === 0) {
+                  try {
+                    const blogResp = await fetch(
+                      `${supabaseUrl}/rest/v1/website_blog_posts?website_id=eq.${encodeURIComponent(resolvedWebsiteId)}&status=eq.published&select=id,website_id,title,slug,category,content,cover_image_url,status,published_at,created_at&order=published_at.desc.nullslast,created_at.desc`,
+                      { method: 'GET', headers: adminHeaders }
+                    );
+                    if (blogResp.ok) {
+                      const rawBlogs = (await blogResp.json()) as any[];
+                      if (Array.isArray(rawBlogs)) {
+                        resolvedBlogPosts = rawBlogs.map((bp: any) => ({
+                          id: String(bp.id || ''),
+                          websiteId: String(bp.website_id || resolvedWebsiteId),
+                          title: String(bp.title || ''),
+                          slug: String(bp.slug || ''),
+                          category: String(bp.category || 'General'),
+                          content: String(bp.content || ''),
+                          coverImageUrl: bp.cover_image_url || undefined,
+                          status: 'published',
+                          publishedAt: bp.published_at || undefined,
+                          createdAt: bp.created_at || new Date().toISOString(),
+                        }));
+                      }
+                    }
+                  } catch {
+                    // Preserve empty blogPosts gracefully if table does not exist yet
+                  }
+                }
+
+                const resolvedBlogConfig =
+                  site.blogConfig && typeof site.blogConfig === 'object'
+                    ? site.blogConfig
+                    : rowConfig.blogConfig && typeof rowConfig.blogConfig === 'object'
+                    ? rowConfig.blogConfig
+                    : meta.blogConfig && typeof meta.blogConfig === 'object'
+                    ? meta.blogConfig
+                    : undefined;
+
                 const { store_id: _droppedStoreId, storeId: _droppedCamelStoreId, ...cleanHydrated } = hydratedSite;
                 hydratedSite = {
                   ...cleanHydrated,
                   ...(uuidRe.test(resolvedWebsiteId) ? { id: resolvedWebsiteId } : {}),
                   ...(uuidRe.test(resolvedStoreId) ? { storeId: resolvedStoreId } : {}),
                   servicesOrProducts: enrichedItems,
+                  ...(resolvedBlogConfig ? { blogConfig: resolvedBlogConfig } : {}),
+                  blogPosts: resolvedBlogPosts,
                 };
               }
             }

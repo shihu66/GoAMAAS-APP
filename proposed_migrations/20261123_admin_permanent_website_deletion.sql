@@ -18,13 +18,18 @@
 --   - 20261029_website_builder_storage_and_autopublish.sql
 -- ==============================================================================
 
+BEGIN;
+
 -- ------------------------------------------------------------------------------
 -- 0. Prerequisite Schema & Privilege Preflight Verification
 -- ------------------------------------------------------------------------------
 DO $$
 DECLARE
   v_missing TEXT := '';
+  v_missing_funcs TEXT := '';
+  v_missing_cols TEXT := '';
 BEGIN
+  IF pg_catalog.to_regclass('public.profiles') IS NULL THEN v_missing := v_missing || 'public.profiles, '; END IF;
   IF pg_catalog.to_regclass('public.subscribed_websites') IS NULL THEN v_missing := v_missing || 'public.subscribed_websites, '; END IF;
   IF pg_catalog.to_regclass('public.stores') IS NULL THEN v_missing := v_missing || 'public.stores, '; END IF;
   IF pg_catalog.to_regclass('public.store_members') IS NULL THEN v_missing := v_missing || 'public.store_members, '; END IF;
@@ -41,18 +46,86 @@ BEGIN
     RAISE EXCEPTION 'Migration preflight failed: Missing required schema object(s): %', rtrim(v_missing, ', ');
   END IF;
 
-  IF pg_catalog.to_regprocedure('public.is_verified_platform_admin(uuid)') IS NULL THEN
-    RAISE EXCEPTION 'Migration preflight failed: Function public.is_verified_platform_admin(uuid) is missing. Apply 20261024/20261026 first.';
+  SELECT pg_catalog.string_agg(sig, ', ' ORDER BY sig)
+  INTO v_missing_funcs
+  FROM pg_catalog.unnest(ARRAY[
+    'public.is_admin()',
+    'public.is_verified_platform_admin(uuid)',
+    'public.can_access_store(uuid)',
+    'public.can_submit_payment_request(uuid, uuid, text, text, text)',
+    'public.admin_approve_payment_request(uuid, text)',
+    'public.admin_reject_payment_request(uuid, text)',
+    'public.publish_client_website(uuid)',
+    'public.get_published_website_by_subdomain(text)'
+  ]) AS sig
+  WHERE pg_catalog.to_regprocedure(sig) IS NULL;
+
+  IF v_missing_funcs IS NOT NULL AND v_missing_funcs <> '' THEN
+    RAISE EXCEPTION 'Migration preflight failed: Missing required function(s): %. Ensure 20261024, 20261026, and 20261029 are applied first.', v_missing_funcs;
   END IF;
 
-  IF NOT EXISTS (
+  SELECT pg_catalog.string_agg(req.tbl || '.' || req.col, ', ' ORDER BY req.tbl, req.col)
+  INTO v_missing_cols
+  FROM (VALUES
+    ('profiles', 'id'),
+    ('profiles', 'role'),
+    ('profiles', 'email'),
+    ('profiles', 'store_id'),
+    ('profiles', 'onboarding_completed'),
+    ('stores', 'id'),
+    ('stores', 'owner_id'),
+    ('store_members', 'store_id'),
+    ('store_members', 'user_id'),
+    ('store_members', 'role'),
+    ('store_members', 'status'),
+    ('products', 'id'),
+    ('products', 'store_id'),
+    ('products', 'website_id'),
+    ('products', 'image_url'),
+    ('products', 'is_visible'),
+    ('products', 'sort_order'),
+    ('subscribed_websites', 'id'),
+    ('subscribed_websites', 'user_id'),
+    ('subscribed_websites', 'store_id'),
+    ('subscribed_websites', 'subdomain'),
+    ('subscribed_websites', 'full_domain'),
+    ('subscribed_websites', 'business_name'),
+    ('subscribed_websites', 'status'),
+    ('subscribed_websites', 'deployment_status'),
+    ('subscribed_websites', 'payment_status'),
+    ('subscribed_websites', 'current_period_end'),
+    ('subscribed_websites', 'config'),
+    ('orders', 'store_id'),
+    ('orders', 'items'),
+    ('orders', 'source'),
+    ('orders', 'customer_phone'),
+    ('orders', 'customer_email'),
+    ('customers', 'store_id'),
+    ('customers', 'phone'),
+    ('customers', 'email'),
+    ('inventory_movements', 'store_id'),
+    ('inventory_movements', 'product_id'),
+    ('service_trials', 'store_id'),
+    ('service_trials', 'service_category'),
+    ('service_trials', 'service_id'),
+    ('payment_requests', 'id'),
+    ('payment_requests', 'store_id'),
+    ('payment_requests', 'user_id'),
+    ('payment_requests', 'service_type'),
+    ('payment_requests', 'service_id'),
+    ('payment_requests', 'status'),
+    ('payment_requests', 'amount')
+  ) AS req(tbl, col)
+  WHERE NOT EXISTS (
     SELECT 1
-    FROM information_schema.columns
-    WHERE table_schema = 'public'
-      AND table_name = 'products'
-      AND column_name = 'website_id'
-  ) THEN
-    RAISE EXCEPTION 'Migration preflight failed: Column public.products.website_id is missing. Apply 20261029 first.';
+    FROM information_schema.columns c
+    WHERE c.table_schema = 'public'
+      AND c.table_name = req.tbl
+      AND c.column_name = req.col
+  );
+
+  IF v_missing_cols IS NOT NULL AND v_missing_cols <> '' THEN
+    RAISE EXCEPTION 'Migration preflight failed: Missing required column(s): %. Ensure 20261024, 20261026, and 20261029 are applied first.', v_missing_cols;
   END IF;
 END $$;
 
@@ -215,13 +288,24 @@ CREATE TABLE IF NOT EXISTS public.storage_deletion_reservations (
   store_preserved BOOLEAN NOT NULL DEFAULT true,
   verification_token UUID,
   status TEXT NOT NULL DEFAULT 'reserved'
-    CHECK (status IN ('reserved', 'referenced_aborted', 'deleted')),
+    CHECK (status IN ('reserved', 'failed', 'manual_review', 'referenced_aborted', 'deleted', 'released')),
   referenced_by_table TEXT,
   aborted_reason TEXT,
   reserved_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   expires_at TIMESTAMPTZ NOT NULL DEFAULT (NOW() + INTERVAL '10 minutes'),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+DO $$
+BEGIN
+  IF pg_catalog.to_regclass('public.storage_deletion_reservations') IS NOT NULL THEN
+    ALTER TABLE public.storage_deletion_reservations
+      DROP CONSTRAINT IF EXISTS storage_deletion_reservations_status_check;
+    ALTER TABLE public.storage_deletion_reservations
+      ADD CONSTRAINT storage_deletion_reservations_status_check
+      CHECK (status IN ('reserved', 'failed', 'manual_review', 'referenced_aborted', 'deleted', 'released'));
+  END IF;
+END $$;
 
 CREATE INDEX IF NOT EXISTS idx_storage_deletion_reservations_website_status
   ON public.storage_deletion_reservations (website_id, status);
@@ -250,6 +334,90 @@ CREATE POLICY "Storage deletion reservations service role policy"
 
 REVOKE ALL ON TABLE public.storage_deletion_reservations FROM PUBLIC, anon, authenticated;
 GRANT ALL ON TABLE public.storage_deletion_reservations TO service_role;
+
+CREATE OR REPLACE FUNCTION public.validate_storage_deletion_reservation_transition()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE
+  v_allow_delete_confirm BOOLEAN := COALESCE(pg_catalog.current_setting('amaas.allow_deletion_confirmation', true) = 'true', false);
+BEGIN
+  IF OLD.status = 'deleted' AND NEW.status IS DISTINCT FROM 'deleted' THEN
+    RAISE EXCEPTION 'Invalid reservation state transition: cannot transition from terminal status "deleted" to "%".', NEW.status
+      USING ERRCODE = 'check_violation';
+  END IF;
+
+  IF OLD.status = 'manual_review' AND NEW.status IS DISTINCT FROM 'manual_review' THEN
+    RAISE EXCEPTION 'Invalid reservation state transition: "manual_review" reservations must remain blocked indefinitely and cannot transition to "%".', NEW.status
+      USING ERRCODE = 'check_violation';
+  END IF;
+
+  IF OLD.status = 'referenced_aborted' AND NEW.status IS DISTINCT FROM 'referenced_aborted' THEN
+    RAISE EXCEPTION 'Invalid reservation state transition: cannot transition from "referenced_aborted" to "%".', NEW.status
+      USING ERRCODE = 'check_violation';
+  END IF;
+
+  IF OLD.status = 'released' AND NEW.status NOT IN ('released', 'reserved') THEN
+    RAISE EXCEPTION 'Invalid reservation state transition: cannot transition directly from "released" to "%".', NEW.status
+      USING ERRCODE = 'check_violation';
+  END IF;
+
+  -- Disable releasing any reservation back to unblocked writes because an external
+  -- Supabase Storage HTTP DELETE request (timed out, 5xx, unrecorded, or failed)
+  -- cannot be proven terminated.
+  IF NEW.status = 'released' AND OLD.status IS DISTINCT FROM 'released' THEN
+    RAISE EXCEPTION 'Invalid reservation state transition: releasing storage deletion reservation from "%" (requires explicit recovery) is disabled because external Storage DELETE requests cannot be proven terminated.', OLD.status
+      USING ERRCODE = 'check_violation';
+  END IF;
+
+  -- Prevent rotating or clearing verification_token on an expired dispatched 'reserved' lease
+  -- when staying in 'reserved'; stale dispatched leases must quarantine to 'manual_review'.
+  IF OLD.status = 'reserved'
+     AND NEW.status = 'reserved'
+     AND OLD.verification_token IS NOT NULL
+     AND OLD.expires_at <= NOW()
+     AND NEW.verification_token IS DISTINCT FROM OLD.verification_token THEN
+    RAISE EXCEPTION 'Invalid reservation state transition: expired worker lease cannot rotate verification token and must quarantine in manual_review.'
+      USING ERRCODE = 'check_violation';
+  END IF;
+
+  -- Positive confirmation required for 'deleted': never allowed via manual recovery.
+  IF NEW.status = 'deleted' AND OLD.status IS DISTINCT FROM 'deleted' THEN
+    IF NOT v_allow_delete_confirm THEN
+      RAISE EXCEPTION 'Invalid reservation state transition: marking reservation deleted requires explicit admin recovery or confirmed Storage HTTP deletion.'
+        USING ERRCODE = 'check_violation';
+    END IF;
+    IF OLD.status IS DISTINCT FROM 'reserved' THEN
+      RAISE EXCEPTION 'Invalid reservation state transition: reservation must be in active "reserved" state before transitioning from "%" to deleted.', OLD.status
+        USING ERRCODE = 'check_violation';
+    END IF;
+    IF OLD.verification_token IS NOT NULL THEN
+      IF NEW.verification_token IS DISTINCT FROM OLD.verification_token THEN
+        RAISE EXCEPTION 'Invalid reservation state transition: verification token mismatch prevents marking reservation deleted.'
+          USING ERRCODE = 'check_violation';
+      END IF;
+      IF OLD.expires_at <= NOW() THEN
+        RAISE EXCEPTION 'Invalid reservation state transition: expired worker lease cannot mark reservation deleted.'
+          USING ERRCODE = 'check_violation';
+      END IF;
+    END IF;
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.validate_storage_deletion_reservation_transition() FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.validate_storage_deletion_reservation_transition() FROM anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.validate_storage_deletion_reservation_transition() TO service_role;
+
+DROP TRIGGER IF EXISTS trg_validate_storage_deletion_reservation_transition ON public.storage_deletion_reservations;
+CREATE TRIGGER trg_validate_storage_deletion_reservation_transition
+  BEFORE UPDATE ON public.storage_deletion_reservations
+  FOR EACH ROW
+  EXECUTE FUNCTION public.validate_storage_deletion_reservation_transition();
 
 -- ------------------------------------------------------------------------------
 -- 3. Harden protect_store_membership() without weakening any merchant/team rules
@@ -782,6 +950,12 @@ GRANT EXECUTE ON FUNCTION public.protect_service_trial_invariants() TO service_r
 GRANT SELECT ON TABLE public.orders TO service_role;
 GRANT SELECT ON TABLE public.customers TO service_role;
 GRANT SELECT ON TABLE public.inventory_movements TO service_role;
+DO $$
+BEGIN
+  IF pg_catalog.to_regclass('public.support_tickets') IS NOT NULL THEN
+    GRANT SELECT ON TABLE public.support_tickets TO service_role;
+  END IF;
+END $$;
 
 -- ------------------------------------------------------------------------------
 -- 6b. Storage Asset Path Extraction & Global Cross-Table Reference Scanner
@@ -800,6 +974,11 @@ DECLARE
   v_lower TEXT;
   v_match TEXT[];
   v_rel TEXT;
+  v_bytes BYTEA := '\x'::bytea;
+  v_len INTEGER;
+  v_i INTEGER := 1;
+  v_tok TEXT;
+  v_decoded TEXT;
 BEGIN
   v_trimmed := pg_catalog.btrim(COALESCE(p_raw_value, ''));
   IF v_trimmed = '' THEN
@@ -824,15 +1003,43 @@ BEGIN
     RETURN NULL;
   END IF;
 
-  v_rel := pg_catalog.replace(v_rel, '%20', ' ');
-  v_rel := pg_catalog.replace(v_rel, '%2F', '/');
-  v_rel := pg_catalog.replace(v_rel, '%2f', '/');
+  IF pg_catalog.strpos(pg_catalog.lower(v_rel), '%00') > 0 THEN
+    RETURN NULL;
+  END IF;
+
+  IF pg_catalog.strpos(v_rel, '%') > 0 THEN
+    v_len := pg_catalog.char_length(v_rel);
+    WHILE v_i <= v_len LOOP
+      v_tok := pg_catalog.substr(v_rel, v_i, 3);
+      IF v_tok ~ '^%[0-9A-Fa-f]{2}$' THEN
+        IF pg_catalog.upper(v_tok) = '%00' THEN
+          RETURN NULL;
+        END IF;
+        v_bytes := v_bytes || pg_catalog.decode(pg_catalog.substr(v_tok, 2, 2), 'hex');
+        v_i := v_i + 3;
+      ELSE
+        v_bytes := v_bytes || pg_catalog.convert_to(pg_catalog.substr(v_rel, v_i, 1), 'UTF8');
+        v_i := v_i + 1;
+      END IF;
+    END LOOP;
+
+    BEGIN
+      v_decoded := pg_catalog.convert_from(v_bytes, 'UTF8');
+      v_rel := v_decoded;
+    EXCEPTION
+      WHEN OTHERS THEN
+        v_rel := pg_catalog.replace(v_rel, '%20', ' ');
+        v_rel := pg_catalog.replace(v_rel, '%2F', '/');
+        v_rel := pg_catalog.replace(v_rel, '%2f', '/');
+    END;
+  END IF;
+
   v_rel := pg_catalog.ltrim(pg_catalog.btrim(v_rel), '/');
 
   IF v_rel = ''
      OR pg_catalog.strpos(v_rel, '..') > 0
      OR pg_catalog.strpos(v_rel, '\') > 0
-     OR pg_catalog.strpos(v_rel, '%00') > 0 THEN
+     OR pg_catalog.strpos(pg_catalog.lower(v_rel), '%00') > 0 THEN
     RETURN NULL;
   END IF;
 
@@ -1016,17 +1223,21 @@ BEGIN
     ARRAY[]::TEXT[]
   ) INTO v_ref_paths_lower;
 
-  -- 4. Surviving public.stores (logo_url checked safely via to_jsonb so schema differences never error)
+  -- 4. Surviving public.stores (logo_url and banner_url checked safely via to_jsonb so schema differences never error)
   SELECT COALESCE(
     pg_catalog.array_cat(
       v_ref_paths_lower,
       COALESCE(
         (
-          SELECT pg_catalog.array_agg(DISTINCT pg_catalog.lower(public.extract_website_asset_path(pg_catalog.to_jsonb(s)->>'logo_url')))
+          SELECT pg_catalog.array_agg(DISTINCT pg_catalog.lower(public.extract_website_asset_path(u)))
           FROM public.stores s
+          CROSS JOIN LATERAL pg_catalog.unnest(ARRAY[
+            pg_catalog.to_jsonb(s)->>'logo_url',
+            pg_catalog.to_jsonb(s)->>'banner_url'
+          ]) AS u
           WHERE (p_exclude_store_id IS NULL OR s.id IS DISTINCT FROM p_exclude_store_id)
-            AND public.extract_website_asset_path(pg_catalog.to_jsonb(s)->>'logo_url') IS NOT NULL
-            AND pg_catalog.lower(public.extract_website_asset_path(pg_catalog.to_jsonb(s)->>'logo_url')) = ANY(v_norm_candidates)
+            AND public.extract_website_asset_path(u) IS NOT NULL
+            AND pg_catalog.lower(public.extract_website_asset_path(u)) = ANY(v_norm_candidates)
         ),
         ARRAY[]::TEXT[]
       )
@@ -1101,18 +1312,9 @@ DECLARE
   v_written_paths TEXT[] := ARRAY[]::TEXT[];
   v_written_lower TEXT[] := ARRAY[]::TEXT[];
   v_single_path TEXT;
+  v_path_lower TEXT;
   v_res RECORD;
 BEGIN
-  -- Fast O(1) bypass when no active un-deleted Storage reservation exists
-  IF NOT EXISTS (
-    SELECT 1
-    FROM public.storage_deletion_reservations r
-    WHERE r.status = 'reserved'
-      AND r.expires_at > NOW()
-  ) THEN
-    RETURN NULL;
-  END IF;
-
   IF TG_TABLE_NAME = 'products' THEN
     v_single_path := public.extract_website_asset_path(NEW.image_url);
     IF v_single_path IS NOT NULL THEN
@@ -1132,53 +1334,52 @@ BEGIN
     IF v_single_path IS NOT NULL THEN
       v_written_paths := ARRAY[v_single_path];
     END IF;
+    v_single_path := public.extract_website_asset_path(pg_catalog.to_jsonb(NEW)->>'banner_url');
+    IF v_single_path IS NOT NULL THEN
+      v_written_paths := v_written_paths || ARRAY[v_single_path];
+    END IF;
   ELSIF TG_TABLE_NAME = 'support_tickets' THEN
     v_written_paths := public.jsonb_collect_website_asset_paths(NEW.messages);
   END IF;
 
   IF COALESCE(pg_catalog.array_length(v_written_paths, 1), 0) = 0 THEN
-    RETURN NULL;
+    RETURN NEW;
   END IF;
 
-  SELECT COALESCE(pg_catalog.array_agg(DISTINCT pg_catalog.lower(p)), ARRAY[]::TEXT[])
+  SELECT COALESCE(
+    pg_catalog.array_agg(DISTINCT pg_catalog.lower(p) ORDER BY pg_catalog.lower(p)),
+    ARRAY[]::TEXT[]
+  )
   INTO v_written_lower
   FROM pg_catalog.unnest(v_written_paths) AS p
   WHERE NULLIF(pg_catalog.btrim(COALESCE(p, '')), '') IS NOT NULL;
 
   IF COALESCE(pg_catalog.array_length(v_written_lower, 1), 0) = 0 THEN
-    RETURN NULL;
+    RETURN NEW;
   END IF;
 
-  FOR v_res IN
-    SELECT r.id, r.website_id, r.object_path, r.object_path_lower
-    FROM public.storage_deletion_reservations r
-    WHERE r.object_path_lower = ANY(v_written_lower)
-      AND r.status IN ('reserved', 'deleted')
-  LOOP
+  -- Acquire path-based advisory lock deterministically on all written paths in sorted order
+  FOREACH v_path_lower IN ARRAY v_written_lower LOOP
     PERFORM pg_catalog.pg_advisory_xact_lock(
-      pg_catalog.hashtextextended('storage_path:' || v_res.object_path_lower, 0)
+      pg_catalog.hashtextextended('storage_path:' || v_path_lower, 0)
     );
-
-    UPDATE public.storage_deletion_reservations
-    SET
-      status = 'referenced_aborted',
-      referenced_by_table = TG_TABLE_NAME,
-      aborted_reason = 'Concurrent write to ' || TG_TABLE_NAME || ' referenced reserved object path',
-      updated_at = NOW()
-    WHERE id = v_res.id;
-
-    UPDATE public.website_deletion_storage_cleanups wc
-    SET
-      preserved_reference_paths = CASE
-        WHEN wc.preserved_reference_paths @> pg_catalog.jsonb_build_array(v_res.object_path)
-          THEN wc.preserved_reference_paths
-        ELSE wc.preserved_reference_paths || pg_catalog.jsonb_build_array(v_res.object_path)
-      END,
-      updated_at = NOW()
-    WHERE wc.website_id = v_res.website_id;
   END LOOP;
 
-  RETURN NULL;
+  -- Only AFTER acquiring advisory locks on written paths, check active deletion reservations.
+  -- Active reservation statuses ('reserved', 'failed', 'manual_review') block new references unconditionally,
+  -- never expiring on a wall-clock timeout alone.
+  FOR v_res IN
+    SELECT r.id, r.website_id, r.object_path, r.object_path_lower, r.status
+    FROM public.storage_deletion_reservations r
+    WHERE r.object_path_lower = ANY(v_written_lower)
+      AND r.status IN ('reserved', 'failed', 'manual_review')
+  LOOP
+    RAISE EXCEPTION 'Access denied: Storage object path "%" is currently reserved for permanent deletion (status: %)',
+      v_res.object_path, v_res.status
+      USING ERRCODE = 'check_violation';
+  END LOOP;
+
+  RETURN NEW;
 END;
 $$;
 
@@ -1188,31 +1389,31 @@ GRANT EXECUTE ON FUNCTION public.guard_reserved_storage_paths() TO service_role;
 
 DROP TRIGGER IF EXISTS trg_guard_reserved_storage_paths_products ON public.products;
 CREATE TRIGGER trg_guard_reserved_storage_paths_products
-  AFTER INSERT OR UPDATE OF image_url ON public.products
+  BEFORE INSERT OR UPDATE OF image_url ON public.products
   FOR EACH ROW
   EXECUTE FUNCTION public.guard_reserved_storage_paths();
 
 DROP TRIGGER IF EXISTS trg_guard_reserved_storage_paths_subscribed_websites ON public.subscribed_websites;
 CREATE TRIGGER trg_guard_reserved_storage_paths_subscribed_websites
-  AFTER INSERT OR UPDATE OF config ON public.subscribed_websites
+  BEFORE INSERT OR UPDATE OF config ON public.subscribed_websites
   FOR EACH ROW
   EXECUTE FUNCTION public.guard_reserved_storage_paths();
 
 DROP TRIGGER IF EXISTS trg_guard_reserved_storage_paths_orders ON public.orders;
 CREATE TRIGGER trg_guard_reserved_storage_paths_orders
-  AFTER INSERT OR UPDATE OF items ON public.orders
+  BEFORE INSERT OR UPDATE OF items ON public.orders
   FOR EACH ROW
   EXECUTE FUNCTION public.guard_reserved_storage_paths();
 
 DROP TRIGGER IF EXISTS trg_guard_reserved_storage_paths_profiles ON public.profiles;
 CREATE TRIGGER trg_guard_reserved_storage_paths_profiles
-  AFTER INSERT OR UPDATE ON public.profiles
+  BEFORE INSERT OR UPDATE ON public.profiles
   FOR EACH ROW
   EXECUTE FUNCTION public.guard_reserved_storage_paths();
 
 DROP TRIGGER IF EXISTS trg_guard_reserved_storage_paths_stores ON public.stores;
 CREATE TRIGGER trg_guard_reserved_storage_paths_stores
-  AFTER INSERT OR UPDATE ON public.stores
+  BEFORE INSERT OR UPDATE ON public.stores
   FOR EACH ROW
   EXECUTE FUNCTION public.guard_reserved_storage_paths();
 
@@ -1221,7 +1422,7 @@ BEGIN
   IF pg_catalog.to_regclass('public.support_tickets') IS NOT NULL THEN
     DROP TRIGGER IF EXISTS trg_guard_reserved_storage_paths_support_tickets ON public.support_tickets;
     CREATE TRIGGER trg_guard_reserved_storage_paths_support_tickets
-      AFTER INSERT OR UPDATE OF messages ON public.support_tickets
+      BEFORE INSERT OR UPDATE OF messages ON public.support_tickets
       FOR EACH ROW
       EXECUTE FUNCTION public.guard_reserved_storage_paths();
   END IF;
@@ -1873,14 +2074,27 @@ BEGIN
       END IF;
     END LOOP;
 
-    SELECT COALESCE(pg_catalog.array_agg(DISTINCT p_cand ORDER BY p_cand), ARRAY[]::TEXT[])
+    SELECT COALESCE(pg_catalog.array_agg(p_cand ORDER BY pg_catalog.lower(p_cand), p_cand), ARRAY[]::TEXT[])
     INTO v_all_candidate_paths
-    FROM pg_catalog.unnest(
-      pg_catalog.array_cat(COALESCE(v_candidate_prod_paths, ARRAY[]::TEXT[]), COALESCE(v_candidate_site_paths, ARRAY[]::TEXT[]))
-    ) AS p_cand
-    WHERE NULLIF(pg_catalog.btrim(COALESCE(p_cand, '')), '') IS NOT NULL;
+    FROM (
+      SELECT DISTINCT p_cand
+      FROM pg_catalog.unnest(
+        pg_catalog.array_cat(COALESCE(v_candidate_prod_paths, ARRAY[]::TEXT[]), COALESCE(v_candidate_site_paths, ARRAY[]::TEXT[]))
+      ) AS p_cand
+      WHERE NULLIF(pg_catalog.btrim(COALESCE(p_cand, '')), '') IS NOT NULL
+    ) uniq_cands;
 
     IF COALESCE(pg_catalog.array_length(v_all_candidate_paths, 1), 0) > 0 THEN
+      FOR v_rel_lower IN
+        SELECT DISTINCT pg_catalog.lower(p) AS pl
+        FROM pg_catalog.unnest(v_all_candidate_paths) AS p
+        ORDER BY pl
+      LOOP
+        PERFORM pg_catalog.pg_advisory_xact_lock(
+          pg_catalog.hashtextextended('storage_path:' || v_rel_lower, 0)
+        );
+      END LOOP;
+
       SELECT COALESCE(pg_catalog.array_agg(DISTINCT pg_catalog.lower(rp)), ARRAY[]::TEXT[])
       INTO v_referenced_paths_lower
       FROM pg_catalog.unnest(
@@ -2098,18 +2312,46 @@ BEGIN
         FROM pg_catalog.jsonb_array_elements_text(v_cleanup_object_paths) AS cand
         ON CONFLICT (object_path_lower) DO UPDATE
         SET
-          object_path = EXCLUDED.object_path,
-          website_id = EXCLUDED.website_id,
-          owner_user_id = EXCLUDED.owner_user_id,
-          store_id = EXCLUDED.store_id,
-          store_preserved = EXCLUDED.store_preserved,
+          object_path = CASE
+            WHEN public.storage_deletion_reservations.status IN ('reserved', 'failed', 'manual_review', 'referenced_aborted', 'deleted')
+              THEN public.storage_deletion_reservations.object_path
+            ELSE EXCLUDED.object_path
+          END,
+          website_id = CASE
+            WHEN public.storage_deletion_reservations.status IN ('reserved', 'failed', 'manual_review', 'referenced_aborted', 'deleted')
+              THEN public.storage_deletion_reservations.website_id
+            ELSE EXCLUDED.website_id
+          END,
+          owner_user_id = CASE
+            WHEN public.storage_deletion_reservations.status IN ('reserved', 'failed', 'manual_review', 'referenced_aborted', 'deleted')
+              THEN public.storage_deletion_reservations.owner_user_id
+            ELSE EXCLUDED.owner_user_id
+          END,
+          store_id = CASE
+            WHEN public.storage_deletion_reservations.status IN ('reserved', 'failed', 'manual_review', 'referenced_aborted', 'deleted')
+              THEN public.storage_deletion_reservations.store_id
+            ELSE EXCLUDED.store_id
+          END,
+          store_preserved = CASE
+            WHEN public.storage_deletion_reservations.status IN ('reserved', 'failed', 'manual_review', 'referenced_aborted', 'deleted')
+              THEN public.storage_deletion_reservations.store_preserved
+            ELSE EXCLUDED.store_preserved
+          END,
           status = CASE
-            WHEN public.storage_deletion_reservations.status = 'referenced_aborted'
-              THEN 'referenced_aborted'
+            WHEN public.storage_deletion_reservations.status IN ('reserved', 'failed', 'manual_review', 'referenced_aborted', 'deleted')
+              THEN public.storage_deletion_reservations.status
             ELSE 'reserved'
           END,
-          reserved_at = NOW(),
-          expires_at = NOW() + INTERVAL '15 minutes',
+          reserved_at = CASE
+            WHEN public.storage_deletion_reservations.status IN ('reserved', 'failed', 'manual_review', 'referenced_aborted', 'deleted')
+              THEN public.storage_deletion_reservations.reserved_at
+            ELSE NOW()
+          END,
+          expires_at = CASE
+            WHEN public.storage_deletion_reservations.status IN ('reserved', 'failed', 'manual_review', 'referenced_aborted', 'deleted')
+              THEN public.storage_deletion_reservations.expires_at
+            ELSE NOW() + INTERVAL '15 minutes'
+          END,
           updated_at = NOW();
       END IF;
     END IF;
@@ -2209,11 +2451,15 @@ DECLARE
   v_candidates TEXT[];
   v_referenced TEXT[];
   v_aborted TEXT[];
+  v_manual_blocked TEXT[];
+  v_stale_blocked TEXT[];
+  v_escalated_expired TEXT[];
   v_all_blocked_lower TEXT[];
   v_safe TEXT[];
   v_token UUID;
   v_job RECORD;
   v_cand TEXT;
+  v_cand_lower TEXT;
 BEGIN
   v_active_role := COALESCE(NULLIF(pg_catalog.current_setting('role', true), ''), 'none');
   IF v_active_role IN ('authenticated', 'anon') THEN
@@ -2259,16 +2505,31 @@ BEGIN
   END IF;
 
   SELECT COALESCE(
-    pg_catalog.array_agg(DISTINCT pg_catalog.ltrim(pg_catalog.btrim(elem), '/')),
+    pg_catalog.array_agg(clean_elem ORDER BY pg_catalog.lower(clean_elem), clean_elem),
     ARRAY[]::TEXT[]
   )
   INTO v_candidates
-  FROM pg_catalog.jsonb_array_elements_text(
-    CASE WHEN p_candidate_paths IS NOT NULL AND pg_catalog.jsonb_typeof(p_candidate_paths) = 'array' THEN p_candidate_paths ELSE '[]'::jsonb END
-  ) AS elem
-  WHERE NULLIF(pg_catalog.btrim(elem), '') IS NOT NULL
-    AND pg_catalog.strpos(elem, '..') = 0
-    AND pg_catalog.strpos(elem, '\') = 0;
+  FROM (
+    SELECT DISTINCT pg_catalog.ltrim(pg_catalog.btrim(elem), '/') AS clean_elem
+    FROM pg_catalog.jsonb_array_elements_text(
+      CASE WHEN p_candidate_paths IS NOT NULL AND pg_catalog.jsonb_typeof(p_candidate_paths) = 'array' THEN p_candidate_paths ELSE '[]'::jsonb END
+    ) AS elem
+    WHERE NULLIF(pg_catalog.btrim(elem), '') IS NOT NULL
+      AND pg_catalog.strpos(elem, '..') = 0
+      AND pg_catalog.strpos(elem, '\') = 0
+  ) uniq_elems;
+
+  IF COALESCE(pg_catalog.array_length(v_candidates, 1), 0) > 0 THEN
+    FOR v_cand_lower IN
+      SELECT DISTINCT pg_catalog.lower(c) AS cl
+      FROM pg_catalog.unnest(v_candidates) AS c
+      ORDER BY cl
+    LOOP
+      PERFORM pg_catalog.pg_advisory_xact_lock(
+        pg_catalog.hashtextextended('storage_path:' || v_cand_lower, 0)
+      );
+    END LOOP;
+  END IF;
 
   v_referenced := public.find_surviving_website_asset_references(
     v_candidates,
@@ -2289,13 +2550,122 @@ BEGIN
   )
     AND r.status = 'referenced_aborted';
 
+  -- Check stale / mismatched / expired worker token fencing BEFORE escalating expired leases
+  SELECT COALESCE(
+    pg_catalog.array_agg(DISTINCT r.object_path ORDER BY r.object_path),
+    ARRAY[]::TEXT[]
+  )
+  INTO v_stale_blocked
+  FROM public.storage_deletion_reservations r
+  WHERE r.object_path_lower = ANY(
+    SELECT pg_catalog.lower(c) FROM pg_catalog.unnest(COALESCE(v_candidates, ARRAY[]::TEXT[])) AS c
+  )
+    AND p_exclude_website_id IS NOT NULL
+    AND r.website_id = p_exclude_website_id
+    AND (
+      (
+        p_verification_token IS NOT NULL
+        AND (
+          r.status <> 'reserved'
+          OR (r.verification_token IS NOT NULL AND r.verification_token IS DISTINCT FROM p_verification_token)
+          OR r.expires_at <= NOW()
+        )
+      )
+      OR (
+        p_verification_token IS NULL
+        AND r.status = 'reserved'
+        AND r.verification_token IS NOT NULL
+      )
+    );
+
+  -- Quarantine any expired worker lease (verification_token IS NOT NULL AND expires_at <= NOW())
+  -- into 'manual_review' indefinitely because lease expiry never proves the external Storage DELETE terminated.
+  v_escalated_expired := ARRAY[]::TEXT[];
+  IF p_exclude_website_id IS NOT NULL THEN
+    WITH escalated AS (
+      UPDATE public.storage_deletion_reservations r
+      SET
+        status = 'manual_review',
+        aborted_reason = COALESCE(
+          NULLIF(pg_catalog.btrim(COALESCE(r.aborted_reason, '')), ''),
+          'Worker deletion lease expired before cleanup result was recorded; quarantined in manual_review indefinitely.'
+        ),
+        updated_at = NOW()
+      WHERE r.object_path_lower = ANY(
+        SELECT pg_catalog.lower(c) FROM pg_catalog.unnest(COALESCE(v_candidates, ARRAY[]::TEXT[])) AS c
+      )
+        AND r.website_id = p_exclude_website_id
+        AND (
+          (
+            r.status = 'reserved'
+            AND r.verification_token IS NOT NULL
+            AND r.expires_at <= NOW()
+          )
+          OR (
+            r.status = 'failed'
+            AND r.verification_token IS NOT NULL
+            AND COALESCE(r.aborted_reason, '') ~* '(timeout|timed out|abort|500|502|503|504|5xx|network|unexpected)'
+          )
+        )
+      RETURNING r.object_path
+    )
+    SELECT COALESCE(
+      pg_catalog.array_agg(DISTINCT e.object_path ORDER BY e.object_path),
+      ARRAY[]::TEXT[]
+    )
+    INTO v_escalated_expired
+    FROM escalated e;
+
+    IF COALESCE(pg_catalog.array_length(v_escalated_expired, 1), 0) > 0 THEN
+      UPDATE public.website_deletion_storage_cleanups w
+      SET
+        manual_review_paths = COALESCE(
+          (
+            SELECT pg_catalog.jsonb_agg(DISTINCT x ORDER BY x)
+            FROM (
+              SELECT pg_catalog.jsonb_array_elements_text(COALESCE(w.manual_review_paths, '[]'::jsonb)) AS x
+              UNION
+              SELECT u AS x FROM pg_catalog.unnest(v_escalated_expired) AS u
+            ) merged_mr
+          ),
+          '[]'::jsonb
+        ),
+        manual_review_required = true,
+        cleanup_status = CASE WHEN w.cleanup_status = 'partial_failed' THEN w.cleanup_status ELSE 'manual_review_required' END,
+        updated_at = NOW()
+      WHERE w.website_id = p_exclude_website_id;
+    END IF;
+  END IF;
+
+  -- Check reservation table for paths in manual_review, deleted, or reserved/failed by another website
+  SELECT COALESCE(
+    pg_catalog.array_agg(DISTINCT r.object_path ORDER BY r.object_path),
+    ARRAY[]::TEXT[]
+  )
+  INTO v_manual_blocked
+  FROM public.storage_deletion_reservations r
+  WHERE r.object_path_lower = ANY(
+    SELECT pg_catalog.lower(c) FROM pg_catalog.unnest(COALESCE(v_candidates, ARRAY[]::TEXT[])) AS c
+  )
+    AND (
+      r.status IN ('manual_review', 'deleted')
+      OR (
+        p_exclude_website_id IS NOT NULL
+        AND r.website_id IS DISTINCT FROM p_exclude_website_id
+        AND r.status IN ('reserved', 'failed', 'manual_review')
+      )
+    );
+
   SELECT COALESCE(pg_catalog.array_agg(DISTINCT pg_catalog.lower(x)), ARRAY[]::TEXT[])
   INTO v_all_blocked_lower
   FROM pg_catalog.unnest(
-    pg_catalog.array_cat(COALESCE(v_referenced, ARRAY[]::TEXT[]), COALESCE(v_aborted, ARRAY[]::TEXT[]))
+    pg_catalog.array_cat(
+      pg_catalog.array_cat(COALESCE(v_referenced, ARRAY[]::TEXT[]), COALESCE(v_aborted, ARRAY[]::TEXT[])),
+      pg_catalog.array_cat(COALESCE(v_manual_blocked, ARRAY[]::TEXT[]), COALESCE(v_stale_blocked, ARRAY[]::TEXT[]))
+    )
   ) AS x;
 
-  SELECT COALESCE(pg_catalog.array_agg(c ORDER BY c), ARRAY[]::TEXT[])
+  SELECT COALESCE(pg_catalog.array_agg(c ORDER BY pg_catalog.lower(c), c), ARRAY[]::TEXT[])
   INTO v_safe
   FROM pg_catalog.unnest(COALESCE(v_candidates, ARRAY[]::TEXT[])) AS c
   WHERE NOT (pg_catalog.lower(c) = ANY(COALESCE(v_all_blocked_lower, ARRAY[]::TEXT[])));
@@ -2311,9 +2681,6 @@ BEGIN
 
     IF FOUND THEN
       FOREACH v_cand IN ARRAY v_safe LOOP
-        PERFORM pg_catalog.pg_advisory_xact_lock(
-          pg_catalog.hashtextextended('storage_path:' || pg_catalog.lower(v_cand), 0)
-        );
         INSERT INTO public.storage_deletion_reservations (
           object_path,
           object_path_lower,
@@ -2341,30 +2708,74 @@ BEGIN
         )
         ON CONFLICT (object_path_lower) DO UPDATE
         SET
+          website_id = CASE
+            WHEN public.storage_deletion_reservations.status = 'released' THEN p_exclude_website_id
+            ELSE public.storage_deletion_reservations.website_id
+          END,
           verification_token = CASE
-            WHEN public.storage_deletion_reservations.status = 'referenced_aborted'
+            WHEN public.storage_deletion_reservations.status IN ('referenced_aborted', 'deleted', 'manual_review')
+              THEN public.storage_deletion_reservations.verification_token
+            WHEN public.storage_deletion_reservations.website_id IS DISTINCT FROM p_exclude_website_id
+                 AND public.storage_deletion_reservations.status <> 'released'
+              THEN public.storage_deletion_reservations.verification_token
+            WHEN public.storage_deletion_reservations.status = 'reserved'
+                 AND public.storage_deletion_reservations.verification_token IS NOT NULL
+                 AND (
+                   public.storage_deletion_reservations.expires_at <= NOW()
+                   OR public.storage_deletion_reservations.verification_token IS DISTINCT FROM v_token
+                 )
               THEN public.storage_deletion_reservations.verification_token
             ELSE v_token
           END,
           status = CASE
-            WHEN public.storage_deletion_reservations.status = 'referenced_aborted'
-              THEN 'referenced_aborted'
+            WHEN public.storage_deletion_reservations.status IN ('referenced_aborted', 'deleted', 'manual_review')
+              THEN public.storage_deletion_reservations.status
+            WHEN public.storage_deletion_reservations.website_id IS DISTINCT FROM p_exclude_website_id
+                 AND public.storage_deletion_reservations.status <> 'released'
+              THEN public.storage_deletion_reservations.status
+            WHEN public.storage_deletion_reservations.status = 'reserved'
+                 AND public.storage_deletion_reservations.verification_token IS NOT NULL
+                 AND (
+                   public.storage_deletion_reservations.expires_at <= NOW()
+                   OR public.storage_deletion_reservations.verification_token IS DISTINCT FROM v_token
+                 )
+              THEN public.storage_deletion_reservations.status
             ELSE 'reserved'
           END,
-          reserved_at = NOW(),
-          expires_at = NOW() + INTERVAL '5 minutes',
+          reserved_at = CASE
+            WHEN public.storage_deletion_reservations.status IN ('referenced_aborted', 'deleted', 'manual_review')
+              THEN public.storage_deletion_reservations.reserved_at
+            WHEN public.storage_deletion_reservations.website_id IS DISTINCT FROM p_exclude_website_id
+                 AND public.storage_deletion_reservations.status <> 'released'
+              THEN public.storage_deletion_reservations.reserved_at
+            ELSE NOW()
+          END,
+          expires_at = CASE
+            WHEN public.storage_deletion_reservations.status IN ('referenced_aborted', 'deleted', 'manual_review')
+              THEN public.storage_deletion_reservations.expires_at
+            WHEN public.storage_deletion_reservations.website_id IS DISTINCT FROM p_exclude_website_id
+                 AND public.storage_deletion_reservations.status <> 'released'
+              THEN public.storage_deletion_reservations.expires_at
+            WHEN public.storage_deletion_reservations.status = 'reserved'
+                 AND public.storage_deletion_reservations.verification_token IS NOT NULL
+              THEN public.storage_deletion_reservations.expires_at
+            ELSE NOW() + INTERVAL '5 minutes'
+          END,
           updated_at = NOW();
       END LOOP;
 
-      -- Re-check after acquiring per-path advisory locks in case a concurrent writer aborted any row
-      SELECT COALESCE(pg_catalog.array_agg(c ORDER BY c), ARRAY[]::TEXT[])
+      -- Re-check after upsert in case a reservation remains blocked or was rejected
+      SELECT COALESCE(pg_catalog.array_agg(c ORDER BY pg_catalog.lower(c), c), ARRAY[]::TEXT[])
       INTO v_safe
       FROM pg_catalog.unnest(v_safe) AS c
-      WHERE NOT EXISTS (
+      WHERE EXISTS (
         SELECT 1
         FROM public.storage_deletion_reservations r
         WHERE r.object_path_lower = pg_catalog.lower(c)
-          AND r.status = 'referenced_aborted'
+          AND r.website_id = p_exclude_website_id
+          AND r.status = 'reserved'
+          AND r.verification_token = v_token
+          AND r.expires_at > NOW()
       );
     END IF;
   END IF;
@@ -2384,7 +2795,9 @@ BEGIN
         ARRAY[]::TEXT[]
       )
     ),
-    'abortedPaths', pg_catalog.to_jsonb(COALESCE(v_aborted, ARRAY[]::TEXT[]))
+    'abortedPaths', pg_catalog.to_jsonb(COALESCE(v_aborted, ARRAY[]::TEXT[])),
+    'manualReviewPaths', pg_catalog.to_jsonb(COALESCE(v_manual_blocked, ARRAY[]::TEXT[])),
+    'staleRejectedPaths', pg_catalog.to_jsonb(COALESCE(v_stale_blocked, ARRAY[]::TEXT[]))
   );
 END;
 $$;
@@ -2503,11 +2916,38 @@ BEGIN
   WHERE r.website_id = p_website_id
     AND r.status = 'referenced_aborted';
 
-  v_next_manual_paths := CASE
-    WHEN p_manual_review_paths IS NOT NULL AND pg_catalog.jsonb_typeof(p_manual_review_paths) = 'array'
-      THEN p_manual_review_paths
-    ELSE COALESCE(v_existing.manual_review_paths, '[]'::jsonb)
-  END;
+  -- Never allow quarantined reservations in manual_review (or existing review paths backed by
+  -- active/failed/manual_review reservations) to be dropped, while letting explicit operator-supplied
+  -- p_manual_review_paths apply when no backing reservation remains in manual_review.
+  SELECT COALESCE(
+    pg_catalog.jsonb_agg(DISTINCT x ORDER BY x),
+    '[]'::jsonb
+  )
+  INTO v_next_manual_paths
+  FROM (
+    SELECT pg_catalog.jsonb_array_elements_text(
+      CASE
+        WHEN p_manual_review_paths IS NOT NULL AND pg_catalog.jsonb_typeof(p_manual_review_paths) = 'array'
+          THEN p_manual_review_paths
+        ELSE COALESCE(v_existing.manual_review_paths, '[]'::jsonb)
+      END
+    ) AS x
+    UNION
+    SELECT r.object_path AS x
+    FROM public.storage_deletion_reservations r
+    WHERE r.website_id = p_website_id
+      AND r.status = 'manual_review'
+    UNION
+    SELECT ex AS x
+    FROM pg_catalog.jsonb_array_elements_text(COALESCE(v_existing.manual_review_paths, '[]'::jsonb)) AS ex
+    WHERE EXISTS (
+      SELECT 1
+      FROM public.storage_deletion_reservations r
+      WHERE r.website_id = p_website_id
+        AND r.object_path_lower = pg_catalog.lower(ex)
+        AND r.status IN ('reserved', 'failed', 'manual_review')
+    )
+  ) merged_manual;
 
   v_next_preserved_paths := COALESCE(v_existing.preserved_reference_paths, '[]'::jsonb);
   IF COALESCE(pg_catalog.array_length(v_late_aborted_paths, 1), 0) > 0 THEN
@@ -2523,13 +2963,17 @@ BEGIN
     ) merged_refs;
   END IF;
 
-  v_next_manual_required := CASE
-    WHEN p_manual_review_paths IS NOT NULL AND pg_catalog.jsonb_typeof(p_manual_review_paths) = 'array'
-      THEN pg_catalog.jsonb_array_length(p_manual_review_paths) > 0
-    WHEN v_clean_status = 'manual_review_required'
-      THEN true
-    ELSE COALESCE(v_existing.manual_review_required, false)
-  END;
+  v_next_manual_required := (
+    pg_catalog.jsonb_array_length(v_next_manual_paths) > 0
+    OR v_clean_status = 'manual_review_required'
+    OR (p_manual_review_paths IS NULL AND COALESCE(v_existing.manual_review_required, false))
+    OR EXISTS (
+      SELECT 1
+      FROM public.storage_deletion_reservations r
+      WHERE r.website_id = p_website_id
+        AND r.status = 'manual_review'
+    )
+  );
 
   IF v_existing.cleanup_status = 'completed'
      AND NOT COALESCE(v_existing.manual_review_required, false)
@@ -2581,8 +3025,9 @@ BEGIN
       SELECT u AS x FROM pg_catalog.unnest(v_new_deleted_paths) AS u
     ) md;
 
-    -- Transition confirmed deleted reservations (that weren't concurrently aborted) to 'deleted'
+    -- Transition positively confirmed deleted reservations (holding active, matching, non-expired lease) to 'deleted'
     IF v_added_deleted_count > 0 THEN
+      PERFORM pg_catalog.set_config('amaas.allow_deletion_confirmation', 'true', true);
       UPDATE public.storage_deletion_reservations
       SET
         status = 'deleted',
@@ -2590,13 +3035,63 @@ BEGIN
         updated_at = NOW()
       WHERE website_id = p_website_id
         AND status = 'reserved'
+        AND (
+          verification_token IS NULL
+          OR (
+            p_verification_token IS NOT NULL
+            AND verification_token = p_verification_token
+            AND expires_at > NOW()
+          )
+        )
         AND object_path_lower = ANY(
           SELECT pg_catalog.lower(u) FROM pg_catalog.unnest(v_new_deleted_paths) AS u
         );
+      PERFORM pg_catalog.set_config('amaas.allow_deletion_confirmation', '', true);
     END IF;
   ELSE
     v_merged_deleted_json := COALESCE(v_existing.deleted_object_paths, '[]'::jsonb);
     v_added_deleted_count := GREATEST(0, COALESCE(p_deleted_count, 0));
+  END IF;
+
+  -- Transition failed or unconfirmed paths to 'failed' so they continue blocking new references
+  IF p_failed_paths IS NOT NULL AND pg_catalog.jsonb_typeof(p_failed_paths) = 'array' AND pg_catalog.jsonb_array_length(p_failed_paths) > 0 THEN
+    UPDATE public.storage_deletion_reservations
+    SET
+      status = 'failed',
+      aborted_reason = COALESCE(NULLIF(pg_catalog.btrim(COALESCE(p_error, '')), ''), aborted_reason, 'Storage deletion failed or returned unconfirmed response'),
+      updated_at = NOW()
+    WHERE website_id = p_website_id
+      AND status = 'reserved'
+      AND (
+        verification_token IS NULL
+        OR (
+          p_verification_token IS NOT NULL
+          AND verification_token = p_verification_token
+          AND expires_at > NOW()
+        )
+      )
+      AND object_path_lower = ANY(
+        SELECT pg_catalog.lower(f) FROM pg_catalog.jsonb_array_elements_text(p_failed_paths) AS f
+      );
+  END IF;
+
+  -- Transition ambiguous / manual review paths to 'manual_review' indefinitely
+  IF p_manual_review_paths IS NOT NULL AND pg_catalog.jsonb_typeof(p_manual_review_paths) = 'array' AND pg_catalog.jsonb_array_length(p_manual_review_paths) > 0 THEN
+    UPDATE public.storage_deletion_reservations
+    SET
+      status = 'manual_review',
+      aborted_reason = COALESCE(NULLIF(pg_catalog.btrim(COALESCE(p_error, '')), ''), aborted_reason, 'Flagged for manual review due to ambiguous cleanup or verification failure'),
+      updated_at = NOW()
+    WHERE website_id = p_website_id
+      AND status IN ('reserved', 'failed')
+      AND (
+        verification_token IS NULL
+        OR (p_verification_token IS NOT NULL AND verification_token = p_verification_token)
+        OR expires_at <= NOW()
+      )
+      AND object_path_lower = ANY(
+        SELECT pg_catalog.lower(m) FROM pg_catalog.jsonb_array_elements_text(p_manual_review_paths) AS m
+      );
   END IF;
 
   v_next_status := CASE
@@ -2658,6 +3153,194 @@ $$;
 REVOKE ALL ON FUNCTION public.admin_record_website_storage_cleanup_result(UUID, UUID, TEXT, INTEGER, JSONB, TEXT, JSONB, JSONB, UUID) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.admin_record_website_storage_cleanup_result(UUID, UUID, TEXT, INTEGER, JSONB, TEXT, JSONB, JSONB, UUID) FROM anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.admin_record_website_storage_cleanup_result(UUID, UUID, TEXT, INTEGER, JSONB, TEXT, JSONB, JSONB, UUID) TO service_role;
+
+CREATE OR REPLACE FUNCTION public.admin_recover_storage_deletion_reservation(
+  p_admin_id UUID,
+  p_website_id UUID,
+  p_object_paths JSONB,
+  p_recovery_action TEXT,
+  p_reason TEXT
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = pg_catalog, public, pg_temp
+AS $$
+DECLARE
+  v_active_role TEXT;
+  v_is_service_or_owner BOOLEAN := false;
+  v_clean_action TEXT;
+  v_clean_reason TEXT;
+  v_paths TEXT[];
+  v_path_lower TEXT;
+  v_active_lease_count INTEGER := 0;
+  v_ambiguous_count INTEGER := 0;
+  v_updated_count INTEGER := 0;
+BEGIN
+  v_active_role := COALESCE(NULLIF(pg_catalog.current_setting('role', true), ''), 'none');
+  IF v_active_role IN ('authenticated', 'anon') THEN
+    RAISE EXCEPTION 'Access denied: Storage reservation recovery requires service_role.';
+  END IF;
+
+  v_is_service_or_owner := (
+    current_user = 'service_role'
+    OR v_active_role = 'service_role'
+    OR (
+      auth.uid() IS NULL
+      AND EXISTS (
+        SELECT 1
+        FROM pg_catalog.pg_roles r
+        LEFT JOIN pg_catalog.pg_class c
+          ON c.oid = 'public.storage_deletion_reservations'::pg_catalog.regclass
+         AND c.relowner = r.oid
+        WHERE r.rolname = current_user
+          AND (r.rolsuper = true OR c.oid IS NOT NULL)
+      )
+    )
+  );
+  IF NOT v_is_service_or_owner THEN
+    RAISE EXCEPTION 'Access denied: Storage reservation recovery requires verified service_role execution.';
+  END IF;
+
+  IF p_admin_id IS NULL
+     OR NOT public.is_verified_platform_admin(p_admin_id)
+     OR NOT EXISTS (
+       SELECT 1
+       FROM public.profiles pr
+       WHERE pr.id = p_admin_id
+         AND pr.role = 'admin'
+         AND pg_catalog.lower(pg_catalog.btrim(COALESCE(pr.email, ''))) = 'official.amaas.dev@gmail.com'
+     ) THEN
+    RAISE EXCEPTION 'Only verified primary platform administrators can recover storage deletion reservations.';
+  END IF;
+
+  v_clean_action := pg_catalog.lower(pg_catalog.btrim(COALESCE(p_recovery_action, '')));
+  IF v_clean_action NOT IN ('retry_delete', 'mark_deleted', 'release') THEN
+    RETURN jsonb_build_object(
+      'success', false,
+      'code', 'INVALID_RECOVERY_ACTION',
+      'message', 'Recovery action must be retry_delete, mark_deleted, or release.'
+    );
+  END IF;
+
+  v_clean_reason := NULLIF(pg_catalog.btrim(COALESCE(p_reason, '')), '');
+  IF v_clean_reason IS NULL THEN
+    RETURN jsonb_build_object(
+      'success', false,
+      'code', 'RECOVERY_REASON_REQUIRED',
+      'message', 'An explicit recovery reason is required.'
+    );
+  END IF;
+
+  SELECT COALESCE(
+    pg_catalog.array_agg(DISTINCT pg_catalog.lower(pg_catalog.btrim(elem)) ORDER BY pg_catalog.lower(pg_catalog.btrim(elem))),
+    ARRAY[]::TEXT[]
+  )
+  INTO v_paths
+  FROM pg_catalog.jsonb_array_elements_text(
+    CASE WHEN p_object_paths IS NOT NULL AND pg_catalog.jsonb_typeof(p_object_paths) = 'array' THEN p_object_paths ELSE '[]'::jsonb END
+  ) AS elem
+  WHERE NULLIF(pg_catalog.btrim(elem), '') IS NOT NULL;
+
+  IF COALESCE(pg_catalog.array_length(v_paths, 1), 0) = 0 THEN
+    RETURN jsonb_build_object(
+      'success', false,
+      'code', 'NO_PATHS_SPECIFIED',
+      'message', 'At least one object path is required for reservation recovery.'
+    );
+  END IF;
+
+  IF p_website_id IS NOT NULL THEN
+    PERFORM pg_catalog.pg_advisory_xact_lock(
+      pg_catalog.hashtextextended('website_cleanup:' || p_website_id::TEXT, 0)
+    );
+  END IF;
+
+  FOREACH v_path_lower IN ARRAY v_paths LOOP
+    PERFORM pg_catalog.pg_advisory_xact_lock(
+      pg_catalog.hashtextextended('storage_path:' || v_path_lower, 0)
+    );
+  END LOOP;
+
+  SELECT pg_catalog.count(*)::INTEGER
+  INTO v_active_lease_count
+  FROM public.storage_deletion_reservations r
+  WHERE r.object_path_lower = ANY(v_paths)
+    AND (p_website_id IS NULL OR r.website_id = p_website_id)
+    AND r.status = 'reserved'
+    AND r.verification_token IS NOT NULL
+    AND r.expires_at > NOW();
+
+  IF v_active_lease_count > 0 THEN
+    RETURN jsonb_build_object(
+      'success', false,
+      'code', 'ACTIVE_CLEANUP_LEASE_IN_PROGRESS',
+      'message', 'Cannot recover reservations while an active cleanup worker lease has not expired.'
+    );
+  END IF;
+
+  -- Disable 'release' completely for ambiguous / potentially in-flight reservations.
+  -- A non-empty reason or expired timestamp never proves an external Storage DELETE request terminated.
+  IF v_clean_action = 'release' THEN
+    RETURN jsonb_build_object(
+      'success', false,
+      'code', 'RECOVERY_RELEASE_DISABLED',
+      'message', 'Releasing storage deletion reservations is disabled because external Storage DELETE requests cannot be proven terminated after timeout, HTTP error, or lease expiry. Blocked paths remain in manual review indefinitely.'
+    );
+  END IF;
+
+  -- Never mark an object deleted without positive confirmation from Supabase Storage.
+  IF v_clean_action = 'mark_deleted' THEN
+    RETURN jsonb_build_object(
+      'success', false,
+      'code', 'RECOVERY_MARK_DELETED_DISABLED',
+      'message', 'Marking reservations deleted without positive Storage confirmation is disabled.'
+    );
+  END IF;
+
+  -- 'retry_delete' cannot unlock manual_review, failed, or any reservation with a previously issued worker token
+  -- (including expired leases or failed result-recording runs where an external Storage DELETE may still complete).
+  SELECT pg_catalog.count(*)::INTEGER
+  INTO v_ambiguous_count
+  FROM public.storage_deletion_reservations r
+  WHERE r.object_path_lower = ANY(v_paths)
+    AND (p_website_id IS NULL OR r.website_id = p_website_id)
+    AND (
+      r.status IN ('manual_review', 'failed')
+      OR r.verification_token IS NOT NULL
+    );
+
+  IF v_ambiguous_count > 0 THEN
+    RETURN jsonb_build_object(
+      'success', false,
+      'code', 'RECOVERY_RETRY_DISABLED_FOR_AMBIGUOUS_RESERVATION',
+      'message', 'Cannot reset or retry reservations in manual_review, failed, or with an issued worker verification token because a prior Storage DELETE request may still complete or ownership was not established.'
+    );
+  END IF;
+
+  UPDATE public.storage_deletion_reservations
+  SET
+    aborted_reason = NULL,
+    reserved_at = NOW(),
+    expires_at = NOW() + INTERVAL '15 minutes',
+    updated_at = NOW()
+  WHERE object_path_lower = ANY(v_paths)
+    AND (p_website_id IS NULL OR website_id = p_website_id)
+    AND status = 'reserved'
+    AND verification_token IS NULL;
+  GET DIAGNOSTICS v_updated_count = ROW_COUNT;
+
+  RETURN jsonb_build_object(
+    'success', true,
+    'recoveryAction', v_clean_action,
+    'updatedCount', v_updated_count
+  );
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.admin_recover_storage_deletion_reservation(UUID, UUID, JSONB, TEXT, TEXT) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.admin_recover_storage_deletion_reservation(UUID, UUID, JSONB, TEXT, TEXT) FROM anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.admin_recover_storage_deletion_reservation(UUID, UUID, JSONB, TEXT, TEXT) TO service_role;
 
 CREATE OR REPLACE FUNCTION public.admin_get_pending_website_storage_cleanups(
   p_admin_id UUID,
@@ -2904,15 +3587,21 @@ BEGIN
     SELECT p.oid, p.proname, p.proowner, p.proconfig
     FROM pg_catalog.pg_proc p
     WHERE p.oid IN (
+      'public.extract_website_asset_path(text)'::pg_catalog.regprocedure,
+      'public.is_supabase_storage_url_or_path(text)'::pg_catalog.regprocedure,
+      'public.jsonb_collect_website_asset_paths(jsonb)'::pg_catalog.regprocedure,
+      'public.jsonb_collect_uncertain_storage_refs(jsonb)'::pg_catalog.regprocedure,
       'public.protect_store_membership()'::pg_catalog.regprocedure,
       'public.protect_payment_request_integrity()'::pg_catalog.regprocedure,
       'public.protect_service_trial_invariants()'::pg_catalog.regprocedure,
       'public.guard_reserved_storage_paths()'::pg_catalog.regprocedure,
+      'public.validate_storage_deletion_reservation_transition()'::pg_catalog.regprocedure,
       'public.find_surviving_website_asset_references(text[], uuid, uuid[], uuid)'::pg_catalog.regprocedure,
       'public.admin_delete_subscribed_website(uuid)'::pg_catalog.regprocedure,
       'public.admin_permanently_delete_website(uuid, uuid, text, text)'::pg_catalog.regprocedure,
       'public.admin_verify_storage_paths_for_deletion(uuid, jsonb, uuid, uuid)'::pg_catalog.regprocedure,
       'public.admin_record_website_storage_cleanup_result(uuid, uuid, text, integer, jsonb, text, jsonb, jsonb, uuid)'::pg_catalog.regprocedure,
+      'public.admin_recover_storage_deletion_reservation(uuid, uuid, jsonb, text, text)'::pg_catalog.regprocedure,
       'public.admin_get_pending_website_storage_cleanups(uuid, integer)'::pg_catalog.regprocedure,
       'public.admin_get_website_storage_cleanup_job(uuid, uuid)'::pg_catalog.regprocedure
     )
@@ -2935,12 +3624,16 @@ BEGIN
      OR has_function_privilege('authenticated', 'public.admin_permanently_delete_website(uuid, uuid, text, text)', 'EXECUTE')
      OR has_function_privilege('anon', 'public.guard_reserved_storage_paths()', 'EXECUTE')
      OR has_function_privilege('authenticated', 'public.guard_reserved_storage_paths()', 'EXECUTE')
+     OR has_function_privilege('anon', 'public.validate_storage_deletion_reservation_transition()', 'EXECUTE')
+     OR has_function_privilege('authenticated', 'public.validate_storage_deletion_reservation_transition()', 'EXECUTE')
      OR has_function_privilege('anon', 'public.find_surviving_website_asset_references(text[], uuid, uuid[], uuid)', 'EXECUTE')
      OR has_function_privilege('authenticated', 'public.find_surviving_website_asset_references(text[], uuid, uuid[], uuid)', 'EXECUTE')
      OR has_function_privilege('anon', 'public.admin_verify_storage_paths_for_deletion(uuid, jsonb, uuid, uuid)', 'EXECUTE')
      OR has_function_privilege('authenticated', 'public.admin_verify_storage_paths_for_deletion(uuid, jsonb, uuid, uuid)', 'EXECUTE')
      OR has_function_privilege('anon', 'public.admin_record_website_storage_cleanup_result(uuid, uuid, text, integer, jsonb, text, jsonb, jsonb, uuid)', 'EXECUTE')
      OR has_function_privilege('authenticated', 'public.admin_record_website_storage_cleanup_result(uuid, uuid, text, integer, jsonb, text, jsonb, jsonb, uuid)', 'EXECUTE')
+     OR has_function_privilege('anon', 'public.admin_recover_storage_deletion_reservation(uuid, uuid, jsonb, text, text)', 'EXECUTE')
+     OR has_function_privilege('authenticated', 'public.admin_recover_storage_deletion_reservation(uuid, uuid, jsonb, text, text)', 'EXECUTE')
      OR has_function_privilege('anon', 'public.admin_get_pending_website_storage_cleanups(uuid, integer)', 'EXECUTE')
      OR has_function_privilege('authenticated', 'public.admin_get_pending_website_storage_cleanups(uuid, integer)', 'EXECUTE')
      OR has_function_privilege('anon', 'public.admin_get_website_storage_cleanup_job(uuid, uuid)', 'EXECUTE')
@@ -2964,4 +3657,6 @@ END $$;
 
 -- Refresh PostgREST schema cache so newly installed/updated RPC signatures are immediately visible.
 NOTIFY pgrst, 'reload schema';
+
+COMMIT;
 

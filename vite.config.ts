@@ -131,6 +131,20 @@ export default defineConfig(({ mode }) => {
   if (!process.env.SUPABASE_SERVICE_ROLE_KEY && (env.SUPABASE_SERVICE_ROLE_KEY || localServiceRoleKey)) {
     process.env.SUPABASE_SERVICE_ROLE_KEY = (env.SUPABASE_SERVICE_ROLE_KEY || localServiceRoleKey).trim();
   }
+  const resolvedApiUrl = (localUrl || env.VITE_SUPABASE_URL || env.SUPABASE_URL || '').trim();
+  if (!process.env.SUPABASE_URL && resolvedApiUrl) {
+    process.env.SUPABASE_URL = resolvedApiUrl;
+  }
+  if (!process.env.VITE_SUPABASE_URL && resolvedApiUrl) {
+    process.env.VITE_SUPABASE_URL = resolvedApiUrl;
+  }
+  const resolvedApiKey = (localKey || env.VITE_SUPABASE_ANON_KEY || env.SUPABASE_ANON_KEY || '').trim();
+  if (!process.env.SUPABASE_ANON_KEY && resolvedApiKey) {
+    process.env.SUPABASE_ANON_KEY = resolvedApiKey;
+  }
+  if (!process.env.VITE_SUPABASE_ANON_KEY && resolvedApiKey) {
+    process.env.VITE_SUPABASE_ANON_KEY = resolvedApiKey;
+  }
 
   // Strictly resolve configured public client credentials:
   // In Staging mode, .env.staging values take precedence over any inherited non-staging process.env overrides

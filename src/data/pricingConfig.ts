@@ -558,8 +558,32 @@ export function resolveAuthoritativeServicePrice(params: {
   }
 
   if (params.serviceType === 'dashboard_plan') {
-    // Merchant Dashboard is 100% free permanently — never resolve a paid BDT charge
-    return null;
+    const rawCode = (params.serviceId || '').trim().toLowerCase();
+    const catMatchExact = activeCatalog.find(
+      (entry) => entry.serviceType === 'dashboard_plan' && entry.serviceCode.trim().toLowerCase() === rawCode
+    );
+    if (catMatchExact && Number.isFinite(catMatchExact.priceBdt)) {
+      return catMatchExact.priceBdt;
+    }
+    const canonicalCode = normalizeDashboardPlanId(rawCode) || '';
+    const catMatchCanonical = activeCatalog.find(
+      (entry) => entry.serviceType === 'dashboard_plan' && entry.serviceCode.trim().toLowerCase() === canonicalCode
+    );
+    if (catMatchCanonical && Number.isFinite(catMatchCanonical.priceBdt)) {
+      return catMatchCanonical.priceBdt;
+    }
+    if (enforceCatalogOnly) return null;
+    const offlineMap: Record<string, number> = {
+      starter: 299,
+      business: 599,
+      pro: 999,
+      enterprise: 1999,
+      plan_starter: 500,
+      plan_growth: 1500,
+      plan_pro: 2500,
+      plan_enterprise: 2500,
+    };
+    return offlineMap[rawCode] ?? offlineMap[canonicalCode] ?? null;
   }
 
   if (params.serviceType === 'ai_automation') {

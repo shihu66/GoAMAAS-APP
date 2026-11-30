@@ -7,11 +7,13 @@ import {
   User,
   WebsiteSectionConfig,
   WebsiteProductItem,
+  WebsiteBlogPost,
 } from '../../types';
 import {
   PublicCustomerInquiryInput,
   PublicCustomerOrderInput,
   buildGoogleMapsDirectionsUrl,
+  normalizeWebsiteBlogConfig,
   validatePublicCustomerInquiryInput,
   validatePublicCustomerOrderInput,
 } from '../../lib/storefrontSync';
@@ -75,6 +77,7 @@ import {
   LogOut,
   Menu,
   Languages,
+  BookOpen,
 } from 'lucide-react';
 
 const PRODUCT_UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -327,9 +330,11 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
   const [brokenHeroImg, setBrokenHeroImg] = useState(false);
   const [brokenLogoImg, setBrokenLogoImg] = useState(false);
   const [brokenProductImages, setBrokenProductImages] = useState<Record<string, boolean>>({});
+  const [brokenBlogImages, setBrokenBlogImages] = useState<Record<string, boolean>>({});
 
-  // Product detail modal & per-card quantity selectors
+  // Product detail & blog article reader modals + per-card quantity selectors
   const [detailProduct, setDetailProduct] = useState<WebsiteProductItem | null>(null);
+  const [readingBlogPost, setReadingBlogPost] = useState<WebsiteBlogPost | null>(null);
   const [cardQuantities, setCardQuantities] = useState<Record<string, number>>({});
 
   // Order Bag & Customer Checkout State (initialized with scoped persistence on public storefronts)
@@ -1064,6 +1069,25 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
 
   const hasAnyDirectContact = Boolean(phone || email || address || hasWhatsapp);
 
+  const blogConfig = useMemo(
+    () => normalizeWebsiteBlogConfig(site.blogConfig),
+    [site.blogConfig]
+  );
+
+  const visibleBlogPosts: WebsiteBlogPost[] = useMemo(
+    () =>
+      (site.blogPosts || []).filter(
+        (post) =>
+          post &&
+          (post.title || '').trim().length > 0 &&
+          (isPublicView ? post.status === 'published' : true)
+      ),
+    [site.blogPosts, isPublicView]
+  );
+
+  const hasVisibleBlog = visibleBlogPosts.length > 0;
+  const isBlogOnlyStorefront = visibleProducts.length === 0 && hasVisibleBlog;
+
   const activeSections: WebsiteSectionConfig[] = (
     site.sections && site.sections.length > 0 ? site.sections : buildDefaultSections(site)
   )
@@ -1071,8 +1095,10 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
     .slice()
     .sort((a, b) => a.order - b.order);
 
+  const hasExplicitBlogSection = activeSections.some((s) => s.type === 'blog');
   const hasAboutSection = activeSections.some((s) => s.type === 'about');
-  const hasProductsSection = activeSections.some((s) => s.type === 'products');
+  const hasProductsSection =
+    activeSections.some((s) => s.type === 'products') && !isBlogOnlyStorefront;
   const hasContactSection = activeSections.some((s) => s.type === 'contact');
 
   const resolveCtaHref = (rawLink?: string, fallbackAnchor = '#services') => {
@@ -1697,6 +1723,9 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
       }
 
       case 'products': {
+        if (isBlogOnlyStorefront) {
+          return null;
+        }
         return (
           <React.Fragment key={section.id}>
             <section
@@ -2956,10 +2985,169 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
         );
       }
 
+      case 'blog': {
+        return renderBlogSectionContent(section);
+      }
+
       default:
         return null;
     }
   };
+
+  function renderBlogSectionContent(section?: WebsiteSectionConfig) {
+    if (!hasVisibleBlog) return null;
+
+    const sectionTitle =
+      (blogConfig?.title || '').trim() ||
+      (section?.title || '').trim() ||
+      (lang === 'bn' ? 'আমাদের ব্লগ' : `${businessName} Blog`);
+    const sectionDescription =
+      (blogConfig?.description || '').trim() ||
+      (section?.subtitle || '').trim() ||
+      '';
+    const safeSectionCover = sanitizeImageUrl(blogConfig?.coverImageUrl || section?.imageUrl);
+    const showSectionCover = Boolean(safeSectionCover && !brokenBlogImages['__blog_header__']);
+
+    return (
+      <section
+        key={section?.id || 'sec-blog-auto'}
+        id="blog"
+        className={`py-12 px-4 sm:px-6 border-t border-slate-200/80 ${animRevealClass}`}
+        style={{ backgroundColor }}
+      >
+        <div className="max-w-5xl mx-auto space-y-6">
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-2 border-b border-slate-200/60">
+            <div className="space-y-1 max-w-2xl">
+              <h3
+                className="text-xl sm:text-2xl font-extrabold tracking-tight"
+                style={{ color: textColor }}
+              >
+                {sectionTitle}
+              </h3>
+              {sectionDescription && (
+                <p className="text-xs sm:text-sm text-slate-500 leading-relaxed">
+                  {sectionDescription}
+                </p>
+              )}
+            </div>
+            <span className="text-xs text-slate-500 font-mono tabular-nums shrink-0">
+              {visibleBlogPosts.length}{' '}
+              {lang === 'bn'
+                ? 'টি পোস্ট'
+                : visibleBlogPosts.length === 1
+                ? 'article'
+                : 'articles'}
+            </span>
+          </div>
+
+          {showSectionCover && (
+            <div className="rounded-2xl overflow-hidden border border-slate-200 bg-slate-100 aspect-[21/7]">
+              <img
+                src={safeSectionCover}
+                alt={sectionTitle}
+                referrerPolicy="no-referrer"
+                onError={() =>
+                  setBrokenBlogImages((prev) => ({ ...prev, __blog_header__: true }))
+                }
+                className="w-full h-full object-cover"
+              />
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-5">
+            {visibleBlogPosts.map((post, idx) => {
+              const postKey = post.id || `blog-${idx}`;
+              const safeCover = sanitizeImageUrl(post.coverImageUrl);
+              const showCover = Boolean(safeCover && !brokenBlogImages[postKey]);
+              const dateText = post.publishedAt || post.createdAt
+                ? new Date(post.publishedAt || post.createdAt).toLocaleDateString(undefined, {
+                    year: 'numeric',
+                    month: 'short',
+                    day: 'numeric',
+                  })
+                : '';
+
+              return (
+                <article
+                  key={postKey}
+                  className={`rounded-xl bg-white border border-slate-200 hover:border-slate-300 shadow-xs overflow-hidden flex flex-col justify-between transition-all ${cardHoverClass}`}
+                >
+                  <div>
+                    <button
+                      type="button"
+                      onClick={() => setReadingBlogPost(post)}
+                      className="w-full aspect-[16/10] bg-slate-100 border-b border-slate-100 overflow-hidden block text-left cursor-pointer group"
+                    >
+                      {showCover ? (
+                        <img
+                          src={safeCover}
+                          alt={post.title}
+                          referrerPolicy="no-referrer"
+                          onError={() =>
+                            setBrokenBlogImages((prev) => ({ ...prev, [postKey]: true }))
+                          }
+                          className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-300"
+                        />
+                      ) : (
+                        <div className="w-full h-full flex flex-col items-center justify-center text-slate-400 gap-1.5 bg-slate-50">
+                          <BookOpen className="w-7 h-7 stroke-[1.5]" />
+                          <span className="text-[11px] font-medium text-slate-400">
+                            {post.category || 'Journal'}
+                          </span>
+                        </div>
+                      )}
+                    </button>
+
+                    <div className="p-4 space-y-2">
+                      <div className="flex items-center gap-1.5 text-[11px] text-slate-500 font-medium truncate">
+                        <span style={{ color: brandColor }} className="font-semibold">
+                          {post.category || (lang === 'bn' ? 'আপডেট' : 'Updates')}
+                        </span>
+                        {dateText && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span>{dateText}</span>
+                          </>
+                        )}
+                      </div>
+
+                      <h4 className="font-bold text-sm sm:text-base text-slate-900 leading-snug">
+                        <button
+                          type="button"
+                          onClick={() => setReadingBlogPost(post)}
+                          className="text-left hover:underline cursor-pointer"
+                        >
+                          {post.title}
+                        </button>
+                      </h4>
+
+                      {post.content && (
+                        <p className="text-xs text-slate-600 leading-relaxed line-clamp-3">
+                          {post.content}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="px-4 py-3 border-t border-slate-100 bg-slate-50/50">
+                    <button
+                      type="button"
+                      onClick={() => setReadingBlogPost(post)}
+                      className="text-xs font-semibold inline-flex items-center gap-1 hover:underline cursor-pointer"
+                      style={{ color: brandColor }}
+                    >
+                      <span>{lang === 'bn' ? 'পুরো লেখা পড়ুন' : 'Read Article'}</span>
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        </div>
+      </section>
+    );
+  }
 
   return (
     <div
@@ -3101,21 +3289,26 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
               </a>
 
               <nav className="hidden md:flex items-center gap-5 text-xs font-medium text-slate-600 shrink-0">
-                <a href="#" className="hover:text-slate-900 hover:underline underline-offset-4">
+                <a href="#" className="hover:text-slate-900 hover:underline underline-offset-4 whitespace-nowrap">
                   {lang === 'bn' ? 'হোম' : 'Home'}
                 </a>
                 {hasProductsSection && (
-                  <a href="#services" className="hover:text-slate-900 hover:underline underline-offset-4">
+                  <a href="#services" className="hover:text-slate-900 hover:underline underline-offset-4 whitespace-nowrap">
                     {lang === 'bn' ? 'পণ্যসমূহ' : 'Products'}
                   </a>
                 )}
+                {hasVisibleBlog && (
+                  <a href="#blog" className="hover:text-slate-900 hover:underline underline-offset-4 whitespace-nowrap">
+                    {lang === 'bn' ? 'ব্লগ' : 'Blog'}
+                  </a>
+                )}
                 {hasAboutSection && (
-                  <a href="#about" className="hover:text-slate-900 hover:underline underline-offset-4">
+                  <a href="#about" className="hover:text-slate-900 hover:underline underline-offset-4 whitespace-nowrap">
                     {lang === 'bn' ? 'আমাদের সম্পর্কে' : 'About'}
                   </a>
                 )}
                 {hasContactSection && (
-                  <a href="#contact" className="hover:text-slate-900 hover:underline underline-offset-4">
+                  <a href="#contact" className="hover:text-slate-900 hover:underline underline-offset-4 whitespace-nowrap">
                     {lang === 'bn' ? 'যোগাযোগ' : 'Contact'}
                   </a>
                 )}
@@ -3408,6 +3601,15 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
                       {lang === 'bn' ? 'পণ্যসমূহ' : 'Products'}
                     </a>
                   )}
+                  {hasVisibleBlog && (
+                    <a
+                      href="#blog"
+                      onClick={() => setMobileNavOpen(false)}
+                      className="px-3 py-2 rounded-lg bg-slate-50 hover:bg-slate-100"
+                    >
+                      {lang === 'bn' ? 'ব্লগ' : 'Blog'}
+                    </a>
+                  )}
                   {hasAboutSection && (
                     <a
                       href="#about"
@@ -3476,9 +3678,20 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
           {/* Dynamic Ordered Website Sections */}
           <main>
             {activeSections.map((sec) => {
+              const insertAutoBlogBefore =
+                !hasExplicitBlogSection &&
+                hasVisibleBlog &&
+                (sec.type === 'contact' || sec.type === 'location');
               const rendered = renderSection(sec);
-              if (!rendered) return null;
-              if (isPublicView || !onSelectSection) return rendered;
+              if (!rendered && !insertAutoBlogBefore) return null;
+              if (isPublicView || !onSelectSection) {
+                return (
+                  <React.Fragment key={sec.id}>
+                    {insertAutoBlogBefore && renderBlogSectionContent()}
+                    {rendered}
+                  </React.Fragment>
+                );
+              }
               const targetMap: Record<WebsiteSectionConfig['type'], WebsitePreviewEditorSectionTarget> = {
                 hero: 'hero',
                 banner: 'banner',
@@ -3489,19 +3702,88 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
                 highlights: 'sections',
                 testimonials: 'sections',
                 faq: 'sections',
+                blog: 'sections',
               };
               return (
-                <div
-                  key={`editor-wrap-${sec.id}`}
-                  onClick={() => onSelectSection(targetMap[sec.type])}
-                  className="relative group/sec cursor-pointer hover:outline-2 hover:outline-dashed hover:outline-blue-500/60 hover:-outline-offset-2 transition-all"
-                  title="Click to customize this section"
-                >
-                  {rendered}
-                </div>
+                <React.Fragment key={`editor-wrap-${sec.id}`}>
+                  {insertAutoBlogBefore && renderBlogSectionContent()}
+                  {rendered && (
+                    <div
+                      onClick={() => onSelectSection(targetMap[sec.type])}
+                      className="relative group/sec cursor-pointer hover:outline-2 hover:outline-dashed hover:outline-blue-500/60 hover:-outline-offset-2 transition-all"
+                      title="Click to customize this section"
+                    >
+                      {rendered}
+                    </div>
+                  )}
+                </React.Fragment>
               );
             })}
+            {!hasExplicitBlogSection &&
+              hasVisibleBlog &&
+              !activeSections.some((s) => s.type === 'contact' || s.type === 'location') &&
+              renderBlogSectionContent()}
           </main>
+
+          {/* Blog Post Reader Modal */}
+          {readingBlogPost && (
+            <div
+              className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto"
+              onClick={() => setReadingBlogPost(null)}
+            >
+              <div
+                className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-2xl w-full overflow-hidden text-slate-900 my-auto max-h-[90vh] flex flex-col"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-100 shrink-0">
+                  <div className="text-xs text-slate-500 font-medium truncate">
+                    {readingBlogPost.category || (lang === 'bn' ? 'ব্লগ' : 'Blog')}
+                    {(readingBlogPost.publishedAt || readingBlogPost.createdAt) && (
+                      <>
+                        {' · '}
+                        {new Date(
+                          readingBlogPost.publishedAt || readingBlogPost.createdAt
+                        ).toLocaleDateString(undefined, {
+                          year: 'numeric',
+                          month: 'short',
+                          day: 'numeric',
+                        })}
+                      </>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setReadingBlogPost(null)}
+                    aria-label="Close article"
+                    className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="overflow-y-auto">
+                  {sanitizeImageUrl(readingBlogPost.coverImageUrl) && (
+                    <div className="w-full aspect-[16/9] bg-slate-100 border-b border-slate-100 overflow-hidden">
+                      <img
+                        src={sanitizeImageUrl(readingBlogPost.coverImageUrl)}
+                        alt={readingBlogPost.title}
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover"
+                      />
+                    </div>
+                  )}
+                  <div className="p-6 sm:p-8 space-y-4">
+                    <h2 className="text-xl sm:text-2xl font-extrabold text-slate-900 leading-tight">
+                      {readingBlogPost.title}
+                    </h2>
+                    <div className="max-w-prose text-sm text-slate-700 leading-relaxed whitespace-pre-line">
+                      {readingBlogPost.content || (lang === 'bn' ? 'কোনো বিবরণ নেই।' : 'No article content.')}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* Product Details Modal */}
           {detailProduct && (

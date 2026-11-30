@@ -21,6 +21,8 @@
 --    verified platform administrators to suspend, reactivate, and renew websites.
 -- ==============================================================================
 
+BEGIN;
+
 -- --------------------------------------------------------------------------------
 -- 1. Non-Destructive Prerequisite Verification
 -- --------------------------------------------------------------------------------
@@ -1005,42 +1007,22 @@ REVOKE ALL ON FUNCTION public.cancel_client_website_subscription(UUID) FROM PUBL
 REVOKE ALL ON FUNCTION public.cancel_client_website_subscription(UUID) FROM anon;
 GRANT EXECUTE ON FUNCTION public.cancel_client_website_subscription(UUID) TO authenticated, service_role;
 
+-- Disable legacy non-atomic single-table delete RPC so callers cannot bypass
+-- the secure permanent-deletion + storage-cleanup workflow (admin_permanently_delete_website).
 CREATE OR REPLACE FUNCTION public.admin_delete_subscribed_website(p_website_id UUID)
 RETURNS JSONB
 LANGUAGE plpgsql
-SECURITY DEFINER
+SECURITY INVOKER
 SET search_path = pg_catalog, public, pg_temp
 AS $$
-DECLARE
-  v_deleted RECORD;
 BEGIN
-  IF NOT public.is_admin() THEN
-    RAISE EXCEPTION 'Access denied: Only platform administrators can permanently delete subscribed website records.';
-  END IF;
-
-  DELETE FROM public.subscribed_websites
-  WHERE id = p_website_id
-  RETURNING id, business_name, subdomain INTO v_deleted;
-
-  IF NOT FOUND THEN
-    RETURN jsonb_build_object(
-      'success', false,
-      'message', 'Website record not found or already deleted.'
-    );
-  END IF;
-
-  RETURN jsonb_build_object(
-    'success', true,
-    'message', 'Website record permanently deleted by administrator.',
-    'website_id', v_deleted.id,
-    'subdomain', v_deleted.subdomain
-  );
+  RAISE EXCEPTION 'Legacy non-atomic admin_delete_subscribed_website is disabled. Use /api/admin-website-action and public.admin_permanently_delete_website instead.';
 END;
 $$;
 
 REVOKE ALL ON FUNCTION public.admin_delete_subscribed_website(UUID) FROM PUBLIC;
-REVOKE ALL ON FUNCTION public.admin_delete_subscribed_website(UUID) FROM anon;
-GRANT EXECUTE ON FUNCTION public.admin_delete_subscribed_website(UUID) TO authenticated, service_role;
+REVOKE ALL ON FUNCTION public.admin_delete_subscribed_website(UUID) FROM anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.admin_delete_subscribed_website(UUID) TO service_role;
 
 -- --------------------------------------------------------------------------------
 -- 4. Payment Gateway Configurations Hardening & Verified-Admin Update RPC
@@ -1233,19 +1215,6 @@ VALUES
   ('website_package', 'business_web', 'Business Website', 15000, 0, true),
   ('website_package', 'advanced_web', 'Advanced Website', 25000, 0, true),
   ('website_package', 'custom_setup', 'Custom Setup Package', 5000, 0, true),
-  -- Dashboard SaaS monthly tiers
-  ('dashboard_plan', 'starter', 'Starter', 299, 0, true),
-  ('dashboard_plan', 'business', 'Business', 599, 0, true),
-  ('dashboard_plan', 'pro', 'Pro', 999, 0, true),
-  ('dashboard_plan', 'enterprise', 'Enterprise', 1999, 0, true),
-  ('dashboard_plan', 'dashboard_starter', 'Starter', 299, 0, true),
-  ('dashboard_plan', 'dashboard_business', 'Business', 599, 0, true),
-  ('dashboard_plan', 'dashboard_pro', 'Pro', 999, 0, true),
-  ('dashboard_plan', 'dashboard_enterprise', 'Enterprise', 1999, 0, true),
-  ('dashboard_plan', 'plan_starter', 'Starter', 500, 0, true),
-  ('dashboard_plan', 'plan_growth', 'Growth', 1500, 0, true),
-  ('dashboard_plan', 'plan_pro', 'Pro', 2500, 0, true),
-  ('dashboard_plan', 'plan_enterprise', 'Enterprise', 2500, 0, true),
   -- AI Automation monthly service tiers (+ optional initial setup fee)
   ('ai_automation', 'basic_auto', 'BASIC AUTOMATION', 999, 1000, true),
   ('ai_automation', 'growth_auto', 'GROWTH AUTOMATION', 2499, 1500, true),
@@ -1259,6 +1228,10 @@ VALUES
   ('ai_automation', 'ai_order_assistant', 'Order Automation Pack', 2000, 0, true),
   ('ai_automation', 'ai_bot', 'Bot Plan', 1200, 0, true)
 ON CONFLICT (service_type, service_code) DO NOTHING;
+
+-- Remove or deactivate any legacy paid dashboard_plan catalog entries since the Core Merchant Dashboard is permanently free
+DELETE FROM public.service_pricing_catalog
+WHERE service_type = 'dashboard_plan';
 
 CREATE OR REPLACE FUNCTION public.validate_payment_request_pricing_and_method()
 RETURNS TRIGGER
@@ -1280,8 +1253,10 @@ DECLARE
   v_expected_price NUMERIC;
   v_expected_setup NUMERIC;
 BEGIN
-  IF NEW.amount IS NULL OR NEW.amount::TEXT IN ('NaN', 'Infinity', '-Infinity') OR NEW.amount <= 0 THEN
-    RAISE EXCEPTION 'Invalid payment amount: amount must be a finite positive number.';
+  -- The Core Merchant Dashboard is permanently free (0 BDT); reject ALL dashboard_plan payment requests
+  -- unconditionally across every role (authenticated, service_role, owner, or any other backend role)
+  IF pg_catalog.lower(pg_catalog.btrim(COALESCE(NEW.service_type, ''))) = 'dashboard_plan' THEN
+    RAISE EXCEPTION 'FREE_DASHBOARD / NO_PAYMENT_REQUIRED: The Core Merchant Dashboard is permanently free (0 BDT). Payment requests cannot be submitted for dashboard_plan.';
   END IF;
 
   v_active_role := COALESCE(NULLIF(pg_catalog.current_setting('role', true), ''), 'none');
@@ -1298,6 +1273,10 @@ BEGIN
       WHERE r.rolname = session_user
         AND (r.rolsuper = true OR c.oid IS NOT NULL)
     ) INTO v_is_privileged_backend;
+  END IF;
+
+  IF NEW.amount IS NULL OR NEW.amount::TEXT IN ('NaN', 'Infinity', '-Infinity') OR NEW.amount <= 0 THEN
+    RAISE EXCEPTION 'Invalid payment amount: amount must be a finite positive number.';
   END IF;
 
   -- Privileged backend / owner administrative seeding may insert historical or audit rows directly
@@ -1400,30 +1379,7 @@ BEGIN
     END IF;
 
   ELSIF NEW.service_type = 'dashboard_plan' THEN
-    SELECT c.price_bdt
-    INTO v_expected_price
-    FROM public.service_pricing_catalog c
-    WHERE c.service_type = 'dashboard_plan'
-      AND c.is_active = true
-      AND c.service_code = v_clean_service_id;
-
-    IF NOT FOUND AND v_clean_service_id LIKE 'plan_%' AND v_clean_plan_tier = 'pro' THEN
-      SELECT c.price_bdt
-      INTO v_expected_price
-      FROM public.service_pricing_catalog c
-      WHERE c.service_type = 'dashboard_plan'
-        AND c.service_code = 'plan_pro'
-        AND c.is_active = true;
-    END IF;
-
-    IF v_expected_price IS NULL THEN
-      RAISE EXCEPTION 'Invalid or ineligible service_id "%" for dashboard_plan.', NEW.service_id;
-    END IF;
-
-    IF NEW.amount <> v_expected_price THEN
-      RAISE EXCEPTION 'Invalid payment amount: expected authoritative dashboard_plan price of % BDT, got %.',
-        v_expected_price, NEW.amount;
-    END IF;
+    RAISE EXCEPTION 'FREE_DASHBOARD / NO_PAYMENT_REQUIRED: The Core Merchant Dashboard is permanently free (0 BDT). Payment requests cannot be submitted for dashboard_plan.';
 
   ELSIF NEW.service_type = 'ai_automation' THEN
     SELECT c.price_bdt, c.setup_fee_bdt
@@ -2240,7 +2196,9 @@ BEGIN
     RAISE EXCEPTION 'Security invariant check failed: Client roles hold unauthorized anon/DELETE access on public.service_trials.';
   END IF;
 
-  IF has_function_privilege('anon', 'public.admin_update_payment_gateway_config(text, boolean, text, text, text, text, text, text)', 'EXECUTE')
+  IF has_function_privilege('anon', 'public.admin_delete_subscribed_website(uuid)', 'EXECUTE')
+     OR has_function_privilege('authenticated', 'public.admin_delete_subscribed_website(uuid)', 'EXECUTE')
+     OR has_function_privilege('anon', 'public.admin_update_payment_gateway_config(text, boolean, text, text, text, text, text, text)', 'EXECUTE')
      OR has_function_privilege('anon', 'public.admin_update_website_lifecycle(uuid, text, text)', 'EXECUTE')
      OR has_function_privilege('anon', 'public.protect_subscribed_website_security()', 'EXECUTE')
      OR has_function_privilege('authenticated', 'public.protect_subscribed_website_security()', 'EXECUTE')
@@ -2293,3 +2251,5 @@ BEGIN
       array_to_string(v_bad_secdef, ', ');
   END IF;
 END $$;
+
+COMMIT;
