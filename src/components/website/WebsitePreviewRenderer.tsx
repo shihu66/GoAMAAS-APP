@@ -119,6 +119,8 @@ interface WebsitePreviewRendererProps {
   initialOrderParam?: string | null;
   blogViewMode?: 'home' | 'listing' | 'post';
   blogPostSlug?: string | null;
+  blogListingHref?: string;
+  storeHomeHref?: string;
   onNavigateBlog?: (slug?: string) => void;
   onNavigateStoreHome?: (anchor?: string) => void;
   onCustomerGoogleSignIn?: (tab?: CustomerPortalTab) => Promise<void>;
@@ -132,6 +134,22 @@ interface WebsitePreviewRendererProps {
     input: PublicCustomerInquiryInput
   ) => Promise<{ success: boolean; message: string; ticketNumber?: string; code?: string }>;
   onOrderPlaced?: (order: Order) => void;
+}
+
+function isDarkHexColor(hex?: string): boolean {
+  const raw = (hex || '').trim().replace(/^#/, '');
+  if (!/^[0-9a-fA-F]{3}$|^[0-9a-fA-F]{6}$/.test(raw)) return false;
+  const full =
+    raw.length === 3
+      ? raw
+          .split('')
+          .map((c) => c + c)
+          .join('')
+      : raw;
+  const r = parseInt(full.slice(0, 2), 16);
+  const g = parseInt(full.slice(2, 4), 16);
+  const b = parseInt(full.slice(4, 6), 16);
+  return 0.299 * r + 0.587 * g + 0.114 * b < 128;
 }
 
 function createCheckoutAttemptId(): string {
@@ -264,6 +282,8 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
   initialOrderParam = null,
   blogViewMode,
   blogPostSlug = null,
+  blogListingHref,
+  storeHomeHref,
   onNavigateBlog,
   onNavigateStoreHome,
   onCustomerGoogleSignIn,
@@ -406,6 +426,7 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
   const backgroundColor = themeSettings.backgroundColor || '#FFFFFF';
   const surfaceColor = themeSettings.surfaceColor || '#F8FAFC';
   const textColor = themeSettings.textColor || '#0F172A';
+  const isDarkThemeBg = isDarkHexColor(backgroundColor);
 
   const fontClass =
     themeSettings.fontStyle === 'editorial'
@@ -1191,7 +1212,15 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
   const hasAboutSection = activeSections.some((s) => s.type === 'about');
   const hasProductsSection = activeSections.some((s) => s.type === 'products');
   const hasContactSection = activeSections.some((s) => s.type === 'contact');
-  const hasBlogSection = activeSections.some((s) => s.type === 'blog') && publishedBlogPosts.length > 0;
+  const isBlogEnabled = site.blogConfig?.enabled !== false;
+  const hasBlogNav = isBlogEnabled && publishedBlogPosts.length > 0;
+  const hasBlogSection = activeSections.some((s) => s.type === 'blog') && hasBlogNav;
+  const resolvedStoreHomeHref = (storeHomeHref || '').trim() || '#';
+  const resolvedBlogHref = (blogListingHref || '').trim() || '#blog';
+  const buildStoreAnchorHref = (anchor: string) =>
+    effectiveBlogMode !== 'home' && resolvedStoreHomeHref !== '#'
+      ? `${resolvedStoreHomeHref}${anchor}`
+      : anchor;
 
   const resolveCtaHref = (rawLink?: string, fallbackAnchor = '#services') => {
     const trimmed = (rawLink || '').trim();
@@ -2742,20 +2771,20 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
           <section
             key={section.id}
             id="blog"
-            className="py-14 px-4 sm:px-6 border-t border-slate-200/80"
+            className="py-14 px-4 sm:px-6 border-t border-slate-200/80 dark:border-slate-800"
             style={{ backgroundColor: surfaceColor }}
           >
             <div className="max-w-5xl mx-auto space-y-8">
-              <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-3 border-b border-slate-200/60">
+              <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-3 border-b border-slate-200/60 dark:border-slate-800">
                 <div className="space-y-1">
-                  <span className="text-xs font-bold uppercase tracking-wider text-blue-600">
+                  <span className="text-xs font-bold uppercase tracking-wider text-blue-600 dark:text-blue-400">
                     {lang === 'bn' ? 'ব্লগ ও খবর' : 'From the Journal'}
                   </span>
                   <h3 className="text-xl sm:text-2xl font-extrabold tracking-tight" style={{ color: textColor }}>
                     {blogTitle}
                   </h3>
                   {blogSubtitle && (
-                    <p className="text-xs sm:text-sm text-slate-500 max-w-xl">{blogSubtitle}</p>
+                    <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 max-w-xl">{blogSubtitle}</p>
                   )}
                 </div>
 
@@ -2767,8 +2796,8 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
                         onClick={() => setBlogCategoryFilter('all')}
                         className={`text-xs px-3 py-1.5 rounded-lg font-medium transition-colors cursor-pointer ${
                           blogCategoryFilter === 'all'
-                            ? 'bg-slate-900 text-white'
-                            : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
+                            ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
+                            : 'bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700'
                         }`}
                       >
                         All
@@ -2780,8 +2809,8 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
                           onClick={() => setBlogCategoryFilter(c)}
                           className={`text-xs px-3 py-1.5 rounded-lg font-medium transition-colors cursor-pointer ${
                             blogCategoryFilter === c
-                              ? 'bg-slate-900 text-white'
-                              : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
+                              ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
+                              : 'bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700'
                           }`}
                         >
                           {c}
@@ -2794,7 +2823,7 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
                     <button
                       type="button"
                       onClick={() => openBlogListing()}
-                      className="text-xs font-semibold px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 inline-flex items-center gap-1 cursor-pointer"
+                      className="text-xs font-semibold px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 inline-flex items-center gap-1 cursor-pointer"
                     >
                       <span>{lang === 'bn' ? 'সব আর্টিকেল দেখুন' : 'View All Articles'}</span>
                       <ChevronRight className="w-3.5 h-3.5" />
@@ -2809,11 +2838,11 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
                   return (
                     <article
                       key={post.id}
-                      className="bg-white rounded-2xl border border-slate-200/90 overflow-hidden shadow-xs hover:shadow-md transition-shadow flex flex-col justify-between"
+                      className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/90 dark:border-slate-800 overflow-hidden shadow-xs hover:shadow-md transition-shadow flex flex-col justify-between"
                     >
                       <div>
                         {safeCover ? (
-                          <div className="h-44 w-full bg-slate-100 overflow-hidden">
+                          <div className="h-44 w-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
                             <img
                               src={safeCover}
                               alt={post.title}
@@ -2822,7 +2851,7 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
                             />
                           </div>
                         ) : (
-                          <div className="h-32 w-full bg-slate-100 flex items-center justify-center text-slate-400">
+                          <div className="h-32 w-full bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-400">
                             <BookOpen className="w-8 h-8 opacity-40" />
                           </div>
                         )}
@@ -2830,7 +2859,7 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
                         <div className="p-5 space-y-2.5">
                           <div className="flex items-center justify-between text-[11px] text-slate-400">
                             {post.category && (
-                              <span className="font-semibold px-2 py-0.5 rounded-md bg-blue-50 text-blue-700">
+                              <span className="font-semibold px-2 py-0.5 rounded-md bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300">
                                 {post.category}
                               </span>
                             )}
@@ -2841,12 +2870,12 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
 
                           <h4
                             onClick={() => openBlogPost(post)}
-                            className="text-base font-bold text-slate-900 line-clamp-2 hover:text-blue-600 cursor-pointer"
+                            className="text-base font-bold text-slate-900 dark:text-white line-clamp-2 hover:text-blue-600 dark:hover:text-blue-400 cursor-pointer"
                           >
                             {post.title}
                           </h4>
 
-                          <p className="text-xs text-slate-600 line-clamp-3 leading-relaxed">
+                          <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-3 leading-relaxed">
                             {post.excerpt || post.content.replace(/[#*`_]/g, '').slice(0, 130)}...
                           </p>
                         </div>
@@ -2856,7 +2885,7 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
                         <button
                           type="button"
                           onClick={() => openBlogPost(post)}
-                          className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-600 hover:text-blue-700 cursor-pointer"
+                          className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-600 dark:text-blue-400 hover:text-blue-700 dark:hover:text-blue-300 cursor-pointer"
                         >
                           <span>{lang === 'bn' ? 'সম্পূর্ণ পড়ুন' : 'Read Article'}</span>
                           <ChevronRight className="w-3.5 h-3.5" />
@@ -3223,7 +3252,9 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
 
   return (
     <div
-      className={`mx-auto text-slate-900 overflow-hidden transition-all duration-300 relative ${fontClass} ${
+      className={`mx-auto text-slate-900 dark:text-slate-100 overflow-hidden transition-all duration-300 relative ${
+        isDarkThemeBg ? 'dark ' : ''
+      }${fontClass} ${
         isPublicView
           ? 'w-full min-h-screen rounded-none border-0 shadow-none'
           : viewMode === 'mobile'
@@ -3320,7 +3351,7 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
                 ? () => onSelectSection('business')
                 : undefined
             }
-            className={`border-b border-slate-100 bg-white/95 backdrop-blur-xs sticky top-0 z-20 ${
+            className={`border-b border-slate-100 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-xs sticky top-0 z-20 ${
               !isPublicView && onSelectSection
                 ? 'cursor-pointer hover:outline-2 hover:outline-dashed hover:outline-blue-500/60 hover:-outline-offset-2'
                 : ''
@@ -3328,8 +3359,14 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
           >
             <div className="max-w-5xl mx-auto px-3 sm:px-6 py-3 sm:py-3.5 flex items-center justify-between gap-2 sm:gap-3">
               <a
-                href="#"
-                onClick={!isPublicView && onSelectSection ? (e) => e.preventDefault() : undefined}
+                href={resolvedStoreHomeHref}
+                onClick={(e) => {
+                  if (!isPublicView && onSelectSection) {
+                    e.preventDefault();
+                    return;
+                  }
+                  returnToStoreHome(e);
+                }}
                 className="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1"
               >
                 {sanitizeImageUrl(site.logoUrl) && !brokenLogoImg ? (
@@ -3338,7 +3375,7 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
                     alt={businessName}
                     referrerPolicy="no-referrer"
                     onError={() => setBrokenLogoImg(true)}
-                    className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl object-contain bg-white border border-slate-200 p-0.5 shrink-0"
+                    className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl object-contain bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 p-0.5 shrink-0"
                   />
                 ) : (
                   <div
@@ -3349,40 +3386,48 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
                   </div>
                 )}
                 <div className="min-w-0 truncate">
-                  <h1 className="text-sm sm:text-base font-extrabold tracking-tight text-slate-900 leading-tight truncate">
+                  <h1 className="text-sm sm:text-base font-extrabold tracking-tight text-slate-900 dark:text-white leading-tight truncate">
                     {businessName}
                   </h1>
                   {(site.nicheLabel || site.niche) && (
-                    <span className="text-[10px] text-slate-400 font-medium capitalize block truncate">
+                    <span className="text-[10px] text-slate-400 dark:text-slate-400 font-medium capitalize block truncate">
                       {site.nicheLabel || site.niche}
                     </span>
                   )}
                 </div>
               </a>
 
-              <nav className="hidden md:flex items-center gap-5 text-xs font-medium text-slate-600 shrink-0">
+              <nav
+                aria-label="Storefront Navigation"
+                className={`${
+                  viewMode === 'mobile' ? 'hidden' : 'hidden md:flex'
+                } items-center gap-5 text-xs font-medium text-slate-600 dark:text-slate-300 shrink-0`}
+              >
                 <a
-                  href="#"
+                  href={resolvedStoreHomeHref}
                   onClick={(e) => returnToStoreHome(e)}
-                  className="hover:text-slate-900 hover:underline underline-offset-4"
+                  className="hover:text-slate-900 dark:hover:text-white hover:underline underline-offset-4 transition-colors"
                 >
                   {lang === 'bn' ? 'হোম' : 'Home'}
                 </a>
                 {hasProductsSection && (
                   <a
-                    href="#services"
+                    href={buildStoreAnchorHref('#services')}
                     onClick={(e) => returnToStoreHome(e, '#services')}
-                    className="hover:text-slate-900 hover:underline underline-offset-4"
+                    className="hover:text-slate-900 dark:hover:text-white hover:underline underline-offset-4 transition-colors"
                   >
                     {lang === 'bn' ? 'পণ্যসমূহ' : 'Products'}
                   </a>
                 )}
-                {hasBlogSection && (
+                {hasBlogNav && (
                   <a
-                    href="#blog"
+                    href={resolvedBlogHref}
+                    data-testid="storefront-desktop-blog-link"
                     onClick={(e) => openBlogListing(e)}
-                    className={`hover:text-slate-900 hover:underline underline-offset-4 ${
-                      effectiveBlogMode !== 'home' ? 'font-bold text-slate-900 underline' : ''
+                    className={`hover:text-slate-900 dark:hover:text-white hover:underline underline-offset-4 whitespace-nowrap transition-colors ${
+                      effectiveBlogMode !== 'home'
+                        ? 'font-bold text-slate-900 dark:text-white underline'
+                        : ''
                     }`}
                   >
                     {lang === 'bn' ? 'ব্লগ' : 'Blog'}
@@ -3390,18 +3435,18 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
                 )}
                 {hasAboutSection && (
                   <a
-                    href="#about"
+                    href={buildStoreAnchorHref('#about')}
                     onClick={(e) => returnToStoreHome(e, '#about')}
-                    className="hover:text-slate-900 hover:underline underline-offset-4"
+                    className="hover:text-slate-900 dark:hover:text-white hover:underline underline-offset-4 transition-colors"
                   >
                     {lang === 'bn' ? 'আমাদের সম্পর্কে' : 'About'}
                   </a>
                 )}
                 {hasContactSection && (
                   <a
-                    href="#contact"
+                    href={buildStoreAnchorHref('#contact')}
                     onClick={(e) => returnToStoreHome(e, '#contact')}
-                    className="hover:text-slate-900 hover:underline underline-offset-4"
+                    className="hover:text-slate-900 dark:hover:text-white hover:underline underline-offset-4 transition-colors"
                   >
                     {lang === 'bn' ? 'যোগাযোগ' : 'Contact'}
                   </a>
@@ -3415,7 +3460,7 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
                       setPortalOrderQuery(null);
                       setIsPortalOpen(true);
                     }}
-                    className="hover:text-slate-900 hover:underline underline-offset-4 cursor-pointer font-medium"
+                    className="hover:text-slate-900 dark:hover:text-white hover:underline underline-offset-4 cursor-pointer font-medium transition-colors"
                   >
                     {lang === 'bn' ? 'আমার অর্ডার' : 'My Orders'}
                   </button>
@@ -3426,7 +3471,7 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
                     href={resolveCtaHref(link.url)}
                     target="_blank"
                     rel="noreferrer"
-                    className="hover:text-slate-900 hover:underline underline-offset-4"
+                    className="hover:text-slate-900 dark:hover:text-white hover:underline underline-offset-4 transition-colors"
                   >
                     {link.label}
                   </a>
@@ -3434,12 +3479,29 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
               </nav>
 
               <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+                {hasBlogNav && (
+                  <a
+                    href={resolvedBlogHref}
+                    data-testid="storefront-mobile-header-blog-link"
+                    onClick={(e) => openBlogListing(e)}
+                    className={`${
+                      viewMode === 'mobile' ? 'inline-flex' : 'md:hidden inline-flex'
+                    } min-h-[36px] items-center px-2 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                      effectiveBlogMode !== 'home'
+                        ? 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white underline underline-offset-4'
+                        : 'text-slate-700 dark:text-slate-200 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100/80 dark:hover:bg-slate-800/80'
+                    }`}
+                  >
+                    {lang === 'bn' ? 'ব্লগ' : 'Blog'}
+                  </a>
+                )}
+
                 {isPublicView && (
                   <button
                     type="button"
                     onClick={toggleLang}
                     title={lang === 'en' ? 'বাংলায় দেখুন' : 'Switch to English'}
-                    className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-[11px] font-bold text-slate-700 cursor-pointer"
+                    className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-[11px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
                   >
                     <Languages className="w-3.5 h-3.5" />
                     <span>{lang === 'en' ? 'BN' : 'EN'}</span>
@@ -3471,7 +3533,7 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
                         aria-haspopup="menu"
                         aria-expanded={isAccountMenuOpen}
                         onClick={() => setIsAccountMenuOpen((prev) => !prev)}
-                        className="min-h-[36px] inline-flex items-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[11px] sm:text-xs font-semibold text-slate-800 whitespace-nowrap shrink-0 cursor-pointer shadow-2xs"
+                        className="min-h-[36px] inline-flex items-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-[11px] sm:text-xs font-semibold text-slate-800 dark:text-slate-100 whitespace-nowrap shrink-0 cursor-pointer shadow-2xs"
                       >
                         {sanitizeImageUrl(customerUser?.avatar) ? (
                           <img
@@ -3488,7 +3550,7 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
                             (lang === 'bn' ? 'অ্যাকাউন্ট' : 'Account')}
                         </span>
                         <ChevronDown
-                          className={`w-3 h-3 text-slate-500 shrink-0 transition-transform ${
+                          className={`w-3 h-3 text-slate-500 dark:text-slate-400 shrink-0 transition-transform ${
                             isAccountMenuOpen ? 'rotate-180' : ''
                           }`}
                         />
@@ -3498,14 +3560,14 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
                         <div
                           role="menu"
                           data-testid="storefront-account-menu"
-                          className="absolute right-0 mt-2 w-56 rounded-xl border border-slate-200 bg-white shadow-xl py-1.5 z-40 text-left"
+                          className="absolute right-0 mt-2 w-56 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl py-1.5 z-40 text-left"
                         >
-                          <div className="px-3.5 py-2 border-b border-slate-100">
-                            <p className="text-xs font-bold text-slate-900 truncate">
+                          <div className="px-3.5 py-2 border-b border-slate-100 dark:border-slate-800">
+                            <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
                               {customerUser?.name}
                             </p>
                             {customerUser?.email && (
-                              <p className="text-[11px] text-slate-500 truncate">
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
                                 {customerUser.email}
                               </p>
                             )}
@@ -3519,9 +3581,9 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
                               setPortalOrderQuery(null);
                               setIsPortalOpen(true);
                             }}
-                            className="w-full px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 flex items-center gap-2 cursor-pointer"
+                            className="w-full px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
                           >
-                            <Package className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                            <Package className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
                             <span>{lang === 'bn' ? 'আমার অর্ডার' : 'My Orders'}</span>
                           </button>
                           <button
@@ -3533,12 +3595,12 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
                               setPortalOrderQuery(null);
                               setIsPortalOpen(true);
                             }}
-                            className="w-full px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 flex items-center gap-2 cursor-pointer"
+                            className="w-full px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
                           >
-                            <UserIcon className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                            <UserIcon className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
                             <span>{lang === 'bn' ? 'আমার অ্যাকাউন্ট' : 'My Account'}</span>
                           </button>
-                          <div className="my-1 border-t border-slate-100" />
+                          <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
                           <button
                             type="button"
                             role="menuitem"
@@ -3547,7 +3609,7 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
                               setIsPortalOpen(false);
                               void onCustomerSignOut?.();
                             }}
-                            className="w-full px-3.5 py-2 text-xs font-semibold text-rose-600 hover:bg-rose-50 flex items-center gap-2 cursor-pointer"
+                            className="w-full px-3.5 py-2 text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 flex items-center gap-2 cursor-pointer"
                           >
                             <LogOut className="w-3.5 h-3.5 shrink-0" />
                             <span>{lang === 'bn' ? 'সাইন আউট' : 'Sign Out'}</span>
@@ -3565,7 +3627,7 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
                         setPortalOrderQuery(null);
                         setIsPortalOpen(true);
                       }}
-                      className="min-h-[36px] inline-flex items-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[11px] sm:text-xs font-semibold text-slate-800 whitespace-nowrap shrink-0 cursor-pointer shadow-2xs"
+                      className="min-h-[36px] inline-flex items-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-[11px] sm:text-xs font-semibold text-slate-800 dark:text-slate-100 whitespace-nowrap shrink-0 cursor-pointer shadow-2xs"
                     >
                       <UserIcon className="w-3.5 h-3.5 shrink-0" style={{ color: brandColor }} />
                       <span>{lang === 'bn' ? 'সাইন ইন' : 'Sign In'}</span>
@@ -3605,7 +3667,7 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
                       setMobileNavOpen((prev) => !prev);
                     }}
                     aria-label="Toggle Menu"
-                    className="md:hidden min-h-[36px] p-2 rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50 shrink-0 cursor-pointer"
+                    className="md:hidden min-h-[36px] p-2 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 shrink-0 cursor-pointer"
                   >
                     {mobileNavOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
                   </button>
@@ -3617,10 +3679,10 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
             {isPublicView && mobileNavOpen && (
               <div
                 data-testid="storefront-mobile-menu"
-                className="md:hidden border-t border-slate-100 bg-white px-4 py-3 space-y-2.5 text-xs font-semibold text-slate-700"
+                className="md:hidden border-t border-slate-100 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3 space-y-2.5 text-xs font-semibold text-slate-700 dark:text-slate-200"
               >
                 {isCustomerAuthenticated ? (
-                  <div className="px-3 py-2 rounded-xl bg-slate-50 border border-slate-200/80 flex items-center justify-between gap-2">
+                  <div className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-700 flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2 min-w-0">
                       {sanitizeImageUrl(customerUser?.avatar) ? (
                         <img
@@ -3638,11 +3700,11 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
                         </div>
                       )}
                       <div className="min-w-0">
-                        <p className="text-xs font-bold text-slate-900 truncate">
+                        <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
                           {customerUser?.name}
                         </p>
                         {customerUser?.email && (
-                          <p className="text-[10px] text-slate-500 truncate">
+                          <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
                             {customerUser.email}
                           </p>
                         )}
@@ -3655,7 +3717,7 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
                         setIsPortalOpen(false);
                         void onCustomerSignOut?.();
                       }}
-                      className="px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 text-rose-600 hover:bg-rose-50 inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                      className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 inline-flex items-center gap-1 shrink-0 cursor-pointer"
                     >
                       <LogOut className="w-3.5 h-3.5" />
                       <span>{lang === 'bn' ? 'সাইন আউট' : 'Sign Out'}</span>
@@ -3671,7 +3733,7 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
                       setPortalOrderQuery(null);
                       setIsPortalOpen(true);
                     }}
-                    className="w-full min-h-[40px] px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-900 text-white hover:bg-slate-800 flex items-center justify-center gap-2 cursor-pointer"
+                    className="w-full min-h-[40px] px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-900 dark:bg-white text-white dark:text-slate-900 hover:bg-slate-800 dark:hover:bg-slate-100 flex items-center justify-center gap-2 cursor-pointer"
                   >
                     <UserIcon className="w-4 h-4 shrink-0" />
                     <span>{lang === 'bn' ? 'সাইন ইন' : 'Sign In'}</span>
@@ -3680,59 +3742,64 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
 
                 <div className="grid grid-cols-2 gap-2">
                   <a
-                    href="#"
+                    href={resolvedStoreHomeHref}
                     onClick={(e) => {
                       setMobileNavOpen(false);
                       returnToStoreHome(e);
                     }}
-                    className="px-3 py-2 rounded-lg bg-slate-50 hover:bg-slate-100"
+                    className="px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-800/80 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-100 transition-colors"
                   >
                     {lang === 'bn' ? 'হোম' : 'Home'}
                   </a>
                   {hasProductsSection && (
                     <a
-                      href="#services"
+                      href={buildStoreAnchorHref('#services')}
                       onClick={(e) => {
                         setMobileNavOpen(false);
                         returnToStoreHome(e, '#services');
                       }}
-                      className="px-3 py-2 rounded-lg bg-slate-50 hover:bg-slate-100"
+                      className="px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-800/80 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-100 transition-colors"
                     >
                       {lang === 'bn' ? 'পণ্যসমূহ' : 'Products'}
                     </a>
                   )}
-                  {hasBlogSection && (
+                  {hasBlogNav && (
                     <a
-                      href="#blog"
+                      href={resolvedBlogHref}
+                      data-testid="storefront-mobile-menu-blog-link"
                       onClick={(e) => {
                         setMobileNavOpen(false);
                         openBlogListing(e);
                       }}
-                      className="px-3 py-2 rounded-lg bg-slate-50 hover:bg-slate-100"
+                      className={`px-3 py-2 rounded-lg transition-colors ${
+                        effectiveBlogMode !== 'home'
+                          ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900 font-bold'
+                          : 'bg-slate-50 dark:bg-slate-800/80 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-100'
+                      }`}
                     >
                       {lang === 'bn' ? 'ব্লগ' : 'Blog'}
                     </a>
                   )}
                   {hasAboutSection && (
                     <a
-                      href="#about"
+                      href={buildStoreAnchorHref('#about')}
                       onClick={(e) => {
                         setMobileNavOpen(false);
                         returnToStoreHome(e, '#about');
                       }}
-                      className="px-3 py-2 rounded-lg bg-slate-50 hover:bg-slate-100"
+                      className="px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-800/80 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-100 transition-colors"
                     >
                       {lang === 'bn' ? 'আমাদের সম্পর্কে' : 'About'}
                     </a>
                   )}
                   {hasContactSection && (
                     <a
-                      href="#contact"
+                      href={buildStoreAnchorHref('#contact')}
                       onClick={(e) => {
                         setMobileNavOpen(false);
                         returnToStoreHome(e, '#contact');
                       }}
-                      className="px-3 py-2 rounded-lg bg-slate-50 hover:bg-slate-100"
+                      className="px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-800/80 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-100 transition-colors"
                     >
                       {lang === 'bn' ? 'যোগাযোগ' : 'Contact'}
                     </a>
@@ -3745,9 +3812,9 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
                       setPortalOrderQuery(null);
                       setIsPortalOpen(true);
                     }}
-                    className="px-3 py-2 rounded-lg bg-slate-50 hover:bg-slate-100 text-left inline-flex items-center gap-1.5 cursor-pointer"
+                    className="px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-800/80 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-100 text-left inline-flex items-center gap-1.5 cursor-pointer transition-colors"
                   >
-                    <Package className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                    <Package className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
                     <span>{lang === 'bn' ? 'আমার অর্ডার' : 'My Orders'}</span>
                   </button>
                   <button
@@ -3758,9 +3825,9 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
                       setPortalOrderQuery(null);
                       setIsPortalOpen(true);
                     }}
-                    className="px-3 py-2 rounded-lg bg-slate-50 hover:bg-slate-100 text-left inline-flex items-center gap-1.5 cursor-pointer"
+                    className="px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-800/80 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-100 text-left inline-flex items-center gap-1.5 cursor-pointer transition-colors"
                   >
-                    <UserIcon className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                    <UserIcon className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
                     <span>
                       {isCustomerAuthenticated
                         ? lang === 'bn'
@@ -3774,7 +3841,7 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
                   <button
                     type="button"
                     onClick={toggleLang}
-                    className="px-3 py-2 rounded-lg bg-slate-50 hover:bg-slate-100 text-left inline-flex items-center gap-1.5 cursor-pointer"
+                    className="px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-800/80 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-100 text-left inline-flex items-center gap-1.5 cursor-pointer transition-colors"
                   >
                     <Languages className="w-3.5 h-3.5 shrink-0" />
                     <span>{lang === 'en' ? 'বাংলা ভাষা' : 'English'}</span>
@@ -3792,7 +3859,7 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
                   <button
                     type="button"
                     onClick={(e) => returnToStoreHome(e)}
-                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-slate-900 cursor-pointer"
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white cursor-pointer"
                   >
                     <ArrowLeft className="w-3.5 h-3.5" />
                     <span>{lang === 'bn' ? 'স্টোরফ্রন্টে ফিরুন' : 'Back to Storefront'}</span>
@@ -3803,7 +3870,7 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
                 </div>
 
                 {sanitizeImageUrl(site.blogConfig?.coverImageUrl) && (
-                  <div className="w-full h-52 sm:h-64 rounded-2xl overflow-hidden border border-slate-200 bg-slate-100">
+                  <div className="w-full h-52 sm:h-64 rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-800">
                     <img
                       src={sanitizeImageUrl(site.blogConfig?.coverImageUrl)}
                       alt={site.blogConfig?.title || `${businessName} Blog`}
@@ -3813,7 +3880,7 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
                   </div>
                 )}
 
-                <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-4 border-b border-slate-200">
+                <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-4 border-b border-slate-200 dark:border-slate-800">
                   <div className="space-y-1.5">
                     <span className="text-xs font-bold uppercase tracking-wider" style={{ color: brandColor }}>
                       {lang === 'bn' ? 'অফিসিয়াল ব্লগ' : 'Official Blog'}
@@ -3822,7 +3889,7 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
                       {site.blogConfig?.title || `${businessName} Blog`}
                     </h2>
                     {site.blogConfig?.description && (
-                      <p className="text-xs sm:text-sm text-slate-600 max-w-2xl">
+                      <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 max-w-2xl">
                         {site.blogConfig.description}
                       </p>
                     )}
@@ -3835,8 +3902,8 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
                         onClick={() => setBlogCategoryFilter('all')}
                         className={`text-xs px-3 py-1.5 rounded-lg font-medium transition-colors cursor-pointer ${
                           blogCategoryFilter === 'all'
-                            ? 'bg-slate-900 text-white'
-                            : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
+                            ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
+                            : 'bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700'
                         }`}
                       >
                         All
@@ -3848,8 +3915,8 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
                           onClick={() => setBlogCategoryFilter(c)}
                           className={`text-xs px-3 py-1.5 rounded-lg font-medium transition-colors cursor-pointer ${
                             blogCategoryFilter === c
-                              ? 'bg-slate-900 text-white'
-                              : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-50'
+                              ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
+                              : 'bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700'
                           }`}
                         >
                           {c}
@@ -3860,12 +3927,12 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
                 </div>
 
                 {displayedBlogPosts.length === 0 ? (
-                  <div className="p-12 rounded-2xl border border-slate-200 text-center space-y-3 bg-slate-50/70">
+                  <div className="p-12 rounded-2xl border border-slate-200 dark:border-slate-800 text-center space-y-3 bg-slate-50/70 dark:bg-slate-900/70">
                     <BookOpen className="w-8 h-8 text-slate-400 mx-auto" />
-                    <h3 className="text-base font-bold text-slate-900">
+                    <h3 className="text-base font-bold text-slate-900 dark:text-white">
                       {lang === 'bn' ? 'এখনো কোনো প্রকাশিত আর্টিকেল নেই' : 'No Published Articles Available'}
                     </h3>
-                    <p className="text-xs text-slate-500 max-w-md mx-auto">
+                    <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
                       Check back soon for new updates, stories, and announcements from {businessName}.
                     </p>
                     <button
@@ -3884,11 +3951,11 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
                       return (
                         <article
                           key={post.id}
-                          className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs hover:shadow-md transition-shadow flex flex-col justify-between"
+                          className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-xs hover:shadow-md transition-shadow flex flex-col justify-between"
                         >
                           <div>
                             {safeCover ? (
-                              <div className="h-44 w-full bg-slate-100 overflow-hidden">
+                              <div className="h-44 w-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
                                 <img
                                   src={safeCover}
                                   alt={post.title}
@@ -3897,7 +3964,7 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
                                 />
                               </div>
                             ) : (
-                              <div className="h-32 w-full bg-slate-100 flex items-center justify-center text-slate-400">
+                              <div className="h-32 w-full bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-400">
                                 <BookOpen className="w-8 h-8 opacity-40" />
                               </div>
                             )}
@@ -3905,7 +3972,7 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
                             <div className="p-5 space-y-2.5">
                               <div className="flex items-center justify-between text-[11px] text-slate-400">
                                 {post.category && (
-                                  <span className="font-semibold px-2 py-0.5 rounded-md bg-blue-50 text-blue-700">
+                                  <span className="font-semibold px-2 py-0.5 rounded-md bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300">
                                     {post.category}
                                   </span>
                                 )}
@@ -3916,12 +3983,12 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
 
                               <h3
                                 onClick={() => openBlogPost(post)}
-                                className="text-base font-bold text-slate-900 line-clamp-2 hover:text-blue-600 cursor-pointer"
+                                className="text-base font-bold text-slate-900 dark:text-white line-clamp-2 hover:text-blue-600 dark:hover:text-blue-400 cursor-pointer"
                               >
                                 {post.title}
                               </h3>
 
-                              <p className="text-xs text-slate-600 line-clamp-3 leading-relaxed">
+                              <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-3 leading-relaxed">
                                 {post.excerpt || post.content.replace(/[#*`_]/g, '').slice(0, 140)}...
                               </p>
                             </div>
@@ -3946,11 +4013,11 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
               </section>
             ) : effectiveBlogMode === 'post' ? (
               <article className="py-10 sm:py-14 px-4 sm:px-6 max-w-3xl mx-auto space-y-6 min-h-[60vh]">
-                <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-slate-500">
+                <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-slate-500 dark:text-slate-400">
                   <button
                     type="button"
                     onClick={(e) => openBlogListing(e)}
-                    className="inline-flex items-center gap-1.5 font-semibold hover:text-slate-900 cursor-pointer"
+                    className="inline-flex items-center gap-1.5 font-semibold hover:text-slate-900 dark:hover:text-white cursor-pointer"
                   >
                     <ArrowLeft className="w-3.5 h-3.5" />
                     <span>{lang === 'bn' ? 'সব আর্টিকেল' : 'All Blog Articles'}</span>
@@ -3958,19 +4025,19 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
                   <button
                     type="button"
                     onClick={(e) => returnToStoreHome(e)}
-                    className="hover:text-slate-900 underline underline-offset-4 cursor-pointer"
+                    className="hover:text-slate-900 dark:hover:text-white underline underline-offset-4 cursor-pointer"
                   >
                     {businessName} Home
                   </button>
                 </div>
 
                 {!activeRoutedPost ? (
-                  <div className="p-12 rounded-2xl border border-slate-200 text-center space-y-3 bg-slate-50/70">
+                  <div className="p-12 rounded-2xl border border-slate-200 dark:border-slate-800 text-center space-y-3 bg-slate-50/70 dark:bg-slate-900/70">
                     <BookOpen className="w-8 h-8 text-slate-400 mx-auto" />
-                    <h2 className="text-lg font-bold text-slate-900">
+                    <h2 className="text-lg font-bold text-slate-900 dark:text-white">
                       {lang === 'bn' ? 'আর্টিকেলটি পাওয়া যায়নি' : 'Article Not Found'}
                     </h2>
-                    <p className="text-xs text-slate-500 max-w-md mx-auto">
+                    <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
                       This article may have been unpublished, moved, or is currently unavailable.
                     </p>
                     <div className="pt-2 flex items-center justify-center gap-3">
@@ -3987,7 +4054,7 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
                       <button
                         type="button"
                         onClick={(e) => returnToStoreHome(e)}
-                        className="px-4 py-2 rounded-lg border border-slate-200 bg-white text-slate-700 text-xs font-semibold cursor-pointer"
+                        className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer"
                       >
                         Back to Storefront
                       </button>
@@ -3995,10 +4062,10 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
                   </div>
                 ) : (
                   <div className="space-y-6">
-                    <div className="space-y-3 border-b border-slate-200 pb-5">
+                    <div className="space-y-3 border-b border-slate-200 dark:border-slate-800 pb-5">
                       {activeRoutedPost.category && (
                         <span
-                          className="inline-block text-xs font-bold uppercase tracking-wider px-2.5 py-1 rounded-md bg-blue-50 text-blue-700"
+                          className="inline-block text-xs font-bold uppercase tracking-wider px-2.5 py-1 rounded-md bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300"
                         >
                           {activeRoutedPost.category}
                         </span>
@@ -4009,10 +4076,10 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
                       >
                         {activeRoutedPost.title}
                       </h2>
-                      <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500">
+                      <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500 dark:text-slate-400">
                         {activeRoutedPost.authorName && (
                           <span>
-                            By <strong className="text-slate-800">{activeRoutedPost.authorName}</strong>
+                            By <strong className="text-slate-800 dark:text-slate-200">{activeRoutedPost.authorName}</strong>
                           </span>
                         )}
                         {activeRoutedPost.publishedAt && (
@@ -4022,7 +4089,7 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
                     </div>
 
                     {sanitizeImageUrl(activeRoutedPost.coverImageUrl) && (
-                      <div className="rounded-2xl overflow-hidden border border-slate-200 bg-slate-100 max-h-96">
+                      <div className="rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-800 max-h-96">
                         <img
                           src={sanitizeImageUrl(activeRoutedPost.coverImageUrl)}
                           alt={activeRoutedPost.title}
@@ -4034,20 +4101,20 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
 
                     {activeRoutedPost.excerpt && (
                       <p
-                        className="text-sm sm:text-base font-medium text-slate-700 italic border-l-4 pl-4 py-1"
+                        className="text-sm sm:text-base font-medium text-slate-700 dark:text-slate-200 italic border-l-4 pl-4 py-1"
                         style={{ borderColor: brandColor }}
                       >
                         {activeRoutedPost.excerpt}
                       </p>
                     )}
 
-                    <div className="text-sm sm:text-base text-slate-800 whitespace-pre-wrap leading-relaxed">
+                    <div className="text-sm sm:text-base text-slate-800 dark:text-slate-200 whitespace-pre-wrap leading-relaxed">
                       {activeRoutedPost.content}
                     </div>
 
                     {publishedBlogPosts.filter((p) => p.id !== activeRoutedPost.id).length > 0 && (
-                      <div className="pt-8 border-t border-slate-200 space-y-4">
-                        <h3 className="text-sm font-bold text-slate-900">
+                      <div className="pt-8 border-t border-slate-200 dark:border-slate-800 space-y-4">
+                        <h3 className="text-sm font-bold text-slate-900 dark:text-white">
                           {lang === 'bn' ? 'আরও পড়ুন' : 'More Published Articles'}
                         </h3>
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -4059,17 +4126,17 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
                                 key={rel.id}
                                 type="button"
                                 onClick={() => openBlogPost(rel)}
-                                className="p-4 rounded-xl border border-slate-200 bg-slate-50 hover:bg-white text-left space-y-1.5 transition-colors cursor-pointer"
+                                className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 hover:bg-white dark:hover:bg-slate-800 text-left space-y-1.5 transition-colors cursor-pointer"
                               >
                                 {rel.category && (
-                                  <span className="text-[10px] font-bold uppercase text-blue-600">
+                                  <span className="text-[10px] font-bold uppercase text-blue-600 dark:text-blue-400">
                                     {rel.category}
                                   </span>
                                 )}
-                                <div className="text-sm font-bold text-slate-900 line-clamp-2">
+                                <div className="text-sm font-bold text-slate-900 dark:text-white line-clamp-2">
                                   {rel.title}
                                 </div>
-                                <div className="text-[11px] text-slate-500">
+                                <div className="text-[11px] text-slate-500 dark:text-slate-400">
                                   {rel.publishedAt ? new Date(rel.publishedAt).toLocaleDateString() : ''}
                                 </div>
                               </button>
@@ -4261,6 +4328,16 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
                 <div className="flex flex-col items-start md:items-end gap-3">
                   {isPublicView && (
                     <div className="flex flex-wrap items-center gap-4 text-[11px]">
+                      {hasBlogNav && (
+                        <a
+                          href={resolvedBlogHref}
+                          data-testid="storefront-footer-blog-link"
+                          onClick={(e) => openBlogListing(e)}
+                          className="text-slate-300 hover:text-white hover:underline underline-offset-4"
+                        >
+                          {lang === 'bn' ? 'ব্লগ' : 'Blog'}
+                        </a>
+                      )}
                       <button
                         type="button"
                         onClick={() => {

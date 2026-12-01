@@ -7,6 +7,8 @@ import {
   isSupabaseConfigured,
   validateSubdomainFormat,
   isTenantSubdomainHost,
+  isCustomDomainHost,
+  normalizeCustomDomainHost,
   getMainAppOrigin,
 } from '../../lib/supabase';
 import {
@@ -61,10 +63,17 @@ export const PublicTenantWebsitePage: React.FC = () => {
     return null;
   })();
 
+  const customDomainHost = (() => {
+    if (resolvedSubdomain || paramSubdomain) return null;
+    if (typeof window === 'undefined') return null;
+    const host = normalizeCustomDomainHost(window.location.hostname);
+    return isCustomDomainHost(host) ? host : null;
+  })();
+
   // Determine base path prefix and Blog subroute mode (/blog or /blog/:slug)
   const { basePath, blogViewMode, blogPostSlug } = useMemo(() => {
     const path = location.pathname;
-    const tenantHost = isTenantSubdomainHost();
+    const tenantHost = isTenantSubdomainHost() || Boolean(customDomainHost);
 
     let resolvedBase = '';
     let remainder = path;
@@ -110,7 +119,7 @@ export const PublicTenantWebsitePage: React.FC = () => {
       blogViewMode: 'home' as const,
       blogPostSlug: null,
     };
-  }, [location.pathname, paramSubdomain, paramBlogSlug, resolvedSubdomain]);
+  }, [location.pathname, paramSubdomain, paramBlogSlug, resolvedSubdomain, customDomainHost]);
 
   // Track current Supabase JWT access token for authenticated customer portal API calls
   useEffect(() => {
@@ -141,25 +150,35 @@ export const PublicTenantWebsitePage: React.FC = () => {
   resolvePublicWebsiteRef.current = resolvePublicWebsite;
 
   const refreshResolvedSite = React.useCallback(async () => {
-    if (!resolvedSubdomain) return;
-    const res = await resolvePublicWebsiteRef.current(resolvedSubdomain);
+    if (!resolvedSubdomain && !customDomainHost) return;
+    const res = resolvedSubdomain
+      ? await resolvePublicWebsiteRef.current(resolvedSubdomain)
+      : await resolvePublicWebsiteRef.current('', { customDomain: customDomainHost || undefined });
     const validLiveSite = res.site && isWebsiteTrulyLive(res.site) ? res.site : null;
     if (validLiveSite) {
       setSite(validLiveSite);
     }
-  }, [resolvedSubdomain]);
+  }, [resolvedSubdomain, customDomainHost]);
 
   useEffect(() => {
     let cancelled = false;
-    setLoading((prev) => (!site || site.subdomain !== resolvedSubdomain ? true : prev));
-    if (!resolvedSubdomain) {
+    setLoading((prev) =>
+      !site ||
+      (resolvedSubdomain && site.subdomain !== resolvedSubdomain) ||
+      (customDomainHost && normalizeCustomDomainHost(site.customDomain) !== customDomainHost)
+        ? true
+        : prev
+    );
+    if (!resolvedSubdomain && !customDomainHost) {
       setSite(null);
       setLoading(false);
       return;
     }
 
     const loadSite = async () => {
-      const res = await resolvePublicWebsiteRef.current(resolvedSubdomain);
+      const res = resolvedSubdomain
+        ? await resolvePublicWebsiteRef.current(resolvedSubdomain)
+        : await resolvePublicWebsiteRef.current('', { customDomain: customDomainHost || undefined });
       if (cancelled) return;
       const validLiveSite =
         res.site && isWebsiteTrulyLive(res.site) ? res.site : null;
@@ -171,7 +190,7 @@ export const PublicTenantWebsitePage: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [resolvedSubdomain, subscribedWebsites]);
+  }, [resolvedSubdomain, customDomainHost, subscribedWebsites]);
 
   useEffect(() => {
     if (typeof document === 'undefined' || loading) return;
@@ -194,12 +213,7 @@ export const PublicTenantWebsitePage: React.FC = () => {
   const handleCustomerGoogleSignIn = async (tab?: CustomerPortalTab | 'cart') => {
     const sub = site?.subdomain || resolvedSubdomain || '';
     const targetTab = tab || 'account';
-    const isTenantHost =
-      typeof window !== 'undefined' &&
-      ((window.location.hostname.toLowerCase().endsWith('.amaas.xyz') &&
-        window.location.hostname.toLowerCase() !== 'amaas.xyz') ||
-        (window.location.hostname.toLowerCase().endsWith('.localhost') &&
-          window.location.hostname.toLowerCase() !== 'localhost'));
+    const isTenantHost = isTenantSubdomainHost() || Boolean(customDomainHost);
     const returnPath = isTenantHost
       ? `/?portal=${encodeURIComponent(targetTab)}`
       : `/s/${encodeURIComponent(sub)}?portal=${encodeURIComponent(targetTab)}`;
@@ -288,7 +302,7 @@ export const PublicTenantWebsitePage: React.FC = () => {
   }
 
   return (
-    <div className="min-h-screen bg-white">
+    <div className="min-h-screen bg-white dark:bg-slate-950">
       <WebsitePreviewRenderer
         site={site}
         viewMode="desktop"
@@ -300,6 +314,8 @@ export const PublicTenantWebsitePage: React.FC = () => {
         initialOrderParam={initialOrderParam}
         blogViewMode={blogViewMode}
         blogPostSlug={blogPostSlug}
+        blogListingHref={`${basePath}/blog`}
+        storeHomeHref={basePath || '/'}
         onNavigateBlog={(slug) => {
           const target = slug
             ? `${basePath}/blog/${encodeURIComponent(slug)}`

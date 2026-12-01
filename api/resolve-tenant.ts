@@ -158,15 +158,41 @@ export default async function handler(req: RequestWithQuery, res: ServerResponse
 
   try {
     const hostHeader = (req.headers['x-forwarded-host'] as string) || req.headers.host || 'localhost';
-    const cleanHost = hostHeader.split(':')[0].toLowerCase();
+    const cleanHost = hostHeader.split(':')[0].toLowerCase().replace(/\.+$/, '');
 
     // Parse URL search params
     const requestUrl = req.url || '/';
     const parsedUrl = new URL(requestUrl, `http://${cleanHost}`);
     let subdomain = parsedUrl.searchParams.get('subdomain') || '';
+    const explicitDomain = (parsedUrl.searchParams.get('domain') || '').trim().toLowerCase().replace(/\.+$/, '');
+
+    const isKnownPlatformHost = (host: string): boolean => {
+      if (!host || host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]') {
+        return true;
+      }
+      if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) return true;
+      if (host === 'amaas.xyz' || host.endsWith('.amaas.xyz') || host.endsWith('.localhost')) return true;
+      if (
+        host.endsWith('.vercel.app') ||
+        host.endsWith('.run.app') ||
+        host.endsWith('.web.app') ||
+        host.endsWith('.firebaseapp.com') ||
+        host.endsWith('.googleusercontent.com') ||
+        host.endsWith('.aistudio.google.com')
+      ) {
+        return true;
+      }
+      const envAppUrl = String(process.env.APP_URL || '').trim();
+      if (envAppUrl) {
+        try {
+          if (new URL(envAppUrl).hostname.toLowerCase() === host) return true;
+        } catch {}
+      }
+      return false;
+    };
 
     // If subdomain not explicitly in query, infer from hostname
-    if (!subdomain) {
+    if (!subdomain && !explicitDomain) {
       if (cleanHost.endsWith('.amaas.xyz') && cleanHost !== 'amaas.xyz') {
         subdomain = cleanHost.slice(0, -'.amaas.xyz'.length);
       } else if (cleanHost.endsWith('.localhost') && cleanHost !== 'localhost') {
@@ -175,6 +201,9 @@ export default async function handler(req: RequestWithQuery, res: ServerResponse
     }
 
     subdomain = subdomain.trim().toLowerCase();
+    const customDomainCandidate = !subdomain
+      ? explicitDomain || (!isKnownPlatformHost(cleanHost) ? cleanHost : '')
+      : '';
 
     const RESERVED_SUBDOMAINS = new Set([
       'admin', 'amaas', 'api', 'app', 'assets', 'auth', 'billing', 'blog', 'bot', 'bots',
@@ -185,15 +214,25 @@ export default async function handler(req: RequestWithQuery, res: ServerResponse
       'testing', 'webhook', 'webhooks', 'www',
     ]);
 
-    // Strict single-label DNS validation (3-30 chars, alphanumeric + internal hyphens, no punycode or reserved names)
+    const isValidCustomDomainCandidate =
+      Boolean(customDomainCandidate) &&
+      customDomainCandidate.length <= 253 &&
+      !customDomainCandidate.startsWith('xn--') &&
+      !isKnownPlatformHost(customDomainCandidate) &&
+      /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/.test(customDomainCandidate);
+
+    // Strict single-label DNS validation unless resolving a valid custom domain
     if (
-      !subdomain ||
-      subdomain.length < 3 ||
-      subdomain.length > 30 ||
-      subdomain.includes('.') ||
-      subdomain.startsWith('xn--') ||
-      RESERVED_SUBDOMAINS.has(subdomain) ||
-      !/^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/.test(subdomain)
+      !isValidCustomDomainCandidate &&
+      (
+        !subdomain ||
+        subdomain.length < 3 ||
+        subdomain.length > 30 ||
+        subdomain.includes('.') ||
+        subdomain.startsWith('xn--') ||
+        RESERVED_SUBDOMAINS.has(subdomain) ||
+        !/^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/.test(subdomain)
+      )
     ) {
       res.statusCode = 400;
       res.setHeader('Content-Type', 'application/json');
@@ -253,6 +292,49 @@ export default async function handler(req: RequestWithQuery, res: ServerResponse
       res.setHeader('Cache-Control', 'private, no-cache, no-store, max-age=0, must-revalidate');
       res.end(JSON.stringify({ found: false, error: 'Service temporarily unavailable.' }));
       return;
+    }
+
+    // If resolving via custom domain, look up the matching published website's subdomain
+    const serviceRoleKeyEarly = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+    if (!subdomain && isValidCustomDomainCandidate) {
+      if (!serviceRoleKeyEarly) {
+        res.statusCode = 404;
+        res.setHeader('Content-Type', 'application/json');
+        res.setHeader('Cache-Control', 'private, no-cache, no-store, max-age=0, must-revalidate');
+        res.end(JSON.stringify({ found: false, domain: customDomainCandidate, message: 'Website not found or is currently not published.' }));
+        return;
+      }
+      const domainVariants = customDomainCandidate.startsWith('www.')
+        ? [customDomainCandidate, customDomainCandidate.slice(4)]
+        : [customDomainCandidate, `www.${customDomainCandidate}`];
+      const orFilter = domainVariants
+        .map((d) => `config->>customDomain.ilike.${d}`)
+        .join(',');
+      const domainLookupResp = await fetch(
+        `${supabaseUrl}/rest/v1/subscribed_websites?status=eq.active&payment_status=eq.paid&deployment_status=eq.live&or=(${encodeURIComponent(orFilter)})&select=subdomain&limit=1`,
+        {
+          method: 'GET',
+          headers: {
+            apikey: serviceRoleKeyEarly,
+            Authorization: `Bearer ${serviceRoleKeyEarly}`,
+            'Content-Type': 'application/json',
+          },
+        }
+      );
+      if (domainLookupResp.ok) {
+        const domainRows = (await domainLookupResp.json()) as Array<{ subdomain?: string }>;
+        const matchedSub = String(domainRows?.[0]?.subdomain || '').trim().toLowerCase();
+        if (matchedSub && /^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/.test(matchedSub)) {
+          subdomain = matchedSub;
+        }
+      }
+      if (!subdomain) {
+        res.statusCode = 404;
+        res.setHeader('Content-Type', 'application/json');
+        res.setHeader('Cache-Control', 'private, no-cache, no-store, max-age=0, must-revalidate');
+        res.end(JSON.stringify({ found: false, domain: customDomainCandidate, message: 'Website not found or is currently not published.' }));
+        return;
+      }
     }
 
     // Call the hardened SECURITY DEFINER stored procedure (never query subscribed_websites directly as anon)

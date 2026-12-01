@@ -108,6 +108,8 @@ import {
   adminRejectPaymentInDb,
   RawPaymentRequestRow,
   fetchPublishedWebsiteBySubdomain,
+  fetchPublishedWebsiteByDomain,
+  normalizeCustomDomainHost,
   fetchSubscribedWebsiteByIdFromDb,
   publishClientWebsiteInDb,
   updateClientWebsiteInDb,
@@ -430,7 +432,10 @@ interface AppContextType {
   publishWebsite: (websiteId: string) => Promise<{ success: boolean; message: string }>;
   unpublishWebsite: (websiteId: string) => Promise<{ success: boolean; message: string }>;
   cancelWebsiteSubscription: (websiteId: string) => Promise<{ success: boolean; message: string }>;
-  resolvePublicWebsite: (subdomain: string) => Promise<{ site: SubscribedWebsite | null; notFound: boolean }>;
+  resolvePublicWebsite: (
+    subdomain: string,
+    options?: { customDomain?: string }
+  ) => Promise<{ site: SubscribedWebsite | null; notFound: boolean }>;
 
   // Team
   teamMembers: TeamMember[];
@@ -4756,12 +4761,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return { success: true, message: 'Website subscription cancelled' };
   };
 
-  const resolvePublicWebsite = async (subdomain: string): Promise<{ site: SubscribedWebsite | null; notFound: boolean }> => {
+  const resolvePublicWebsite = async (
+    subdomain: string,
+    options?: { customDomain?: string }
+  ): Promise<{ site: SubscribedWebsite | null; notFound: boolean }> => {
     const clean = subdomain.toLowerCase().trim();
+    const cleanDomain = options?.customDomain ? normalizeCustomDomainHost(options.customDomain) : '';
 
-    // 1. Fetch from Supabase RPC first to ensure server-verified authorization and sanitized data projection
+    // 1. Fetch from Supabase RPC / tenant resolver API first to ensure server-verified authorization and sanitized data projection
     if (isSupabaseConfigured) {
-      const { data } = await fetchPublishedWebsiteBySubdomain(clean);
+      const { data } = clean
+        ? await fetchPublishedWebsiteBySubdomain(clean)
+        : cleanDomain
+        ? await fetchPublishedWebsiteByDomain(cleanDomain)
+        : { data: null };
       if (data) {
         const storefrontMeta = extractPublicStorefrontMeta(
           data.config && typeof data.config === 'object'
@@ -4862,7 +4875,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     // 2. Fallback to local state ONLY if Supabase is not configured (offline demo mode)
-    const local = subscribedWebsites.find((s) => s.subdomain.toLowerCase() === clean);
+    const stripWww = (host: string) => host.replace(/^www\./, '');
+    const local = clean
+      ? subscribedWebsites.find((s) => s.subdomain.toLowerCase() === clean)
+      : cleanDomain
+      ? subscribedWebsites.find((s) => {
+          const siteDomain = normalizeCustomDomainHost(s.customDomain);
+          return Boolean(siteDomain) && stripWww(siteDomain) === stripWww(cleanDomain);
+        })
+      : undefined;
     if (local && isWebsiteTrulyLive(local)) {
       const linkedLocalProducts = products.filter((p) => p.websiteId === local.id);
       const resolvedProducts =

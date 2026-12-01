@@ -2,7 +2,11 @@ import React from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { AppProvider } from './context/AppContext';
 import { LanguageProvider } from './context/LanguageContext';
-import { validateSubdomainFormat, consumeRootOAuthBridgeRedirect } from './lib/supabase';
+import {
+  validateSubdomainFormat,
+  consumeRootOAuthBridgeRedirect,
+  isCustomDomainHost,
+} from './lib/supabase';
 import { StagingBanner } from './components/common/StagingBanner';
 
 // Layouts
@@ -85,7 +89,7 @@ function OAuthCallbackRedirectBridge({ children }: { children: React.ReactNode }
 }
 
 export default function App() {
-  // Check if current request is dispatched to a tenant subdomain (e.g. urbanfashion.amaas.xyz or urbanfashion.localhost)
+  // Check if current request is dispatched to a tenant subdomain or verified custom domain
   const isTenantSubdomain = (() => {
     if (typeof window === 'undefined') return false;
     const host = window.location.hostname.toLowerCase();
@@ -95,8 +99,10 @@ export default function App() {
     } else if (host.endsWith('.localhost') && host !== 'localhost') {
       candidate = host.slice(0, -'.localhost'.length);
     }
-    if (!candidate || candidate.includes('.')) return false;
-    return validateSubdomainFormat(candidate).valid;
+    if (candidate && !candidate.includes('.') && validateSubdomainFormat(candidate).valid) {
+      return true;
+    }
+    return isCustomDomainHost(host);
   })();
 
   return (

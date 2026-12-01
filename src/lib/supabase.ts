@@ -365,6 +365,49 @@ export function extractTenantSubdomainFromHostname(hostname?: string | null): st
   return validateSubdomainFormat(candidate).valid ? candidate : '';
 }
 
+export function normalizeCustomDomainHost(hostname?: string | null): string {
+  return (hostname || '').trim().toLowerCase().split(':')[0].replace(/\.+$/, '');
+}
+
+export function isCustomDomainHost(hostname?: string | null): boolean {
+  const host = normalizeCustomDomainHost(hostname);
+  if (
+    !host ||
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '::1' ||
+    host === '[::1]'
+  ) {
+    return false;
+  }
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) return false;
+  if (host === 'amaas.xyz' || host.endsWith('.amaas.xyz')) return false;
+  if (host.endsWith('.localhost')) return false;
+  if (
+    host.endsWith('.vercel.app') ||
+    host.endsWith('.run.app') ||
+    host.endsWith('.web.app') ||
+    host.endsWith('.firebaseapp.com') ||
+    host.endsWith('.googleusercontent.com') ||
+    host.endsWith('.aistudio.google.com')
+  ) {
+    return false;
+  }
+  try {
+    const configuredAppUrl = String(import.meta.env?.VITE_APP_URL || '').trim();
+    if (configuredAppUrl) {
+      const appHost = normalizeCustomDomainHost(new URL(configuredAppUrl).hostname);
+      if (appHost && host === appHost) return false;
+    }
+  } catch {
+    // Ignore malformed VITE_APP_URL
+  }
+  if (host.length > 253 || host.startsWith('xn--') || !host.includes('.')) {
+    return false;
+  }
+  return /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/.test(host);
+}
+
 export function getSharedPkceCookieDomain(hostname?: string | null): string | null {
   const host = (
     hostname ||
@@ -985,7 +1028,7 @@ export function isOnStorefrontCustomerPath(): boolean {
   if (path.startsWith('/s/') || path.startsWith('/sites/') || path.startsWith('/site/')) {
     return true;
   }
-  if (isTenantSubdomainHost()) {
+  if (isTenantSubdomainHost() || isCustomDomainHost(window.location.hostname)) {
     return !path.startsWith('/dashboard') && !path.startsWith('/admin') && !path.startsWith('/onboarding');
   }
   return false;
@@ -4041,6 +4084,51 @@ export async function fetchPublishedWebsiteBySubdomain(
     return {
       data: null,
       error: err instanceof Error ? err : new Error('Failed to resolve website subdomain from database'),
+    };
+  }
+}
+
+export async function fetchPublishedWebsiteByDomain(
+  domain: string
+): Promise<{ data: any | null; error: Error | null; notFound?: boolean; expired?: boolean }> {
+  const cleanDomain = normalizeCustomDomainHost(domain);
+  if (!isCustomDomainHost(cleanDomain)) {
+    return { data: null, error: null, notFound: true };
+  }
+  if (!isSupabaseConfigured || !supabase) {
+    return { data: null, error: null };
+  }
+  try {
+    if (typeof window !== 'undefined') {
+      const res = await fetch(
+        `/api/resolve-tenant?domain=${encodeURIComponent(cleanDomain)}`,
+        { cache: 'no-store' }
+      );
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      if (contentType.includes('application/json')) {
+        const json = await res.json();
+        if (res.ok && json && json.found === true && json.site) {
+          const check = isPublicSitePayloadActiveAndUnexpired(json.site);
+          if (!check.allowed) {
+            return { data: null, error: null, notFound: true, expired: check.expired };
+          }
+          return { data: normalizeResolvedPublicSitePayload(json.site), error: null };
+        }
+        if ((res.status === 404 || res.status === 400) && json && json.found === false) {
+          return {
+            data: null,
+            error: null,
+            notFound: true,
+            expired: Boolean(json.expired),
+          };
+        }
+      }
+    }
+    return { data: null, error: null, notFound: true };
+  } catch (err: unknown) {
+    return {
+      data: null,
+      error: err instanceof Error ? err : new Error('Failed to resolve website custom domain'),
     };
   }
 }
