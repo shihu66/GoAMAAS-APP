@@ -113,29 +113,96 @@ async function runTests(): Promise<void> {
   ];
 
   for (const variant of routeVariants) {
-    const html = renderToStaticMarkup(
+    for (const viewMode of ['desktop', 'mobile'] as const) {
+      const html = renderToStaticMarkup(
+        React.createElement(WebsitePreviewRenderer, {
+          site: baseSite,
+          viewMode,
+          isPublicView: true,
+          blogListingHref: variant.blogListingHref,
+          storeHomeHref: variant.storeHomeHref,
+          onNavigateBlog: () => {},
+          onNavigateStoreHome: () => {},
+        })
+      );
+      assert.ok(
+        html.includes('data-testid="storefront-desktop-blog-link"') &&
+          html.includes(`href="${variant.blogListingHref}"`),
+        `Desktop nav must include Blog link pointing to ${variant.blogListingHref} (${variant.label}, ${viewMode})`
+      );
+      assert.ok(
+        html.includes('data-testid="storefront-mobile-header-blog-link"'),
+        `Mobile header must include visible Blog link (${variant.label}, ${viewMode})`
+      );
+      assert.ok(
+        html.includes('data-testid="storefront-hero-blog-button"') &&
+          html.includes('Explore Our Blog'),
+        `Hero section must render "Explore Our Blog" button pointing to ${variant.blogListingHref} (${variant.label}, ${viewMode})`
+      );
+      const heroBtnIdx = html.indexOf('data-testid="storefront-hero-blog-button"');
+      const heroBtnAttrWindow = html.slice(Math.max(0, heroBtnIdx - 140), heroBtnIdx + 200);
+      assert.ok(
+        heroBtnAttrWindow.includes(`href="${variant.blogListingHref}"`),
+        `Hero Blog button href must match ${variant.blogListingHref} (${variant.label})`
+      );
+      assert.ok(
+        html.includes('data-testid="storefront-footer-blog-link"'),
+        `Footer must include Blog link (${variant.label}, ${viewMode})`
+      );
+    }
+  }
+
+  // Hero Explore Our Blog renders across split, cover, and centered hero layouts without removing existing CTAs
+  const heroLayoutCases: Array<{
+    name: string;
+    heroLayout: 'split' | 'cover' | 'centered';
+    heroImageUrl?: string;
+    surfaceColor?: string;
+  }> = [
+    {
+      name: 'split hero',
+      heroLayout: 'split',
+      heroImageUrl: 'https://images.example.com/hero.jpg',
+    },
+    {
+      name: 'cover hero',
+      heroLayout: 'cover',
+      heroImageUrl: 'https://images.example.com/hero.jpg',
+    },
+    {
+      name: 'centered gradient hero',
+      heroLayout: 'centered',
+    },
+  ];
+  for (const layoutCase of heroLayoutCases) {
+    const layoutHtml = renderToStaticMarkup(
       React.createElement(WebsitePreviewRenderer, {
-        site: baseSite,
+        site: {
+          ...baseSite,
+          headline: 'Authentic Artisanal Craft',
+          subheadline: 'Delivered nationwide across Bangladesh.',
+          heroImageUrl: layoutCase.heroImageUrl,
+          heroCtaText: 'Shop Now',
+          secondaryCtaText: 'Learn More',
+          themeSettings: {
+            primaryColor: '#0F766E',
+            heroLayout: layoutCase.heroLayout,
+          },
+        },
         viewMode: 'desktop',
         isPublicView: true,
-        blogListingHref: variant.blogListingHref,
-        storeHomeHref: variant.storeHomeHref,
-        onNavigateBlog: () => {},
-        onNavigateStoreHome: () => {},
+        blogListingHref: '/blog',
+        storeHomeHref: '/',
       })
     );
     assert.ok(
-      html.includes('data-testid="storefront-desktop-blog-link"') &&
-        html.includes(`href="${variant.blogListingHref}"`),
-      `Desktop nav must include Blog link pointing to ${variant.blogListingHref} (${variant.label})`
-    );
-    assert.ok(
-      html.includes('data-testid="storefront-mobile-header-blog-link"'),
-      `Mobile header must include visible Blog link (${variant.label})`
-    );
-    assert.ok(
-      html.includes('data-testid="storefront-footer-blog-link"'),
-      `Footer must include Blog link (${variant.label})`
+      layoutHtml.includes('Authentic Artisanal Craft') &&
+        layoutHtml.includes('Delivered nationwide across Bangladesh.') &&
+        layoutHtml.includes('Shop Now') &&
+        layoutHtml.includes('Learn More') &&
+        layoutHtml.includes('data-testid="storefront-hero-blog-button"') &&
+        layoutHtml.includes('Explore Our Blog'),
+      `${layoutCase.name} must preserve hero heading, description, existing CTAs, and render Explore Our Blog button`
     );
   }
 
@@ -159,11 +226,12 @@ async function runTests(): Promise<void> {
   );
   assert.ok(
     hiddenSecHtml.includes('data-testid="storefront-desktop-blog-link"') &&
-      hiddenSecHtml.includes('data-testid="storefront-mobile-header-blog-link"'),
-    'Header & mobile Blog nav links must remain visible when blogConfig.enabled !== false and published posts exist, even if homepage blog block is disabled'
+      hiddenSecHtml.includes('data-testid="storefront-mobile-header-blog-link"') &&
+      hiddenSecHtml.includes('data-testid="storefront-hero-blog-button"'),
+    'Header, mobile, and hero Blog CTAs must remain visible when blogConfig.enabled !== false and published posts exist, even if homepage blog block is disabled'
   );
 
-  // 3. Blog nav links MUST be hidden when blogConfig.enabled === false or zero published posts exist
+  // 3. Blog nav links & Hero CTA MUST be hidden when blogConfig.enabled === false or zero published posts exist
   const disabledBlogHtml = renderToStaticMarkup(
     React.createElement(WebsitePreviewRenderer, {
       site: {
@@ -179,8 +247,10 @@ async function runTests(): Promise<void> {
   assert.ok(
     !disabledBlogHtml.includes('storefront-desktop-blog-link') &&
       !disabledBlogHtml.includes('storefront-mobile-header-blog-link') &&
+      !disabledBlogHtml.includes('storefront-hero-blog-button') &&
+      !disabledBlogHtml.includes('Explore Our Blog') &&
       !disabledBlogHtml.includes('storefront-footer-blog-link'),
-    'All Blog navigation links must stay hidden when blogConfig.enabled === false'
+    'All Blog navigation links and Hero CTA must stay hidden when blogConfig.enabled === false'
   );
 
   const draftOnlyHtml = renderToStaticMarkup(
@@ -198,8 +268,28 @@ async function runTests(): Promise<void> {
   assert.ok(
     !draftOnlyHtml.includes('storefront-desktop-blog-link') &&
       !draftOnlyHtml.includes('storefront-mobile-header-blog-link') &&
+      !draftOnlyHtml.includes('storefront-hero-blog-button') &&
+      !draftOnlyHtml.includes('Explore Our Blog') &&
       !draftOnlyHtml.includes('storefront-footer-blog-link'),
-    'All Blog navigation links must stay hidden when only draft posts exist'
+    'All Blog navigation links and Hero CTA must stay hidden when only draft posts exist'
+  );
+
+  const emptyPostsHtml = renderToStaticMarkup(
+    React.createElement(WebsitePreviewRenderer, {
+      site: {
+        ...baseSite,
+        blogPosts: [],
+      },
+      viewMode: 'desktop',
+      isPublicView: true,
+      blogListingHref: '/blog',
+      storeHomeHref: '/',
+    })
+  );
+  assert.ok(
+    !emptyPostsHtml.includes('storefront-hero-blog-button') &&
+      !emptyPostsHtml.includes('Explore Our Blog'),
+    'Hero Blog CTA must stay hidden when zero posts exist'
   );
 
   // 4. Light & Dark theme support checks (dark themeSettings background + Tailwind dark: classes)
@@ -207,25 +297,28 @@ async function runTests(): Promise<void> {
     React.createElement(WebsitePreviewRenderer, {
       site: {
         ...baseSite,
+        heroImageUrl: 'https://images.example.com/hero.jpg',
         themeSettings: {
           primaryColor: '#38BDF8',
           backgroundColor: '#0F172A',
           surfaceColor: '#1E293B',
           textColor: '#F8FAFC',
+          heroLayout: 'split',
         },
       },
       viewMode: 'desktop',
       isPublicView: true,
       blogListingHref: '/blog',
       storeHomeHref: '/',
-      blogViewMode: 'listing',
     })
   );
   assert.ok(
     darkThemeHtml.includes('dark:bg-slate-900/95') &&
       darkThemeHtml.includes('dark:hover:text-white') &&
-      darkThemeHtml.includes('dark font-sans'),
-    'Dark storefront themes must apply dark mode class and high-contrast dark: header/nav styling'
+      darkThemeHtml.includes('dark font-sans') &&
+      darkThemeHtml.includes('storefront-hero-blog-button') &&
+      darkThemeHtml.includes('bg-slate-900/85 hover:bg-slate-800 text-white'),
+    'Dark storefront themes must apply dark mode class, high-contrast header/nav styling, and readable dark hero Blog CTA'
   );
 
   // Mobile drawer Blog link check in source + mobile preview mode check

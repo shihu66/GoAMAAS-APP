@@ -1323,17 +1323,57 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
             ? 'min-h-[75vh] py-16 flex flex-col justify-center'
             : 'py-14 sm:py-20';
 
+        const isDarkSurfaceBg = isDarkHexColor(surfaceColor) || isDarkThemeBg;
+        const renderHeroBlogCta = (variant: 'surface' | 'overlay') => {
+          if (!hasBlogNav) return null;
+          const useLightText = variant === 'overlay' || isDarkSurfaceBg;
+          const accentBorder =
+            useLightText && isDarkHexColor(brandColor)
+              ? 'rgba(255,255,255,0.45)'
+              : brandColor;
+
+          return (
+            <a
+              href={resolvedBlogHref}
+              data-testid="storefront-hero-blog-button"
+              onClick={(e) => openBlogListing(e)}
+              className={`group min-h-[44px] px-5 py-2.5 ${buttonRadiusClass} border font-semibold text-xs whitespace-nowrap inline-flex items-center justify-center gap-1.5 transition-all duration-200 hover:-translate-y-0.5 cursor-pointer ${animHoverClass} ${
+                variant === 'overlay'
+                  ? 'bg-slate-950/45 hover:bg-slate-950/65 text-white backdrop-blur-xs shadow-sm hover:shadow-md'
+                  : isDarkSurfaceBg
+                  ? 'bg-slate-900/85 hover:bg-slate-800 text-white shadow-xs hover:shadow-sm'
+                  : 'bg-white hover:bg-slate-50 shadow-xs hover:shadow-sm'
+              }`}
+              style={{
+                borderColor: accentBorder,
+                ...(!useLightText ? { color: brandColor } : {}),
+              }}
+            >
+              <BookOpen
+                className="w-3.5 h-3.5 shrink-0"
+                style={
+                  useLightText && !isDarkHexColor(brandColor)
+                    ? { color: brandColor }
+                    : undefined
+                }
+              />
+              <span>{lang === 'bn' ? 'আমাদের ব্লগ দেখুন' : 'Explore Our Blog'}</span>
+              <ChevronRight className="w-3.5 h-3.5 shrink-0 transition-transform duration-200 group-hover:translate-x-0.5" />
+            </a>
+          );
+        };
+
         if (heroLayout === 'split' && heroImg) {
           return (
             <section
               key={section.id}
-              className={`px-4 sm:px-8 border-b border-slate-200/70 ${heroHeightClass} ${animRevealClass}`}
+              className={`px-4 sm:px-8 border-b border-slate-200/70 dark:border-slate-800 ${heroHeightClass} ${animRevealClass}`}
               style={{ backgroundColor: surfaceColor }}
             >
               <div className="max-w-5xl mx-auto grid grid-cols-1 md:grid-cols-12 gap-8 items-center">
                 <div className="md:col-span-7 space-y-4 text-left">
                   {site.nicheLabel && (
-                    <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                    <p className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                       {site.nicheLabel}
                     </p>
                   )}
@@ -1344,7 +1384,7 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
                     {heroHeading}
                   </h2>
                   {heroDesc && (
-                    <p className="text-xs sm:text-sm text-slate-600 leading-relaxed max-w-xl">
+                    <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed max-w-xl">
                       {heroDesc}
                     </p>
                   )}
@@ -1362,16 +1402,17 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
                     {secondaryCtaLabel && (
                       <a
                         href={secondaryCtaHref}
-                        className={`min-h-[44px] px-5 py-2.5 ${buttonRadiusClass} border border-slate-300 bg-white text-slate-800 hover:bg-slate-50 ${animHoverClass} font-semibold text-xs transition-colors inline-flex items-center`}
+                        className={`min-h-[44px] px-5 py-2.5 ${buttonRadiusClass} border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-700 ${animHoverClass} font-semibold text-xs transition-colors inline-flex items-center`}
                       >
                         {secondaryCtaLabel}
                       </a>
                     )}
+                    {renderHeroBlogCta('surface')}
                   </div>
                 </div>
 
                 <div className="md:col-span-5">
-                  <div className="rounded-2xl overflow-hidden border border-slate-200 shadow-md bg-slate-100 aspect-[4/3] relative">
+                  <div className="rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 shadow-md bg-slate-100 dark:bg-slate-800 aspect-[4/3] relative">
                     <img
                       src={heroImg}
                       alt={heroHeading}
@@ -1448,6 +1489,7 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
                       {secondaryCtaLabel}
                     </a>
                   )}
+                  {renderHeroBlogCta('overlay')}
                 </div>
               </div>
             </section>
@@ -1494,6 +1536,7 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
                     {secondaryCtaLabel}
                   </a>
                 )}
+                {renderHeroBlogCta('overlay')}
               </div>
               {heroImg && (
                 <div className="pt-6 max-w-2xl mx-auto">
