@@ -3584,8 +3584,12 @@ export function mapDatabaseRowToSubscribedWebsite(row: any): SubscribedWebsite {
     customLinks: storefrontMeta.customLinks || [],
     sections: storefrontMeta.sections,
     themeSettings: storefrontMeta.themeSettings,
-    blogConfig: storefrontMeta.blogConfig || config.blogConfig,
-    blogPosts: storefrontMeta.blogPosts || config.blogPosts || [],
+    blogConfig: config.blogConfig
+      ? normalizeWebsiteBlogConfig(config.blogConfig)
+      : storefrontMeta.blogConfig,
+    blogPosts: Array.isArray(config.blogPosts)
+      ? config.blogPosts
+      : storefrontMeta.blogPosts || [],
     hasUnpublishedDraft: hasDraft,
     draftConfig: hasDraft ? draftRaw : undefined,
     planName: row.plan_tier || 'GoAMAAS Website',
@@ -3905,6 +3909,11 @@ export function normalizeResolvedPublicSitePayload(rawSite: Record<string, any>)
     })
     .filter((p: any) => p && p.status === 'published');
   const rawBlogConfig = rawSite.blogConfig || rawSite.blog_config || storefrontMeta.blogConfig;
+  const normalizedBlogConfig = rawBlogConfig
+    ? normalizeWebsiteBlogConfig(rawBlogConfig)
+    : publishedBlogPosts.length > 0
+    ? { enabled: true, title: 'Our Blog', description: 'Latest news, updates and articles.' }
+    : undefined;
   return {
     ...rawSite,
     heroImageUrl: storefrontMeta.heroImageUrl || undefined,
@@ -3923,7 +3932,7 @@ export function normalizeResolvedPublicSitePayload(rawSite: Record<string, any>)
     customLinks: storefrontMeta.customLinks || [],
     sections: storefrontMeta.sections,
     themeSettings: storefrontMeta.themeSettings,
-    blogConfig: rawBlogConfig ? normalizeWebsiteBlogConfig(rawBlogConfig) : undefined,
+    blogConfig: normalizedBlogConfig,
     blogPosts: publishedBlogPosts,
     servicesOrProducts: visibleItems,
   };
@@ -3997,7 +4006,6 @@ export async function fetchPublishedWebsiteBySubdomain(
           return { data: null, error: null, notFound: true, expired: check.expired };
         }
         const normalized = normalizeResolvedPublicSitePayload(res.site);
-        // Enrich with published posts from website_blog_posts table if UUID id is present
         if (normalized.id && UUID_REGEX.test(String(normalized.id))) {
           try {
             const { data: pubBlogRows, error: pubBlogErr } = await supabase
@@ -4006,11 +4014,22 @@ export async function fetchPublishedWebsiteBySubdomain(
               .eq('website_id', normalized.id)
               .eq('status', 'published')
               .order('created_at', { ascending: false });
-            if (!pubBlogErr && Array.isArray(pubBlogRows)) {
-              normalized.blogPosts = pubBlogRows.map(mapDatabaseRowToWebsiteBlogPost);
+            if (pubBlogErr) {
+              console.warn('[GoAMAAS] Failed to query published blog posts:', pubBlogErr.message);
+            } else if (Array.isArray(pubBlogRows)) {
+              normalized.blogPosts = pubBlogRows
+                .map(mapDatabaseRowToWebsiteBlogPost)
+                .filter((p) => p.status === 'published');
+              if (normalized.blogPosts.length > 0 && !normalized.blogConfig) {
+                normalized.blogConfig = {
+                  enabled: true,
+                  title: 'Our Blog',
+                  description: 'Latest news, updates and articles.',
+                };
+              }
             }
-          } catch {
-            // Keep metadata-hydrated blogPosts on fallback
+          } catch (blogQueryErr) {
+            console.warn('[GoAMAAS] Unexpected error querying published blog posts:', blogQueryErr);
           }
         }
         return { data: normalized, error: null };

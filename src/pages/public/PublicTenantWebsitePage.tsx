@@ -151,7 +151,7 @@ export const PublicTenantWebsitePage: React.FC = () => {
 
   useEffect(() => {
     let cancelled = false;
-    setLoading(true);
+    setLoading((prev) => (!site || site.subdomain !== resolvedSubdomain ? true : prev));
     if (!resolvedSubdomain) {
       setSite(null);
       setLoading(false);
@@ -165,29 +165,31 @@ export const PublicTenantWebsitePage: React.FC = () => {
         res.site && isWebsiteTrulyLive(res.site) ? res.site : null;
       setSite(validLiveSite);
       setLoading(false);
-      if (typeof document !== 'undefined') {
-        if (!validLiveSite?.businessName) {
-          document.title = 'Storefront Unavailable — GoAMAAS';
-        } else if (blogViewMode === 'listing') {
-          document.title = `${validLiveSite.blogConfig?.title || 'Blog'} — ${validLiveSite.businessName}`;
-        } else if (blogViewMode === 'post' && blogPostSlug) {
-          const matchedPub = (validLiveSite.blogPosts || []).find(
-            (p) => p.status === 'published' && p.slug.toLowerCase() === blogPostSlug.toLowerCase()
-          );
-          document.title = matchedPub
-            ? `${matchedPub.title} — ${validLiveSite.businessName}`
-            : `Article Not Found — ${validLiveSite.businessName}`;
-        } else {
-          document.title = `${validLiveSite.businessName} — Official Storefront`;
-        }
-      }
     };
     void loadSite();
 
     return () => {
       cancelled = true;
     };
-  }, [resolvedSubdomain, subscribedWebsites, blogViewMode, blogPostSlug]);
+  }, [resolvedSubdomain, subscribedWebsites]);
+
+  useEffect(() => {
+    if (typeof document === 'undefined' || loading) return;
+    if (!site?.businessName) {
+      document.title = 'Storefront Unavailable — GoAMAAS';
+    } else if (blogViewMode === 'listing') {
+      document.title = `${site.blogConfig?.title || 'Blog'} — ${site.businessName}`;
+    } else if (blogViewMode === 'post' && blogPostSlug) {
+      const matchedPub = (site.blogPosts || []).find(
+        (p) => p.status === 'published' && p.slug.toLowerCase() === blogPostSlug.toLowerCase()
+      );
+      document.title = matchedPub
+        ? `${matchedPub.title} — ${site.businessName}`
+        : `Article Not Found — ${site.businessName}`;
+    } else {
+      document.title = `${site.businessName} — Official Storefront`;
+    }
+  }, [loading, site, blogViewMode, blogPostSlug]);
 
   const handleCustomerGoogleSignIn = async (tab?: CustomerPortalTab | 'cart') => {
     const sub = site?.subdomain || resolvedSubdomain || '';

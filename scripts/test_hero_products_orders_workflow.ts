@@ -290,8 +290,14 @@ async function runTests() {
     });
 
     const futureIso = new Date(Date.now() + 20 * 24 * 60 * 60 * 1000).toISOString();
-    globalThis.fetch = (async () =>
-      new Response(
+    globalThis.fetch = (async (inputUrl: string | URL) => {
+      if (String(inputUrl).includes('/rest/v1/website_blog_posts')) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(
         JSON.stringify({
           found: true,
           site: {
@@ -317,7 +323,8 @@ async function runTests() {
           },
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } }
-      )) as any;
+      );
+    }) as any;
 
     try {
       const res = await invokeHandler(resolveTenantHandler, {

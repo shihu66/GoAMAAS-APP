@@ -268,6 +268,9 @@ export const BlogPage: React.FC = () => {
         await createBlogPost(payload);
       }
       setIsEditorOpen(false);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to save blog post.';
+      setFormError(msg);
     } finally {
       setIsSaving(false);
     }

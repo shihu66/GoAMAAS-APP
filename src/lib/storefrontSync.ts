@@ -195,6 +195,30 @@ export function embedPublicStorefrontMetaInConfig(
   rawConfig: Record<string, any>
 ): Record<string, any> {
   const cleanSocials = sanitizeSocialLinksObject(rawConfig.socialLinks);
+  const existingMeta =
+    rawConfig.socialLinks &&
+    typeof rawConfig.socialLinks === 'object' &&
+    !Array.isArray(rawConfig.socialLinks) &&
+    rawConfig.socialLinks[STOREFRONT_META_SOCIAL_KEY] &&
+    typeof rawConfig.socialLinks[STOREFRONT_META_SOCIAL_KEY] === 'object' &&
+    !Array.isArray(rawConfig.socialLinks[STOREFRONT_META_SOCIAL_KEY])
+      ? (rawConfig.socialLinks[STOREFRONT_META_SOCIAL_KEY] as Partial<PublicStorefrontMetaEnvelope>)
+      : undefined;
+
+  const rawBlogCfg = rawConfig.blogConfig ?? existingMeta?.blogConfig;
+  const resolvedMetaBlogConfig =
+    rawBlogCfg && typeof rawBlogCfg === 'object' && !Array.isArray(rawBlogCfg)
+      ? normalizeWebsiteBlogConfig(rawBlogCfg)
+      : undefined;
+  const rawBlogPostsSource = Array.isArray(rawConfig.blogPosts)
+    ? rawConfig.blogPosts
+    : Array.isArray(existingMeta?.blogPosts)
+    ? existingMeta.blogPosts
+    : undefined;
+  const resolvedMetaBlogPosts = Array.isArray(rawBlogPostsSource)
+    ? rawBlogPostsSource.filter((p: any) => p && p.status === 'published')
+    : undefined;
+
   const meta: PublicStorefrontMetaEnvelope = {
     heroImageUrl: typeof rawConfig.heroImageUrl === 'string' ? rawConfig.heroImageUrl.trim() : '',
     heroCtaText: typeof rawConfig.heroCtaText === 'string' ? rawConfig.heroCtaText.trim() : '',
@@ -222,16 +246,18 @@ export function embedPublicStorefrontMetaInConfig(
         : undefined,
     customDomain: typeof rawConfig.customDomain === 'string' ? rawConfig.customDomain.trim() : '',
     nicheLabel: typeof rawConfig.nicheLabel === 'string' ? rawConfig.nicheLabel.trim() : '',
-    blogConfig: normalizeWebsiteBlogConfig(rawConfig.blogConfig),
-    blogPosts: Array.isArray(rawConfig.blogPosts)
-      ? rawConfig.blogPosts.filter((p: any) => p && p.status === 'published')
-      : [],
+    ...(resolvedMetaBlogConfig ? { blogConfig: resolvedMetaBlogConfig } : {}),
+    ...(resolvedMetaBlogPosts !== undefined ? { blogPosts: resolvedMetaBlogPosts } : {}),
   };
 
   return {
     ...rawConfig,
-    ...(rawConfig.blogConfig !== undefined ? { blogConfig: meta.blogConfig } : {}),
-    ...(rawConfig.blogPosts !== undefined ? { blogPosts: meta.blogPosts } : {}),
+    ...(rawConfig.blogConfig !== undefined && resolvedMetaBlogConfig
+      ? { blogConfig: resolvedMetaBlogConfig }
+      : {}),
+    ...(rawConfig.blogPosts !== undefined && resolvedMetaBlogPosts !== undefined
+      ? { blogPosts: resolvedMetaBlogPosts }
+      : {}),
     socialLinks: {
       ...cleanSocials,
       [STOREFRONT_META_SOCIAL_KEY]: meta,
@@ -313,9 +339,11 @@ export function extractPublicStorefrontMeta(raw: Record<string, any> | null | un
       ? metaRaw.themeSettings
       : undefined;
 
-  const blogConfig = normalizeWebsiteBlogConfig(
-    src.blogConfig || cfg.blogConfig || metaRaw.blogConfig
-  );
+  const rawBlogConfig = src.blogConfig || cfg.blogConfig || metaRaw.blogConfig;
+  const blogConfig =
+    rawBlogConfig && typeof rawBlogConfig === 'object'
+      ? normalizeWebsiteBlogConfig(rawBlogConfig)
+      : undefined;
   const blogPosts = Array.isArray(src.blogPosts)
     ? src.blogPosts
     : Array.isArray(cfg.blogPosts)

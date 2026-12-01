@@ -177,6 +177,7 @@ import {
   getEffectiveProductUnitPrice,
   mergeStoreProductsWithWebsites,
   normalizeCustomerPhone,
+  normalizeWebsiteBlogConfig,
   phonesMatch,
   removeProductFromWebsiteCatalog,
   upsertProductIntoWebsiteCatalog,
@@ -3862,15 +3863,34 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           const sitePostsPublished = nextAllPosts.filter(
             (p) => p.websiteId === targetWebsiteId && p.status === 'published'
           );
+          const existingSite = subscribedWebsites.find((s) => s.id === targetWebsiteId);
+          const defaultBlogConfig =
+            data.status === 'published' && !existingSite?.blogConfig
+              ? {
+                  enabled: true,
+                  title: `${existingSite?.businessName || 'Our'} Blog`,
+                  description: 'Latest news, updates and articles.',
+                }
+              : undefined;
+
           setSubscribedWebsites((prevSites) =>
             prevSites.map((s) =>
-              s.id === targetWebsiteId ? { ...s, blogPosts: sitePostsPublished } : s
+              s.id === targetWebsiteId
+                ? {
+                    ...s,
+                    blogPosts: sitePostsPublished,
+                    ...(defaultBlogConfig ? { blogConfig: defaultBlogConfig } : {}),
+                  }
+                : s
             )
           );
           await updateSubscribedWebsite(
             targetWebsiteId,
-            { blogPosts: sitePostsPublished },
-            { silentToast: true }
+            {
+              blogPosts: sitePostsPublished,
+              ...(defaultBlogConfig ? { blogConfig: defaultBlogConfig } : {}),
+            },
+            { silentToast: true, clearDraft: false }
           );
         }
 
@@ -3880,7 +3900,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setIsBlogLoading(false);
       }
     },
-    [blogPosts, showToast, updateSubscribedWebsite]
+    [blogPosts, subscribedWebsites, showToast, updateSubscribedWebsite]
   );
 
   const updateBlogPost = useCallback(
@@ -3917,15 +3937,34 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           const sitePostsPublished = nextAllPosts.filter(
             (p) => p.websiteId === targetWebsiteId && p.status === 'published'
           );
+          const existingSite = subscribedWebsites.find((s) => s.id === targetWebsiteId);
+          const defaultBlogConfig =
+            updatedPost.status === 'published' && !existingSite?.blogConfig
+              ? {
+                  enabled: true,
+                  title: `${existingSite?.businessName || 'Our'} Blog`,
+                  description: 'Latest news, updates and articles.',
+                }
+              : undefined;
+
           setSubscribedWebsites((prevSites) =>
             prevSites.map((s) =>
-              s.id === targetWebsiteId ? { ...s, blogPosts: sitePostsPublished } : s
+              s.id === targetWebsiteId
+                ? {
+                    ...s,
+                    blogPosts: sitePostsPublished,
+                    ...(defaultBlogConfig ? { blogConfig: defaultBlogConfig } : {}),
+                  }
+                : s
             )
           );
           await updateSubscribedWebsite(
             targetWebsiteId,
-            { blogPosts: sitePostsPublished },
-            { silentToast: true }
+            {
+              blogPosts: sitePostsPublished,
+              ...(defaultBlogConfig ? { blogConfig: defaultBlogConfig } : {}),
+            },
+            { silentToast: true, clearDraft: false }
           );
         }
 
@@ -3935,7 +3974,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setIsBlogLoading(false);
       }
     },
-    [blogPosts, showToast, updateSubscribedWebsite]
+    [blogPosts, subscribedWebsites, showToast, updateSubscribedWebsite]
   );
 
   const deleteBlogPost = useCallback(
@@ -3967,7 +4006,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           await updateSubscribedWebsite(
             targetWebsiteId,
             { blogPosts: sitePostsPublished },
-            { silentToast: true }
+            { silentToast: true, clearDraft: false }
           );
         }
 
@@ -3981,7 +4020,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const updateBlogConfig = useCallback(
     async (websiteId: string, config: WebsiteBlogConfig): Promise<void> => {
-      await updateSubscribedWebsite(websiteId, { blogConfig: config });
+      const res = await updateSubscribedWebsite(
+        websiteId,
+        { blogConfig: config },
+        { silentToast: true, clearDraft: false }
+      );
+      if (!res.success) {
+        throw res.error || new Error('Failed to update blog settings');
+      }
       showToast('Blog settings updated successfully!', 'success');
     },
     [updateSubscribedWebsite, showToast]
@@ -4722,6 +4768,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             ? { ...data.config, ...data }
             : data
         );
+        const resolvedBlogPosts: WebsiteBlogPost[] = Array.isArray(data.blogPosts)
+          ? data.blogPosts.filter((p: any) => p && p.status === 'published')
+          : Array.isArray(storefrontMeta.blogPosts)
+          ? storefrontMeta.blogPosts.filter((p: any) => p && p.status === 'published')
+          : [];
+        const rawResolvedBlogConfig =
+          data.blogConfig ||
+          data.blog_config ||
+          storefrontMeta.blogConfig ||
+          data.config?.blogConfig;
+        const resolvedBlogConfig = rawResolvedBlogConfig
+          ? normalizeWebsiteBlogConfig(rawResolvedBlogConfig)
+          : resolvedBlogPosts.length > 0
+          ? {
+              enabled: true,
+              title: `${data.businessName || data.business_name || 'Our'} Blog`,
+              description: 'Latest news, updates and articles.',
+            }
+          : undefined;
+
         const mapped: SubscribedWebsite = {
           id: data.id || `site-${data.subdomain}`,
           storeId: data.storeId || data.store_id || '',
@@ -4763,6 +4829,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           customLinks: storefrontMeta.customLinks || [],
           sections: storefrontMeta.sections,
           themeSettings: storefrontMeta.themeSettings,
+          blogConfig: resolvedBlogConfig,
+          blogPosts: resolvedBlogPosts,
           planName: data.planName || data.plan_tier || 'GoAMAAS Website',
           monthlyFee: Number(data.monthlyFee || data.monthly_fee || 600),
           subscriptionStatus: data.subscriptionStatus || data.status || 'active',
@@ -4804,10 +4872,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               .map((p, idx) => buildWebsiteProductItemFromProduct(p, idx))
           : (local.servicesOrProducts || []).filter((item) => item.isVisible !== false);
 
+      const linkedLocalPosts = blogPosts.filter((p) => p.websiteId === local.id);
+      const resolvedLocalPosts =
+        linkedLocalPosts.length > 0
+          ? linkedLocalPosts.filter((p) => p.status === 'published')
+          : (local.blogPosts || []).filter((p) => p && p.status === 'published');
+
       return {
         site: {
           ...local,
           servicesOrProducts: resolvedProducts,
+          blogPosts: resolvedLocalPosts,
           hasUnpublishedDraft: false,
           draftConfig: undefined,
         },

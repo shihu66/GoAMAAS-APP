@@ -337,6 +337,25 @@ export default async function handler(req: RequestWithQuery, res: ServerResponse
           return undefined;
         };
 
+        const initialBlogPosts = Array.isArray(site.blogPosts)
+          ? site.blogPosts.filter((p: any) => p && p.status === 'published')
+          : Array.isArray(meta.blogPosts)
+          ? meta.blogPosts.filter((p: any) => p && p.status === 'published')
+          : [];
+        const rawInitialBlogConfig =
+          site.blogConfig && typeof site.blogConfig === 'object'
+            ? site.blogConfig
+            : meta.blogConfig && typeof meta.blogConfig === 'object'
+            ? meta.blogConfig
+            : undefined;
+        const initialBlogConfig =
+          rawInitialBlogConfig ||
+          {
+            enabled: initialBlogPosts.length > 0,
+            title: 'Our Blog',
+            description: 'Latest news, updates and articles.',
+          };
+
         let hydratedSite: Record<string, any> = {
           ...site,
           heroImageUrl: pickText('heroImageUrl'),
@@ -371,17 +390,8 @@ export default async function handler(req: RequestWithQuery, res: ServerResponse
             ? site.servicesOrProducts.filter((item: any) => item && item.isVisible !== false)
             : [],
           socialLinks: cleanSocialLinks,
-          blogConfig:
-            site.blogConfig && typeof site.blogConfig === 'object'
-              ? site.blogConfig
-              : meta.blogConfig && typeof meta.blogConfig === 'object'
-              ? meta.blogConfig
-              : undefined,
-          blogPosts: Array.isArray(site.blogPosts)
-            ? site.blogPosts.filter((p: any) => p && p.status === 'published')
-            : Array.isArray(meta.blogPosts)
-            ? meta.blogPosts.filter((p: any) => p && p.status === 'published')
-            : [],
+          blogConfig: initialBlogConfig,
+          blogPosts: initialBlogPosts,
         };
 
         // Optional read-only server enrichment using SUPABASE_SERVICE_ROLE_KEY (for 20261029 slim RPC + live stock)
@@ -638,44 +648,117 @@ export default async function handler(req: RequestWithQuery, res: ServerResponse
                   })
                   .sort((a: any, b: any) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
 
-                const rowBlogConfig =
-                  rowConfig.blogConfig && typeof rowConfig.blogConfig === 'object'
-                    ? rowConfig.blogConfig
-                    : hydratedSite.blogConfig;
                 let liveBlogPosts: any[] = Array.isArray(rowConfig.blogPosts)
                   ? rowConfig.blogPosts.filter((p: any) => p && p.status === 'published')
                   : hydratedSite.blogPosts || [];
 
                 if (uuidRe.test(resolvedWebsiteId)) {
+                  let blogResp: Response;
                   try {
-                    const blogResp = await fetch(
+                    blogResp = await fetch(
                       `${supabaseUrl}/rest/v1/website_blog_posts?website_id=eq.${encodeURIComponent(resolvedWebsiteId)}&status=eq.published&order=created_at.desc&select=id,website_id,title,slug,excerpt,content,cover_image_url,category,status,published_at,author_name,created_at,updated_at`,
                       { method: 'GET', headers: adminHeaders }
                     );
-                    if (blogResp.ok) {
-                      const dbPosts = (await blogResp.json()) as any[];
-                      if (Array.isArray(dbPosts)) {
-                        liveBlogPosts = dbPosts.map((p) => ({
-                          id: p.id,
-                          websiteId: p.website_id,
-                          title: p.title,
-                          slug: p.slug,
-                          excerpt: p.excerpt,
-                          content: p.content,
-                          coverImageUrl: p.cover_image_url,
-                          category: p.category,
-                          status: p.status,
-                          publishedAt: p.published_at,
-                          authorName: p.author_name,
-                          createdAt: p.created_at,
-                          updatedAt: p.updated_at,
-                        }));
-                      }
-                    }
-                  } catch {
-                    // Graceful fallback to config posts
+                  } catch (blogFetchErr) {
+                    console.error('[resolve-tenant] Network error fetching published blog posts:', blogFetchErr);
+                    res.statusCode = 502;
+                    res.setHeader('Content-Type', 'application/json');
+                    res.setHeader('Cache-Control', 'private, no-cache, no-store, max-age=0, must-revalidate');
+                    res.end(
+                      JSON.stringify({
+                        found: false,
+                        code: 'BLOG_QUERY_FAILED',
+                        error: 'Unable to load published blog posts at this time.',
+                      })
+                    );
+                    return;
                   }
+
+                  if (!blogResp.ok) {
+                    const errBody = await blogResp.text().catch(() => '');
+                    console.error(
+                      '[resolve-tenant] website_blog_posts query failed:',
+                      blogResp.status,
+                      errBody.slice(0, 300)
+                    );
+                    res.statusCode = 502;
+                    res.setHeader('Content-Type', 'application/json');
+                    res.setHeader('Cache-Control', 'private, no-cache, no-store, max-age=0, must-revalidate');
+                    res.end(
+                      JSON.stringify({
+                        found: false,
+                        code: 'BLOG_QUERY_FAILED',
+                        error: 'Unable to load published blog posts at this time.',
+                      })
+                    );
+                    return;
+                  }
+
+                  const dbPosts = (await blogResp.json()) as any;
+                  if (!Array.isArray(dbPosts)) {
+                    console.error('[resolve-tenant] Invalid website_blog_posts query response');
+                    res.statusCode = 502;
+                    res.setHeader('Content-Type', 'application/json');
+                    res.setHeader('Cache-Control', 'private, no-cache, no-store, max-age=0, must-revalidate');
+                    res.end(
+                      JSON.stringify({
+                        found: false,
+                        code: 'BLOG_QUERY_FAILED',
+                        error: 'Unable to load published blog posts at this time.',
+                      })
+                    );
+                    return;
+                  }
+
+                  liveBlogPosts = dbPosts
+                    .filter((p) => p && p.status === 'published')
+                    .map((p) => ({
+                      id: p.id,
+                      websiteId: p.website_id,
+                      title: p.title,
+                      slug: p.slug,
+                      excerpt: p.excerpt,
+                      content: p.content,
+                      coverImageUrl: p.cover_image_url,
+                      category: p.category,
+                      status: p.status,
+                      publishedAt: p.published_at,
+                      authorName: p.author_name,
+                      createdAt: p.created_at,
+                      updatedAt: p.updated_at,
+                    }));
                 }
+
+                const explicitTopBlogConfig =
+                  rowConfig.blogConfig && typeof rowConfig.blogConfig === 'object'
+                    ? rowConfig.blogConfig
+                    : undefined;
+                const rowMetaBlogConfig =
+                  rowConfig.socialLinks &&
+                  typeof rowConfig.socialLinks === 'object' &&
+                  rowConfig.socialLinks.__storefrontMeta &&
+                  typeof rowConfig.socialLinks.__storefrontMeta === 'object' &&
+                  rowConfig.socialLinks.__storefrontMeta.blogConfig &&
+                  typeof rowConfig.socialLinks.__storefrontMeta.blogConfig === 'object'
+                    ? rowConfig.socialLinks.__storefrontMeta.blogConfig
+                    : undefined;
+                const candidateMetaBlogConfig = rowMetaBlogConfig || rawInitialBlogConfig;
+                const nonStaleMetaBlogConfig =
+                  candidateMetaBlogConfig &&
+                  !(
+                    candidateMetaBlogConfig.enabled === false &&
+                    candidateMetaBlogConfig.title === 'Our Blog' &&
+                    liveBlogPosts.length > 0
+                  )
+                    ? candidateMetaBlogConfig
+                    : undefined;
+                const effectiveBlogConfig =
+                  explicitTopBlogConfig ||
+                  nonStaleMetaBlogConfig || {
+                    enabled: liveBlogPosts.length > 0,
+                    title: 'Our Blog',
+                    description: 'Latest news, updates and articles.',
+                  };
 
                 const { store_id: _droppedStoreId, storeId: _droppedCamelStoreId, ...cleanHydrated } = hydratedSite;
                 hydratedSite = {
@@ -683,7 +766,7 @@ export default async function handler(req: RequestWithQuery, res: ServerResponse
                   ...(uuidRe.test(resolvedWebsiteId) ? { id: resolvedWebsiteId } : {}),
                   ...(uuidRe.test(resolvedStoreId) ? { storeId: resolvedStoreId } : {}),
                   servicesOrProducts: enrichedItems,
-                  ...(rowBlogConfig ? { blogConfig: rowBlogConfig } : {}),
+                  blogConfig: effectiveBlogConfig,
                   blogPosts: liveBlogPosts,
                 };
               }
@@ -691,6 +774,95 @@ export default async function handler(req: RequestWithQuery, res: ServerResponse
           } catch {
             // Fall back gracefully to RPC-hydrated response
           }
+        } else if (uuidRe.test(String(hydratedSite.id || '').trim())) {
+          // Non-service-role fallback when RPC includes website UUID: verify live published blog posts via anon headers
+          const rpcWebsiteId = String(hydratedSite.id).trim();
+          let blogResp: Response;
+          try {
+            blogResp = await fetch(
+              `${supabaseUrl}/rest/v1/website_blog_posts?website_id=eq.${encodeURIComponent(rpcWebsiteId)}&status=eq.published&order=created_at.desc&select=id,website_id,title,slug,excerpt,content,cover_image_url,category,status,published_at,author_name,created_at,updated_at`,
+              { method: 'GET', headers: rpcHeaders }
+            );
+          } catch (blogFetchErr) {
+            console.error('[resolve-tenant] Network error querying published blog posts:', blogFetchErr);
+            res.statusCode = 502;
+            res.setHeader('Content-Type', 'application/json');
+            res.setHeader('Cache-Control', 'private, no-cache, no-store, max-age=0, must-revalidate');
+            res.end(
+              JSON.stringify({
+                found: false,
+                code: 'BLOG_QUERY_FAILED',
+                error: 'Unable to load published blog posts at this time.',
+              })
+            );
+            return;
+          }
+
+          if (!blogResp.ok) {
+            const errBody = await blogResp.text().catch(() => '');
+            console.error('[resolve-tenant] website_blog_posts query failed:', blogResp.status, errBody.slice(0, 300));
+            res.statusCode = 502;
+            res.setHeader('Content-Type', 'application/json');
+            res.setHeader('Cache-Control', 'private, no-cache, no-store, max-age=0, must-revalidate');
+            res.end(
+              JSON.stringify({
+                found: false,
+                code: 'BLOG_QUERY_FAILED',
+                error: 'Unable to load published blog posts at this time.',
+              })
+            );
+            return;
+          }
+
+          const dbPosts = (await blogResp.json()) as any;
+          if (!Array.isArray(dbPosts)) {
+            res.statusCode = 502;
+            res.setHeader('Content-Type', 'application/json');
+            res.setHeader('Cache-Control', 'private, no-cache, no-store, max-age=0, must-revalidate');
+            res.end(
+              JSON.stringify({
+                found: false,
+                code: 'BLOG_QUERY_FAILED',
+                error: 'Unable to load published blog posts at this time.',
+              })
+            );
+            return;
+          }
+
+          const liveBlogPosts = dbPosts
+            .filter((p) => p && p.status === 'published')
+            .map((p) => ({
+              id: p.id,
+              websiteId: p.website_id,
+              title: p.title,
+              slug: p.slug,
+              excerpt: p.excerpt,
+              content: p.content,
+              coverImageUrl: p.cover_image_url,
+              category: p.category,
+              status: p.status,
+              publishedAt: p.published_at,
+              authorName: p.author_name,
+              createdAt: p.created_at,
+              updatedAt: p.updated_at,
+            }));
+          hydratedSite = {
+            ...hydratedSite,
+            blogPosts: liveBlogPosts,
+            blogConfig:
+              rawInitialBlogConfig &&
+              !(
+                rawInitialBlogConfig.enabled === false &&
+                rawInitialBlogConfig.title === 'Our Blog' &&
+                liveBlogPosts.length > 0
+              )
+                ? rawInitialBlogConfig
+                : {
+                    enabled: liveBlogPosts.length > 0,
+                    title: 'Our Blog',
+                    description: 'Latest news, updates and articles.',
+                  },
+          };
         }
 
         res.statusCode = 200;

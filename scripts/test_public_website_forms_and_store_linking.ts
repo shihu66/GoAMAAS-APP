@@ -128,6 +128,24 @@ async function initSupabasePglite(db: PGlite) {
   );
   await db.exec(baseSchema);
   await db.exec(migration20261029);
+  await db.exec(`
+    CREATE TABLE IF NOT EXISTS public.website_blog_posts (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      website_id UUID NOT NULL REFERENCES public.subscribed_websites(id) ON DELETE CASCADE,
+      store_id UUID REFERENCES public.stores(id) ON DELETE SET NULL,
+      title TEXT NOT NULL,
+      slug TEXT NOT NULL,
+      excerpt TEXT,
+      content TEXT NOT NULL,
+      cover_image_url TEXT,
+      category TEXT,
+      status TEXT NOT NULL DEFAULT 'draft',
+      published_at TIMESTAMPTZ,
+      author_name TEXT,
+      created_at TIMESTAMPTZ DEFAULT NOW(),
+      updated_at TIMESTAMPTZ DEFAULT NOW()
+    );
+  `);
 }
 
 function createPgliteRestFetchBridge(db: PGlite, options: { failNextInquiryInsert?: boolean }) {
