@@ -14,6 +14,8 @@ import {
   WebsiteProductItem,
   WebsiteSectionConfig,
   WebsiteThemeSettings,
+  WebsiteBlogConfig,
+  WebsiteBlogPost,
 } from '../../types';
 import {
   ArrowLeft,
@@ -31,7 +33,9 @@ import {
   Loader2,
   Image as ImageIcon,
   Sparkles,
+  BookOpen,
 } from 'lucide-react';
+import { slugifyBlogTitle } from '../../lib/storefrontSync';
 
 export interface WizardDraftItem {
   id: string;
@@ -104,6 +108,13 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
       description: '',
     },
   ]);
+  const [contentMode, setContentMode] = useState<'products_and_blog' | 'products_only' | 'blog_only'>('products_and_blog');
+  const [blogTitle, setBlogTitle] = useState('');
+  const [blogDescription, setBlogDescription] = useState('Stories, styling tips, and official announcements.');
+  const [blogCoverImageUrl, setBlogCoverImageUrl] = useState('');
+  const [initialBlogPostTitle, setInitialBlogPostTitle] = useState('');
+  const [initialBlogPostContent, setInitialBlogPostContent] = useState('');
+  const [uploadingBlogCover, setUploadingBlogCover] = useState(false);
   const [uploadingItemId, setUploadingItemId] = useState<string | null>(null);
 
   // Step 4: Contact & Map
@@ -225,6 +236,27 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
     }
   };
 
+  const handleBlogCoverUpload = async (file: File | undefined) => {
+    if (!file) return;
+    setUploadingBlogCover(true);
+    try {
+      const { publicUrl, error } = await uploadWebsiteAsset({
+        file,
+        folder: 'blog',
+      });
+      if (publicUrl && !error) {
+        setBlogCoverImageUrl(publicUrl);
+        return;
+      }
+      const fallback = await compressImageFileToCompactDataUrl(file);
+      if (fallback) setBlogCoverImageUrl(fallback);
+    } catch {
+      showToast('Could not upload blog cover image.', 'error');
+    } finally {
+      setUploadingBlogCover(false);
+    }
+  };
+
   const validEnteredItems = useMemo(
     () => items.filter((it) => it.name.trim().length > 0),
     [items]
@@ -233,31 +265,35 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
   const previewWebsiteObject: SubscribedWebsite = useMemo(() => {
     const cleanSub = sanitizeSubdomainSlug(subdomain) || 'yourbrand';
     const displayTitle = businessName.trim() || 'Your Business Name';
-    const previewProducts: WebsiteProductItem[] =
-      validEnteredItems.length > 0
-        ? validEnteredItems.map((it, idx) => {
-            const numeric = Number(String(it.price).replace(/[^0-9.]/g, '')) || 0;
-            return {
-              id: it.id,
-              name: it.name.trim(),
-              price: numeric > 0 ? `৳${numeric.toLocaleString()}` : it.price || '৳500',
-              priceNumeric: numeric || 500,
-              description: it.description.trim() || 'Quality product from our store.',
-              imageUrl: it.imageUrl,
-              category: selectedCategory.label,
-              isVisible: true,
-              sortOrder: idx,
-            };
-          })
-        : selectedCategory.defaultItems.map((def, idx) => ({
-            id: `sample-${idx}`,
-            name: def.name,
-            price: def.price,
-            description: def.description,
+    const includeProducts = contentMode !== 'blog_only';
+    const includeBlog = contentMode !== 'products_only';
+
+    const previewProducts: WebsiteProductItem[] = !includeProducts
+      ? []
+      : validEnteredItems.length > 0
+      ? validEnteredItems.map((it, idx) => {
+          const numeric = Number(String(it.price).replace(/[^0-9.]/g, '')) || 0;
+          return {
+            id: it.id,
+            name: it.name.trim(),
+            price: numeric > 0 ? `৳${numeric.toLocaleString()}` : it.price || '৳500',
+            priceNumeric: numeric || 500,
+            description: it.description.trim() || 'Quality product from our store.',
+            imageUrl: it.imageUrl,
             category: selectedCategory.label,
             isVisible: true,
             sortOrder: idx,
-          }));
+          };
+        })
+      : selectedCategory.defaultItems.map((def, idx) => ({
+          id: `sample-${idx}`,
+          name: def.name,
+          price: def.price,
+          description: def.description,
+          category: selectedCategory.label,
+          isVisible: true,
+          sortOrder: idx,
+        }));
 
     const normalizedMap = mapsShareUrl.trim()
       ? validateAndNormalizeGoogleMapsUrl(mapsShareUrl.trim())
@@ -288,15 +324,58 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
         : undefined,
     };
 
+    const resolvedBlogConfig: WebsiteBlogConfig = includeBlog
+      ? {
+          enabled: true,
+          title: blogTitle.trim() || `${displayTitle} Blog`,
+          description:
+            blogDescription.trim() || 'Stories, guides, and official announcements.',
+          coverImageUrl: blogCoverImageUrl.trim() || undefined,
+        }
+      : { enabled: false };
+
     const nowIso = new Date().toISOString();
+    const resolvedInitialBlogPosts: WebsiteBlogPost[] =
+      includeBlog && initialBlogPostTitle.trim()
+        ? [
+            {
+              id: `init-post-${Date.now()}`,
+              websiteId: '',
+              title: initialBlogPostTitle.trim(),
+              slug: slugifyBlogTitle(initialBlogPostTitle.trim()),
+              excerpt: (
+                initialBlogPostContent.trim() ||
+                `Welcome to ${displayTitle}. Follow our journal for the latest news and stories.`
+              ).slice(0, 150),
+              content:
+                initialBlogPostContent.trim() ||
+                `Welcome to ${displayTitle}! Stay tuned for upcoming articles, guides, and announcements.`,
+              coverImageUrl: blogCoverImageUrl.trim() || undefined,
+              category: 'Welcome',
+              status: 'published',
+              authorName: user?.name || displayTitle,
+              publishedAt: nowIso,
+              createdAt: nowIso,
+              updatedAt: nowIso,
+            },
+          ]
+        : [];
+
     const sections: WebsiteSectionConfig[] = [
       {
         id: 'sec-hero',
         type: 'hero',
         title: displayTitle,
         subtitle: shortDescription.trim() || selectedCategory.shortDesc,
-        ctaText: selectedCategory.primaryCtaOptions[0] || 'Order Now',
-        ctaLink: whatsapp.trim() || phone.trim() ? 'whatsapp' : '#services',
+        ctaText: includeProducts
+          ? selectedCategory.primaryCtaOptions[0] || 'Order Now'
+          : 'Read Articles',
+        ctaLink:
+          whatsapp.trim() || phone.trim()
+            ? 'whatsapp'
+            : includeProducts
+            ? '#services'
+            : '#blog',
         enabled: true,
         order: 0,
       },
@@ -315,8 +394,17 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
         type: 'products',
         title: selectedCategory.itemTypeLabel || 'Featured Products',
         subtitle: 'Browse available items below and place your order online.',
-        enabled: true,
+        enabled: includeProducts,
         order: 2,
+      },
+      {
+        id: 'sec-blog',
+        type: 'blog',
+        title: resolvedBlogConfig.title || 'Stories & Updates',
+        subtitle: resolvedBlogConfig.description,
+        imageUrl: resolvedBlogConfig.coverImageUrl,
+        enabled: includeBlog,
+        order: 3,
       },
       {
         id: 'sec-location',
@@ -324,7 +412,7 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
         title: 'Visit Our Location',
         subtitle: address.trim() || undefined,
         enabled: Boolean(normalizedMap?.valid || address.trim()),
-        order: 3,
+        order: 4,
       },
       {
         id: 'sec-contact',
@@ -332,7 +420,7 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
         title: 'Get in Touch',
         subtitle: 'Reach out directly for quick assistance or orders.',
         enabled: true,
-        order: 4,
+        order: 5,
       },
     ];
 
@@ -359,12 +447,21 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
       aboutText:
         shortDescription.trim() ||
         `Welcome to ${displayTitle}. Browse our latest offerings and order easily online.`,
-      heroCtaText: selectedCategory.primaryCtaOptions[0] || 'Order Now',
-      heroCtaLink: whatsapp.trim() || phone.trim() ? 'whatsapp' : '#services',
+      heroCtaText: includeProducts
+        ? selectedCategory.primaryCtaOptions[0] || 'Order Now'
+        : 'Read Articles',
+      heroCtaLink:
+        whatsapp.trim() || phone.trim()
+          ? 'whatsapp'
+          : includeProducts
+          ? '#services'
+          : '#blog',
       servicesOrProducts: previewProducts,
       socialLinks: {},
       sections,
       themeSettings,
+      blogConfig: resolvedBlogConfig,
+      blogPosts: resolvedInitialBlogPosts,
       planName: websiteSubscriptionPlan.name || 'GoAMAAS Website',
       monthlyFee: websiteSubscriptionPlan.priceMonthly || 600,
       subscriptionStatus: 'draft',
@@ -400,6 +497,12 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
     brandColor,
     shortDescription,
     mapsShareUrl,
+    contentMode,
+    blogTitle,
+    blogDescription,
+    blogCoverImageUrl,
+    initialBlogPostTitle,
+    initialBlogPostContent,
     user?.id,
     user?.name,
     activeStore?.id,
@@ -510,6 +613,8 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
         socialLinks: previewWebsiteObject.socialLinks,
         sections: previewWebsiteObject.sections,
         themeSettings: previewWebsiteObject.themeSettings,
+        blogConfig: previewWebsiteObject.blogConfig,
+        blogPosts: previewWebsiteObject.blogPosts,
       });
 
       // Only invoke addProduct if createSubscribedWebsite did not already persist DB products
@@ -520,7 +625,7 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
             UUID_REGEX.test(String(sp.productId || ''))
           )
         );
-      if (!alreadyCreatedInDb) {
+      if (contentMode !== 'blog_only' && !alreadyCreatedInDb) {
         for (let i = 0; i < validEnteredItems.length; i++) {
           const it = validEnteredItems[i];
           const numericPrice = Number(String(it.price).replace(/[^0-9.]/g, '')) || 0;
@@ -827,7 +932,7 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
           </div>
         )}
 
-        {/* STEP 3: FIRST PRODUCTS (OPTIONAL + SKIP) */}
+        {/* STEP 3: PRODUCTS & OPTIONAL BLOG (SKIPPABLE) */}
         {step === 3 && (
           <div className="space-y-5">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -848,135 +953,278 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
               </button>
             </div>
 
-            <div className="space-y-4">
-              {items.map((item, idx) => (
-                <div
-                  key={item.id}
-                  className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/50 space-y-3"
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                      #{idx + 1}
-                    </span>
-                    {items.length > 1 && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setItems((prev) => prev.filter((it) => it.id !== item.id))
-                        }
-                        className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg"
-                        aria-label="Remove product"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    )}
-                  </div>
+            {/* Content Structure Selector: Products + Blog | Products Only | Blog Only */}
+            <div className="p-4 rounded-xl bg-blue-50/60 dark:bg-blue-950/25 border border-blue-200/80 dark:border-blue-900/60 space-y-3">
+              <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-white">
+                <BookOpen className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                <span>Website Modules (Same Plan)</span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                {(
+                  [
+                    {
+                      id: 'products_and_blog',
+                      title: 'Products + Blog',
+                      desc: 'Online catalog + editorial articles & updates',
+                    },
+                    {
+                      id: 'products_only',
+                      title: 'Products Only',
+                      desc: 'Classic e-commerce catalog storefront',
+                    },
+                    {
+                      id: 'blog_only',
+                      title: 'Blog Only',
+                      desc: 'Journal, guides, news & story showcase',
+                    },
+                  ] as const
+                ).map((mode) => (
+                  <button
+                    key={mode.id}
+                    type="button"
+                    onClick={() => setContentMode(mode.id)}
+                    className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                      contentMode === mode.id
+                        ? 'bg-white dark:bg-slate-900 border-blue-600 ring-2 ring-blue-500/20'
+                        : 'bg-white/70 dark:bg-slate-900/60 border-slate-200 dark:border-slate-800 hover:border-slate-300'
+                    }`}
+                  >
+                    <div className="text-xs font-bold text-slate-900 dark:text-white">
+                      {mode.title}
+                    </div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      {mode.desc}
+                    </p>
+                  </button>
+                ))}
+              </div>
+            </div>
 
-                  <div className="flex flex-col sm:flex-row gap-4">
-                    {/* Photo */}
-                    <div className="shrink-0">
-                      <label className="w-24 h-24 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 flex flex-col items-center justify-center gap-1 cursor-pointer overflow-hidden hover:border-blue-500 transition-colors">
-                        {item.imageUrl ? (
-                          <img
-                            src={item.imageUrl}
-                            alt={item.name || 'Product'}
-                            className="w-full h-full object-cover"
-                          />
-                        ) : uploadingItemId === item.id ? (
-                          <Loader2 className="w-5 h-5 text-blue-600 animate-spin" />
+            {/* Blog Settings & Optional Welcome Post */}
+            {contentMode !== 'products_only' && (
+              <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 space-y-3">
+                <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-white">
+                  <BookOpen className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                  <span>Blog Configuration (Optional)</span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                      Blog Title / Name
+                    </label>
+                    <input
+                      type="text"
+                      value={blogTitle}
+                      onChange={(e) => setBlogTitle(e.target.value)}
+                      placeholder={`${businessName || 'Your Business'} Blog`}
+                      className="w-full min-h-[40px] px-3 py-2 text-xs rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                      Blog Cover Image (URL or Upload)
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={blogCoverImageUrl}
+                        onChange={(e) => setBlogCoverImageUrl(e.target.value)}
+                        placeholder="https://images.unsplash.com/..."
+                        className="flex-1 min-h-[40px] px-3 py-2 text-xs rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-white"
+                      />
+                      <label className="min-h-[40px] px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 cursor-pointer shrink-0">
+                        {uploadingBlogCover ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
                         ) : (
-                          <>
-                            <Upload className="w-4 h-4 text-slate-400" />
-                            <span className="text-[10px] font-medium text-slate-500 px-1 text-center">
-                              {ob.uploadPhotoBtn}
-                            </span>
-                          </>
+                          <Upload className="w-3.5 h-3.5" />
                         )}
+                        <span>Upload</span>
                         <input
                           type="file"
                           accept="image/*"
                           className="hidden"
-                          onChange={(e) =>
-                            void handleProductPhotoUpload(item.id, e.target.files?.[0])
-                          }
+                          onChange={(e) => void handleBlogCoverUpload(e.target.files?.[0])}
                         />
                       </label>
                     </div>
-
-                    {/* Fields */}
-                    <div className="flex-1 grid grid-cols-1 sm:grid-cols-3 gap-3">
-                      <div className="sm:col-span-2">
-                        <input
-                          type="text"
-                          value={item.name}
-                          onChange={(e) =>
-                            setItems((prev) =>
-                              prev.map((it) =>
-                                it.id === item.id ? { ...it, name: e.target.value } : it
-                              )
-                            )
-                          }
-                          placeholder={ob.productNamePlaceholder}
-                          className="w-full min-h-[42px] px-3 py-2 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
-                        />
-                      </div>
-                      <div className="grid grid-cols-2 sm:grid-cols-1 gap-2">
-                        <input
-                          type="text"
-                          value={item.price}
-                          onChange={(e) =>
-                            setItems((prev) =>
-                              prev.map((it) =>
-                                it.id === item.id ? { ...it, price: e.target.value } : it
-                              )
-                            )
-                          }
-                          placeholder={ob.productPricePlaceholder}
-                          className="w-full min-h-[42px] px-3 py-2 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
-                        />
-                      </div>
-                      <div className="sm:col-span-3">
-                        <input
-                          type="text"
-                          value={item.description}
-                          onChange={(e) =>
-                            setItems((prev) =>
-                              prev.map((it) =>
-                                it.id === item.id
-                                  ? { ...it, description: e.target.value }
-                                  : it
-                              )
-                            )
-                          }
-                          placeholder={ob.productDescPlaceholder}
-                          className="w-full min-h-[40px] px-3 py-2 text-xs rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
-                        />
-                      </div>
-                    </div>
                   </div>
                 </div>
-              ))}
-            </div>
 
-            <button
-              type="button"
-              onClick={() =>
-                setItems((prev) => [
-                  ...prev,
-                  {
-                    id: `item-${Date.now()}-${prev.length}`,
-                    name: '',
-                    price: '',
-                    stock: '15',
-                    description: '',
-                  },
-                ])
-              }
-              className="min-h-[42px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 hover:border-blue-500 text-xs font-semibold text-blue-600 dark:text-blue-400 cursor-pointer"
-            >
-              <Plus className="w-4 h-4" />
-              <span>{ob.addProductBtn}</span>
-            </button>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                    Blog Description
+                  </label>
+                  <input
+                    type="text"
+                    value={blogDescription}
+                    onChange={(e) => setBlogDescription(e.target.value)}
+                    placeholder="Stories, styling tips, and official announcements."
+                    className="w-full min-h-[40px] px-3 py-2 text-xs rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-white"
+                  />
+                </div>
+
+                <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2">
+                  <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                    First Blog Article (Optional — leave blank to publish posts later from Dashboard)
+                  </div>
+                  <input
+                    type="text"
+                    value={initialBlogPostTitle}
+                    onChange={(e) => setInitialBlogPostTitle(e.target.value)}
+                    placeholder="Welcome Post Title (e.g. Welcome to Our Official Journal)"
+                    className="w-full min-h-[40px] px-3 py-2 text-xs rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-white"
+                  />
+                  {initialBlogPostTitle.trim() && (
+                    <textarea
+                      rows={2}
+                      value={initialBlogPostContent}
+                      onChange={(e) => setInitialBlogPostContent(e.target.value)}
+                      placeholder="Write a short welcome article..."
+                      className="w-full px-3 py-2 text-xs rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-white resize-none"
+                    />
+                  )}
+                </div>
+              </div>
+            )}
+
+            {contentMode === 'blog_only' ? (
+              <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-400 text-center">
+                Products showcase is turned off for Blog-Only mode. You can enable products anytime later in your Website Studio.
+              </div>
+            ) : (
+              <>
+                <div className="space-y-4">
+                  {items.map((item, idx) => (
+                    <div
+                      key={item.id}
+                      className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/50 space-y-3"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                          #{idx + 1}
+                        </span>
+                        {items.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setItems((prev) => prev.filter((it) => it.id !== item.id))
+                            }
+                            className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg"
+                            aria-label="Remove product"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="flex flex-col sm:flex-row gap-4">
+                        {/* Photo */}
+                        <div className="shrink-0">
+                          <label className="w-24 h-24 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 flex flex-col items-center justify-center gap-1 cursor-pointer overflow-hidden hover:border-blue-500 transition-colors">
+                            {item.imageUrl ? (
+                              <img
+                                src={item.imageUrl}
+                                alt={item.name || 'Product'}
+                                className="w-full h-full object-cover"
+                              />
+                            ) : uploadingItemId === item.id ? (
+                              <Loader2 className="w-5 h-5 text-blue-600 animate-spin" />
+                            ) : (
+                              <>
+                                <Upload className="w-4 h-4 text-slate-400" />
+                                <span className="text-[10px] font-medium text-slate-500 px-1 text-center">
+                                  {ob.uploadPhotoBtn}
+                                </span>
+                              </>
+                            )}
+                            <input
+                              type="file"
+                              accept="image/*"
+                              className="hidden"
+                              onChange={(e) =>
+                                void handleProductPhotoUpload(item.id, e.target.files?.[0])
+                              }
+                            />
+                          </label>
+                        </div>
+
+                        {/* Fields */}
+                        <div className="flex-1 grid grid-cols-1 sm:grid-cols-3 gap-3">
+                          <div className="sm:col-span-2">
+                            <input
+                              type="text"
+                              value={item.name}
+                              onChange={(e) =>
+                                setItems((prev) =>
+                                  prev.map((it) =>
+                                    it.id === item.id ? { ...it, name: e.target.value } : it
+                                  )
+                                )
+                              }
+                              placeholder={ob.productNamePlaceholder}
+                              className="w-full min-h-[42px] px-3 py-2 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                            />
+                          </div>
+                          <div className="grid grid-cols-2 sm:grid-cols-1 gap-2">
+                            <input
+                              type="text"
+                              value={item.price}
+                              onChange={(e) =>
+                                setItems((prev) =>
+                                  prev.map((it) =>
+                                    it.id === item.id ? { ...it, price: e.target.value } : it
+                                  )
+                                )
+                              }
+                              placeholder={ob.productPricePlaceholder}
+                              className="w-full min-h-[42px] px-3 py-2 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                            />
+                          </div>
+                          <div className="sm:col-span-3">
+                            <input
+                              type="text"
+                              value={item.description}
+                              onChange={(e) =>
+                                setItems((prev) =>
+                                  prev.map((it) =>
+                                    it.id === item.id
+                                      ? { ...it, description: e.target.value }
+                                      : it
+                                  )
+                                )
+                              }
+                              placeholder={ob.productDescPlaceholder}
+                              className="w-full min-h-[40px] px-3 py-2 text-xs rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    setItems((prev) => [
+                      ...prev,
+                      {
+                        id: `item-${Date.now()}-${prev.length}`,
+                        name: '',
+                        price: '',
+                        stock: '15',
+                        description: '',
+                      },
+                    ])
+                  }
+                  className="min-h-[42px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 hover:border-blue-500 text-xs font-semibold text-blue-600 dark:text-blue-400 cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>{ob.addProductBtn}</span>
+                </button>
+              </>
+            )}
           </div>
         )}
 

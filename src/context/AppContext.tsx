@@ -34,6 +34,9 @@ import {
   AdminWebsiteDeleteResult,
   AdminStorageCleanupRetryResult,
   WebsiteStorageCleanupJob,
+  WebsiteBlogPost,
+  WebsiteBlogPostDraftInput,
+  WebsiteBlogConfig,
 } from '../types';
 import {
   INITIAL_STORES,
@@ -117,6 +120,10 @@ import {
   adminDeleteSubscribedWebsiteInDb,
   adminRetryWebsiteStorageCleanupInDb,
   fetchPendingWebsiteStorageCleanupsFromDb,
+  fetchWebsiteBlogPostsFromDb,
+  createWebsiteBlogPostInDb,
+  updateWebsiteBlogPostInDb,
+  deleteWebsiteBlogPostInDb,
   fetchUserStoresFromDb,
   createStoreInDb,
   updateStoreInDb,
@@ -342,10 +349,17 @@ interface AppContextType {
   publishWebsiteUpdates: (id: string, updates?: Partial<SubscribedWebsite>) => Promise<{ success: boolean; message: string }>;
   uploadWebsiteAsset: (params: {
     file: File;
-    folder: 'logos' | 'heroes' | 'banners' | 'products' | 'sections';
+    folder: 'logos' | 'heroes' | 'banners' | 'products' | 'sections' | 'blog';
     websiteId?: string;
   }) => Promise<{ publicUrl: string | null; error: Error | null }>;
   removeWebsiteAsset: (publicUrl: string) => Promise<void>;
+  blogPosts: WebsiteBlogPost[];
+  isBlogLoading: boolean;
+  createBlogPost: (input: WebsiteBlogPostDraftInput) => Promise<WebsiteBlogPost>;
+  updateBlogPost: (postId: string, updates: Partial<WebsiteBlogPostDraftInput>) => Promise<WebsiteBlogPost>;
+  deleteBlogPost: (postId: string) => Promise<void>;
+  updateBlogConfig: (websiteId: string, config: WebsiteBlogConfig) => Promise<void>;
+  refreshBlogPosts: (websiteId?: string) => Promise<void>;
   renewSubscribedWebsite: (id: string, reason?: string) => Promise<{ success: boolean; message: string }>;
   suspendSubscribedWebsite: (id: string, reason?: string) => Promise<{ success: boolean; message: string }>;
   reactivateSubscribedWebsite: (id: string, reason?: string) => Promise<{ success: boolean; message: string }>;
@@ -1526,6 +1540,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setStored('subscribedWebsites', subscribedWebsites);
     }
   }, [subscribedWebsites]);
+
+  const [blogPosts, setBlogPosts] = useState<WebsiteBlogPost[]>(() =>
+    isSupabaseConfigured ? [] : getStored('blogPosts', [])
+  );
+  const [isBlogLoading, setIsBlogLoading] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (isSupabaseConfigured) {
+      localStorage.removeItem('goamaas_blogPosts');
+    } else {
+      setStored('blogPosts', blogPosts);
+    }
+  }, [blogPosts]);
 
   const [productSyncStatusMap, setProductSyncStatusMap] = useState<
     Record<string, 'saving' | 'saved' | 'syncing' | 'synced' | 'error'>
@@ -3342,7 +3369,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const uploadWebsiteAsset = async (params: {
     file: File;
-    folder: 'logos' | 'heroes' | 'banners' | 'products' | 'sections';
+    folder: 'logos' | 'heroes' | 'banners' | 'products' | 'sections' | 'blog';
     websiteId?: string;
   }): Promise<{ publicUrl: string | null; error: Error | null }> => {
     const res = await uploadWebsiteAssetToStorage({
@@ -3454,6 +3481,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       nicheLabel: data.nicheLabel || data.templateName || 'Business Storefront',
       templateId: data.templateId || 'tpl-modern-business',
       templateName: data.templateName || 'Modern Executive',
+      ...(data.blogConfig !== undefined ? { blogConfig: data.blogConfig } : {}),
+      ...(data.blogPosts !== undefined
+        ? { blogPosts: data.blogPosts.filter((p) => p && p.status === 'published') }
+        : {}),
     };
 
     let newSite: SubscribedWebsite;
@@ -3572,16 +3603,54 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           );
         }
       }
+
+      if (Array.isArray(data.blogPosts) && data.blogPosts.length > 0) {
+        const persistedPosts: WebsiteBlogPost[] = [];
+        for (const draftPost of data.blogPosts) {
+          if (!draftPost.title?.trim() || !draftPost.content?.trim()) continue;
+          const { data: createdPost } = await createWebsiteBlogPostInDb({
+            ...draftPost,
+            websiteId: newSite.id,
+            storeId: targetStoreId || newSite.storeId,
+          });
+          if (createdPost) {
+            persistedPosts.push(createdPost);
+          }
+        }
+        if (persistedPosts.length > 0) {
+          const publishedOnly = persistedPosts.filter((p) => p.status === 'published');
+          await updateClientWebsiteInDb(
+            newSite.id,
+            { blogPosts: publishedOnly },
+            { saveAsDraftOnly: false }
+          );
+          newSite = {
+            ...newSite,
+            blogPosts: publishedOnly,
+          };
+          setBlogPosts((prev) => [
+            ...persistedPosts,
+            ...prev.filter((p) => !persistedPosts.some((cp) => cp.id === p.id)),
+          ]);
+        }
+      }
     } else {
       const today = new Date().toISOString().split('T')[0];
+      const generatedSiteId =
+        typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `site-${Date.now()}`;
+      const localBlogPosts = (data.blogPosts || []).map((bp) => ({
+        ...bp,
+        websiteId: generatedSiteId,
+      }));
 
       newSite = {
         ...data,
         userId: user?.id,
         storeId: resolvedStoreId || data.storeId || activeStore?.id || 'store-1',
-        id: typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `site-${Date.now()}`,
+        id: generatedSiteId,
         subdomain: cleanSub,
         fullDomainUrl: `${cleanSub}.amaas.xyz`,
+        blogPosts: localBlogPosts.filter((p) => p.status === 'published'),
         planName: websiteSubscriptionPlan.name,
         monthlyFee: websiteSubscriptionPlan.priceMonthly,
         subscriptionStatus: 'draft',
@@ -3604,6 +3673,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           monthlyUpdatesLimit: websiteSubscriptionPlan.limits.monthlyUpdateRequests,
         },
       };
+      if (localBlogPosts.length > 0) {
+        setBlogPosts((prev) => [...localBlogPosts, ...prev]);
+      }
     }
 
     setSubscribedWebsites((prev) => [newSite, ...prev.filter((s) => s.id !== newSite.id)]);
@@ -3740,6 +3812,180 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [websiteLifecycleAuditLogs, setWebsiteLifecycleAuditLogs] = useState<WebsiteLifecycleAuditLog[]>([]);
   const [pendingStorageCleanups, setPendingStorageCleanups] = useState<WebsiteStorageCleanupJob[]>([]);
   const inFlightWebsiteDeletionIdsRef = useRef<Set<string>>(new Set());
+
+  const refreshBlogPosts = useCallback(async (websiteId?: string) => {
+    const targetSiteId = websiteId || subscribedWebsites[0]?.id;
+    if (!targetSiteId) return;
+
+    if (!isSupabaseConfigured || !supabase) {
+      const targetSite = subscribedWebsites.find((w) => w.id === targetSiteId);
+      if (targetSite?.blogPosts && targetSite.blogPosts.length > 0) {
+        setBlogPosts(targetSite.blogPosts);
+      }
+      return;
+    }
+
+    setIsBlogLoading(true);
+    try {
+      const { data, error } = await fetchWebsiteBlogPostsFromDb(targetSiteId);
+      if (!error && data) {
+        setBlogPosts(data);
+      } else {
+        const targetSite = subscribedWebsites.find((w) => w.id === targetSiteId);
+        if (targetSite?.blogPosts) {
+          setBlogPosts(targetSite.blogPosts);
+        }
+      }
+    } catch {
+      // Keep existing blogPosts
+    } finally {
+      setIsBlogLoading(false);
+    }
+  }, [subscribedWebsites]);
+
+  const createBlogPost = useCallback(
+    async (input: WebsiteBlogPostDraftInput): Promise<WebsiteBlogPost> => {
+      setIsBlogLoading(true);
+      try {
+        const { data, error } = await createWebsiteBlogPostInDb(input);
+        if (error || !data) {
+          const msg = error?.message || 'Failed to create blog post';
+          showToast(msg, 'error');
+          throw error || new Error(msg);
+        }
+
+        const nextAllPosts = [data, ...blogPosts.filter((p) => p.id !== data.id)];
+        setBlogPosts(nextAllPosts);
+
+        const targetWebsiteId = input.websiteId;
+        if (targetWebsiteId) {
+          const sitePostsPublished = nextAllPosts.filter(
+            (p) => p.websiteId === targetWebsiteId && p.status === 'published'
+          );
+          setSubscribedWebsites((prevSites) =>
+            prevSites.map((s) =>
+              s.id === targetWebsiteId ? { ...s, blogPosts: sitePostsPublished } : s
+            )
+          );
+          await updateSubscribedWebsite(
+            targetWebsiteId,
+            { blogPosts: sitePostsPublished },
+            { silentToast: true }
+          );
+        }
+
+        showToast(`Post "${data.title}" saved successfully!`, 'success');
+        return data;
+      } finally {
+        setIsBlogLoading(false);
+      }
+    },
+    [blogPosts, showToast, updateSubscribedWebsite]
+  );
+
+  const updateBlogPost = useCallback(
+    async (postId: string, updates: Partial<WebsiteBlogPostDraftInput>): Promise<WebsiteBlogPost> => {
+      setIsBlogLoading(true);
+      try {
+        let updatedPost: WebsiteBlogPost;
+        if (isSupabaseConfigured && supabase) {
+          const { data, error } = await updateWebsiteBlogPostInDb(postId, updates);
+          if (error || !data) {
+            const msg = error?.message || 'Failed to update blog post';
+            showToast(msg, 'error');
+            throw error || new Error(msg);
+          }
+          updatedPost = data;
+        } else {
+          const existing = blogPosts.find((p) => p.id === postId);
+          if (!existing) throw new Error('Blog post not found');
+          updatedPost = {
+            ...existing,
+            ...updates,
+            updatedAt: new Date().toISOString(),
+            ...(updates.status === 'published' && !existing.publishedAt ? { publishedAt: new Date().toISOString() } : {}),
+          };
+        }
+
+        const nextAllPosts = blogPosts.some((p) => p.id === postId)
+          ? blogPosts.map((p) => (p.id === postId ? updatedPost : p))
+          : [updatedPost, ...blogPosts];
+        setBlogPosts(nextAllPosts);
+
+        const targetWebsiteId = updatedPost.websiteId;
+        if (targetWebsiteId) {
+          const sitePostsPublished = nextAllPosts.filter(
+            (p) => p.websiteId === targetWebsiteId && p.status === 'published'
+          );
+          setSubscribedWebsites((prevSites) =>
+            prevSites.map((s) =>
+              s.id === targetWebsiteId ? { ...s, blogPosts: sitePostsPublished } : s
+            )
+          );
+          await updateSubscribedWebsite(
+            targetWebsiteId,
+            { blogPosts: sitePostsPublished },
+            { silentToast: true }
+          );
+        }
+
+        showToast(`Post "${updatedPost.title}" updated successfully!`, 'success');
+        return updatedPost;
+      } finally {
+        setIsBlogLoading(false);
+      }
+    },
+    [blogPosts, showToast, updateSubscribedWebsite]
+  );
+
+  const deleteBlogPost = useCallback(
+    async (postId: string): Promise<void> => {
+      setIsBlogLoading(true);
+      try {
+        const existing = blogPosts.find((p) => p.id === postId);
+        if (isSupabaseConfigured && supabase) {
+          const { error } = await deleteWebsiteBlogPostInDb(postId);
+          if (error) {
+            showToast(error.message || 'Failed to delete blog post', 'error');
+            throw error;
+          }
+        }
+
+        const nextAllPosts = blogPosts.filter((p) => p.id !== postId);
+        setBlogPosts(nextAllPosts);
+
+        const targetWebsiteId = existing?.websiteId;
+        if (targetWebsiteId) {
+          const sitePostsPublished = nextAllPosts.filter(
+            (p) => p.websiteId === targetWebsiteId && p.status === 'published'
+          );
+          setSubscribedWebsites((prevSites) =>
+            prevSites.map((s) =>
+              s.id === targetWebsiteId ? { ...s, blogPosts: sitePostsPublished } : s
+            )
+          );
+          await updateSubscribedWebsite(
+            targetWebsiteId,
+            { blogPosts: sitePostsPublished },
+            { silentToast: true }
+          );
+        }
+
+        showToast('Blog post deleted successfully.', 'info');
+      } finally {
+        setIsBlogLoading(false);
+      }
+    },
+    [blogPosts, showToast, updateSubscribedWebsite]
+  );
+
+  const updateBlogConfig = useCallback(
+    async (websiteId: string, config: WebsiteBlogConfig): Promise<void> => {
+      await updateSubscribedWebsite(websiteId, { blogConfig: config });
+      showToast('Blog settings updated successfully!', 'success');
+    },
+    [updateSubscribedWebsite, showToast]
+  );
 
   const refreshServicePricingCatalog = useCallback(async (): Promise<ServicePricingCatalogEntry[] | null> => {
     if (!isSupabaseConfigured || !supabase) {
@@ -6605,6 +6851,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         publishWebsiteUpdates,
         uploadWebsiteAsset,
         removeWebsiteAsset,
+        blogPosts,
+        isBlogLoading,
+        createBlogPost,
+        updateBlogPost,
+        deleteBlogPost,
+        updateBlogConfig,
+        refreshBlogPosts,
         renewSubscribedWebsite,
         suspendSubscribedWebsite,
         reactivateSubscribedWebsite,

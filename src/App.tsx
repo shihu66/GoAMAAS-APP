@@ -48,6 +48,7 @@ import { WebsiteRequestPage } from './pages/dashboard/WebsiteRequestPage';
 import { SubscribedWebsitePage } from './pages/dashboard/SubscribedWebsitePage';
 import { TeamSettingsPage } from './pages/dashboard/TeamSettingsPage';
 import { SupportPage } from './pages/dashboard/SupportPage';
+import { BlogPage } from './pages/dashboard/BlogPage';
 
 // Admin Pages (Isolated /admin Portal)
 import { AdminLoginPage } from './pages/admin/AdminLoginPage';
@@ -127,8 +128,14 @@ export default function App() {
 
           {/* Multi-Tenant Public Website Routes */}
           <Route path="/s/:subdomain" element={<PublicTenantWebsitePage />} />
+          <Route path="/s/:subdomain/blog" element={<PublicTenantWebsitePage />} />
+          <Route path="/s/:subdomain/blog/:slug" element={<PublicTenantWebsitePage />} />
           <Route path="/sites/:subdomain" element={<PublicTenantWebsitePage />} />
+          <Route path="/sites/:subdomain/blog" element={<PublicTenantWebsitePage />} />
+          <Route path="/sites/:subdomain/blog/:slug" element={<PublicTenantWebsitePage />} />
           <Route path="/site/:subdomain" element={<PublicTenantWebsitePage />} />
+          <Route path="/site/:subdomain/blog" element={<PublicTenantWebsitePage />} />
+          <Route path="/site/:subdomain/blog/:slug" element={<PublicTenantWebsitePage />} />
 
           {/* Authentication & OAuth Callback Routes */}
           <Route path="/login" element={<LoginPage />} />
@@ -166,6 +173,7 @@ export default function App() {
             <Route path="analytics" element={<AnalyticsPage />} />
             <Route path="subscribed-website" element={<SubscribedWebsitePage />} />
             <Route path="website" element={<SubscribedWebsitePage />} />
+            <Route path="blog" element={<BlogPage />} />
             <Route path="billing" element={<BillingPage />} />
             <Route path="website-requests" element={<WebsiteRequestPage />} />
             <Route path="settings" element={<TeamSettingsPage />} />

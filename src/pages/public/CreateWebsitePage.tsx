@@ -36,7 +36,9 @@ import {
   XCircle,
   Check,
   ChevronDown,
+  BookOpen,
 } from 'lucide-react';
+import { slugifyBlogTitle } from '../../lib/storefrontSync';
 
 const GROUP_FILTER_KEYS = [
   'All',
@@ -126,6 +128,14 @@ export const CreateWebsitePage: React.FC = () => {
   const [fontStyle, setFontStyle] = useState<NonNullable<WebsiteThemeSettings['fontStyle']>>('modern');
   const [buttonStyle, setButtonStyle] = useState<NonNullable<WebsiteThemeSettings['buttonStyle']>>('rounded');
   const [heroLayout, setHeroLayout] = useState<NonNullable<WebsiteThemeSettings['heroLayout']>>('split');
+
+  // Website Content Modules (Products only, Blog only, or Products + Blog)
+  const [contentMode, setContentMode] = useState<'products_and_blog' | 'products_only' | 'blog_only'>('products_and_blog');
+  const [blogTitle, setBlogTitle] = useState('');
+  const [blogDescription, setBlogDescription] = useState('Stories, styling tips, and official announcements.');
+  const [blogCoverImageUrl, setBlogCoverImageUrl] = useState('');
+  const [initialBlogPostTitle, setInitialBlogPostTitle] = useState('Welcome to Our Official Website');
+  const [initialBlogPostContent, setInitialBlogPostContent] = useState('We are delighted to launch our official website! Explore our collections, read our latest updates, and get in touch.');
 
   useEffect(() => {
     if (activeStore?.name && !businessName) {
@@ -317,7 +327,7 @@ export const CreateWebsitePage: React.FC = () => {
 
   const handleAssetFileUpload = async (
     file: File | undefined,
-    folder: 'logos' | 'heroes' | 'products',
+    folder: 'logos' | 'heroes' | 'products' | 'blog',
     key: string,
     onUploaded: (url: string) => void
   ) => {
@@ -484,8 +494,75 @@ export const CreateWebsitePage: React.FC = () => {
     whatsappNumber: whatsappNumber.trim(),
     address: address.trim(),
     socialLinks: cleanSocialLinks,
-    servicesOrProducts: items,
+    servicesOrProducts: contentMode === 'blog_only' ? [] : items,
+    sections:
+      contentMode === 'blog_only'
+        ? [
+            {
+              id: 'sec-hero',
+              type: 'hero',
+              title: headline,
+              subtitle: subheadline,
+              enabled: true,
+              order: 0,
+            },
+            {
+              id: 'sec-about',
+              type: 'about',
+              title: 'About Our Business',
+              content: aboutText,
+              enabled: Boolean(aboutText.trim()),
+              order: 1,
+            },
+            {
+              id: 'sec-products',
+              type: 'products',
+              title: 'Featured Products & Offerings',
+              enabled: false,
+              order: 2,
+            },
+            {
+              id: 'sec-blog',
+              type: 'blog',
+              title: blogTitle.trim() || `${businessName || 'Business'} Blog`,
+              subtitle: blogDescription.trim(),
+              imageUrl: blogCoverImageUrl.trim() || undefined,
+              enabled: true,
+              order: 3,
+            },
+            {
+              id: 'sec-contact',
+              type: 'contact',
+              title: 'Get in Touch',
+              enabled: true,
+              order: 4,
+            },
+          ]
+        : undefined,
     themeSettings,
+    blogConfig: (contentMode === 'blog_only' || contentMode === 'products_and_blog') ? {
+      enabled: true,
+      title: blogTitle.trim() || `${businessName || 'Business'} Blog`,
+      description: blogDescription.trim(),
+      coverImageUrl: blogCoverImageUrl.trim() || undefined,
+    } : { enabled: false },
+    blogPosts: (contentMode === 'blog_only' || contentMode === 'products_and_blog') && initialBlogPostTitle.trim() ? [
+      {
+        id: 'preview-post-welcome',
+        websiteId: '',
+        title: initialBlogPostTitle.trim(),
+        slug: slugifyBlogTitle(initialBlogPostTitle.trim()),
+        excerpt: initialBlogPostContent.trim().slice(0, 150),
+        content: initialBlogPostContent.trim(),
+        coverImageUrl: blogCoverImageUrl.trim() || undefined,
+        category: 'Welcome',
+        status: 'published',
+        authorName: businessName || 'Editor',
+        publishedAt: new Date().toISOString(),
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      }
+    ] : [],
     planName: 'GoAMAAS Website',
     monthlyFee: websiteSubscriptionPlan.priceMonthly,
     subscriptionStatus: 'active',
@@ -517,11 +594,13 @@ export const CreateWebsitePage: React.FC = () => {
       return;
     }
 
-    for (let i = 0; i < items.length; i++) {
-      if (!items[i].name.trim()) {
-        showToast(cw.toasts.itemNeedsName(i + 1), 'warning');
-        setStep(3);
-        return;
+    if (contentMode !== 'blog_only') {
+      for (let i = 0; i < items.length; i++) {
+        if (!items[i].name.trim()) {
+          showToast(cw.toasts.itemNeedsName(i + 1), 'warning');
+          setStep(3);
+          return;
+        }
       }
     }
 
@@ -533,6 +612,16 @@ export const CreateWebsitePage: React.FC = () => {
         .toLowerCase()
         .replace(/^https?:\/\//, '')
         .replace(/\/.*$/, '');
+
+      const resolvedBlogConfig =
+        contentMode === 'blog_only' || contentMode === 'products_and_blog'
+          ? {
+              enabled: true,
+              title: blogTitle.trim() || `${businessName.trim()} Blog`,
+              description: blogDescription.trim(),
+              coverImageUrl: blogCoverImageUrl.trim() || undefined,
+            }
+          : { enabled: false };
 
       if (createdSiteId) {
         const updateRes = await updateSubscribedWebsite(createdSiteId, {
@@ -554,9 +643,11 @@ export const CreateWebsitePage: React.FC = () => {
           headline: headline.trim(),
           subheadline: subheadline.trim(),
           aboutText: aboutText.trim(),
-          servicesOrProducts: items,
+          servicesOrProducts: contentMode === 'blog_only' ? [] : items,
+          sections: draftSite.sections,
           socialLinks: cleanSocialLinks,
           themeSettings,
+          blogConfig: resolvedBlogConfig,
         });
         if (!updateRes.success) {
           setSubmitError(updateRes.error?.message || 'Failed to update website configuration.');
@@ -568,7 +659,7 @@ export const CreateWebsitePage: React.FC = () => {
           .filter((p) => p.websiteId === createdSiteId)
           .slice()
           .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
-        const validItems = items.filter((it) => it.name?.trim());
+        const validItems = contentMode === 'blog_only' ? [] : items.filter((it) => it.name?.trim());
 
         for (let idx = 0; idx < validItems.length; idx++) {
           const item = validItems[idx];
@@ -648,10 +739,34 @@ export const CreateWebsitePage: React.FC = () => {
         headline: headline.trim(),
         subheadline: subheadline.trim(),
         aboutText: aboutText.trim(),
-        servicesOrProducts: items,
+        servicesOrProducts: contentMode === 'blog_only' ? [] : items,
+        sections: draftSite.sections,
         whatsappNumber: whatsappNumber.trim(),
         socialLinks: cleanSocialLinks,
         themeSettings,
+        blogConfig: (contentMode === 'blog_only' || contentMode === 'products_and_blog') ? {
+          enabled: true,
+          title: blogTitle.trim() || `${businessName.trim()} Blog`,
+          description: blogDescription.trim(),
+          coverImageUrl: blogCoverImageUrl.trim() || undefined,
+        } : { enabled: false },
+        blogPosts: (contentMode === 'blog_only' || contentMode === 'products_and_blog') && initialBlogPostTitle.trim() ? [
+          {
+            id: `init-post-${Date.now()}`,
+            websiteId: '',
+            title: initialBlogPostTitle.trim(),
+            slug: slugifyBlogTitle(initialBlogPostTitle.trim()),
+            excerpt: initialBlogPostContent.trim().slice(0, 150),
+            content: initialBlogPostContent.trim(),
+            coverImageUrl: blogCoverImageUrl.trim() || undefined,
+            category: 'Welcome',
+            status: 'published',
+            authorName: user?.name || businessName.trim() || 'Editor',
+            publishedAt: new Date().toISOString(),
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+          }
+        ] : [],
       });
 
       if (!savedSite?.id) {
@@ -1152,8 +1267,186 @@ export const CreateWebsitePage: React.FC = () => {
               </p>
             </div>
 
-            <div className="space-y-4">
-              {items.map((item, idx) => (
+            {/* Content Structure Choice: Products only, Products + Blog, Blog only */}
+            <div className="p-4 sm:p-5 rounded-2xl bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200/80 dark:border-blue-900/60 space-y-3">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                    <BookOpen className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                    Website Structure & Modules
+                  </h3>
+                  <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+                    Choose what features your website will include. You can freely change this later.
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setContentMode('products_and_blog')}
+                  className={`p-3.5 rounded-xl border text-left transition-all cursor-pointer ${
+                    contentMode === 'products_and_blog'
+                      ? 'bg-white dark:bg-slate-900 border-blue-600 dark:border-blue-500 shadow-xs ring-2 ring-blue-500/20'
+                      : 'bg-white/60 dark:bg-slate-900/60 border-slate-200 dark:border-slate-800 hover:border-slate-300'
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-slate-900 dark:text-white">Products + Blog</span>
+                    <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-blue-100 dark:bg-blue-900/50 text-blue-700 dark:text-blue-300 font-semibold">
+                      Popular
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                    Storefront product catalog with an integrated blog & news section.
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setContentMode('products_only')}
+                  className={`p-3.5 rounded-xl border text-left transition-all cursor-pointer ${
+                    contentMode === 'products_only'
+                      ? 'bg-white dark:bg-slate-900 border-blue-600 dark:border-blue-500 shadow-xs ring-2 ring-blue-500/20'
+                      : 'bg-white/60 dark:bg-slate-900/60 border-slate-200 dark:border-slate-800 hover:border-slate-300'
+                  }`}
+                >
+                  <div className="text-xs font-bold text-slate-900 dark:text-white">Products Only</div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                    Direct e-commerce and product catalog showcase only.
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setContentMode('blog_only')}
+                  className={`p-3.5 rounded-xl border text-left transition-all cursor-pointer ${
+                    contentMode === 'blog_only'
+                      ? 'bg-white dark:bg-slate-900 border-blue-600 dark:border-blue-500 shadow-xs ring-2 ring-blue-500/20'
+                      : 'bg-white/60 dark:bg-slate-900/60 border-slate-200 dark:border-slate-800 hover:border-slate-300'
+                  }`}
+                >
+                  <div className="text-xs font-bold text-slate-900 dark:text-white">Blog Only</div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                    Content-first publication, editorial articles, guides, and news.
+                  </p>
+                </button>
+              </div>
+            </div>
+
+            {/* Optional Blog Configuration Card */}
+            {(contentMode === 'products_and_blog' || contentMode === 'blog_only') && (
+              <div className="p-5 sm:p-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 space-y-4 shadow-xs">
+                <div className="flex items-center gap-2.5 pb-2 border-b border-slate-100 dark:border-slate-800">
+                  <div className="w-8 h-8 rounded-lg bg-blue-50 dark:bg-blue-900/40 flex items-center justify-center text-blue-600 dark:text-blue-400">
+                    <BookOpen className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                      Blog & Article Settings
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Configure your blog section title, description, and welcome post.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Blog Title / Header
+                    </label>
+                    <input
+                      type="text"
+                      value={blogTitle}
+                      onChange={(e) => setBlogTitle(e.target.value)}
+                      placeholder={`${businessName || 'Business'} Journal`}
+                      className="w-full px-3.5 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Blog Cover Image (Optional)
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={blogCoverImageUrl}
+                        onChange={(e) => setBlogCoverImageUrl(e.target.value)}
+                        placeholder="https://images.unsplash.com/..."
+                        className="flex-1 px-3.5 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      />
+                      <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer shrink-0">
+                        {uploadingAssetKey === 'blog-cover' ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600" />
+                        ) : (
+                          <Upload className="w-3.5 h-3.5 text-blue-600" />
+                        )}
+                        <span>Upload</span>
+                        <input
+                          type="file"
+                          accept="image/png,image/jpeg,image/webp,image/gif,image/avif"
+                          className="hidden"
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            e.target.value = '';
+                            void handleAssetFileUpload(f, 'blog', 'blog-cover', setBlogCoverImageUrl);
+                          }}
+                        />
+                      </label>
+                    </div>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Blog Description / Subtitle
+                  </label>
+                  <input
+                    type="text"
+                    value={blogDescription}
+                    onChange={(e) => setBlogDescription(e.target.value)}
+                    placeholder="Stories, tips, and official announcements."
+                    className="w-full px-3.5 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
+
+                <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-3">
+                  <div className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Welcome Article (First Published Post)
+                  </div>
+                  <div>
+                    <input
+                      type="text"
+                      value={initialBlogPostTitle}
+                      onChange={(e) => setInitialBlogPostTitle(e.target.value)}
+                      placeholder="e.g. Welcome to Our Official Website"
+                      className="w-full px-3.5 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500 font-medium"
+                    />
+                  </div>
+                  <div>
+                    <textarea
+                      rows={2}
+                      value={initialBlogPostContent}
+                      onChange={(e) => setInitialBlogPostContent(e.target.value)}
+                      placeholder="Introductory article message..."
+                      className="w-full px-3.5 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500 resize-none"
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {contentMode === 'blog_only' && (
+              <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-400 text-center">
+                Products section is disabled for Blog-Only mode. Visitors will see your Hero, About, Blog, and Contact sections.
+              </div>
+            )}
+
+            {contentMode !== 'blog_only' && (
+              <div className="space-y-4">
+                {items.map((item, idx) => (
                 <div
                   key={item.id}
                   className="p-5 sm:p-6 rounded-2xl bg-slate-50/70 dark:bg-slate-900/70 border border-slate-200/90 dark:border-slate-800 space-y-4"
@@ -1275,6 +1568,7 @@ export const CreateWebsitePage: React.FC = () => {
                 <span>{cw.step3.addAnother}</span>
               </button>
             </div>
+            )}
 
             <div className="flex items-center justify-between gap-3 pt-2">
               <button

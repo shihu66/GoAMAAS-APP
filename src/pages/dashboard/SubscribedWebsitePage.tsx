@@ -13,6 +13,7 @@ import {
   WebsiteThemeSettings,
   WebsiteCustomLink,
   WebsiteProductItem,
+  WebsiteBlogConfig,
 } from '../../types';
 import { WebsitePreviewRenderer } from '../../components/website/WebsitePreviewRenderer';
 import { TemplateSelectorModal } from '../../components/website/TemplateSelectorModal';
@@ -73,6 +74,7 @@ import {
   Navigation,
   Sliders,
   Star,
+  BookOpen,
 } from 'lucide-react';
 import {
   formatSubscriptionDateDisplay,
@@ -157,6 +159,7 @@ const SECTION_TYPE_LABELS: Record<WebsiteSectionType, string> = {
   about: 'About Story',
   highlights: 'Key Highlights',
   products: 'Product Showcase',
+  blog: 'Blog & Articles',
   testimonials: 'Customer Testimonials',
   faq: 'FAQ Accordion',
   contact: 'Contact & Details',
@@ -187,6 +190,8 @@ export const SubscribedWebsitePage: React.FC = () => {
     isPaymentsLoading,
     refreshPaymentRequests,
     refreshSubscribedWebsites,
+    blogPosts,
+    refreshBlogPosts,
   } = useApp();
 
   const { t, lang } = useLanguage();
@@ -198,9 +203,9 @@ export const SubscribedWebsitePage: React.FC = () => {
     subscribedWebsites.find((s) => s.storeId === activeStore?.id) ||
     subscribedWebsites[0];
 
-  // Visual Editor Tab State (8 Structured Studio Panels)
+  // Visual Editor Tab State (Structured Studio Panels)
   const [editorTab, setEditorTab] = useState<
-    'business' | 'hero' | 'banner' | 'sections' | 'products' | 'location' | 'animations' | 'publish'
+    'business' | 'hero' | 'banner' | 'sections' | 'products' | 'blog' | 'location' | 'animations' | 'publish'
   >(() => {
     const param = searchParams.get('tab');
     if (param === 'design' || param === 'business') return 'business';
@@ -208,6 +213,7 @@ export const SubscribedWebsitePage: React.FC = () => {
     if (param === 'banner') return 'banner';
     if (param === 'sections') return 'sections';
     if (param === 'products') return 'products';
+    if (param === 'blog') return 'blog';
     if (param === 'settings' || param === 'location') return 'location';
     if (param === 'animations') return 'animations';
     if (param === 'publish') return 'publish';
@@ -290,6 +296,12 @@ export const SubscribedWebsitePage: React.FC = () => {
 
   const [editSections, setEditSections] = useState<WebsiteSectionConfig[]>([]);
   const [editLegacyItems, setEditLegacyItems] = useState<WebsiteProductItem[]>([]);
+  const [editBlogConfig, setEditBlogConfig] = useState<WebsiteBlogConfig>({
+    enabled: true,
+    title: '',
+    description: '',
+    coverImageUrl: '',
+  });
   const [updateRequestText, setUpdateRequestText] = useState('');
 
   // Hydrate editor from activeWebsite (preferring staged draftConfig when hasUnpublishedDraft is true)
@@ -384,12 +396,20 @@ export const SubscribedWebsitePage: React.FC = () => {
     setEditLegacyItems(
       (draft?.servicesOrProducts ?? site.servicesOrProducts ?? []).map((item) => ({ ...item }))
     );
+    const srcBlogConfig = draft?.blogConfig ?? site.blogConfig;
+    setEditBlogConfig({
+      enabled: srcBlogConfig?.enabled ?? true,
+      title: srcBlogConfig?.title || `${draft?.businessName ?? site.businessName ?? 'Business'} Blog`,
+      description: srcBlogConfig?.description || 'Stories, tips, and updates for our customers.',
+      coverImageUrl: srcBlogConfig?.coverImageUrl || '',
+    });
     setIsDirty(false);
   };
 
   useEffect(() => {
     if (activeWebsite) {
       hydrateEditorFromWebsite(activeWebsite, true);
+      void refreshBlogPosts(activeWebsite.id);
     }
   }, [activeWebsite?.id]);
 
@@ -471,6 +491,17 @@ export const SubscribedWebsitePage: React.FC = () => {
 
     return [...visibleDbMapped, ...remainingLegacy];
   }, [activeWebsite, websiteDbProducts, editLegacyItems]);
+
+  const activeWebsiteBlogPosts = useMemo(() => {
+    if (!activeWebsite) return [];
+    const fromCtx = blogPosts.filter((p) => p.websiteId === activeWebsite.id);
+    return fromCtx.length > 0 ? fromCtx : (activeWebsite.blogPosts || []);
+  }, [blogPosts, activeWebsite]);
+
+  const publishedWebsiteBlogPosts = useMemo(
+    () => activeWebsiteBlogPosts.filter((p) => p.status === 'published'),
+    [activeWebsiteBlogPosts]
+  );
 
   const markDirty = () => setIsDirty(true);
   const [heroUploadError, setHeroUploadError] = useState<string | null>(null);
@@ -559,12 +590,19 @@ export const SubscribedWebsitePage: React.FC = () => {
         primaryColor: editBrandColor,
       },
       servicesOrProducts: unifiedWebsiteProducts,
+      blogConfig: {
+        enabled: editBlogConfig.enabled,
+        title: editBlogConfig.title?.trim() || undefined,
+        description: editBlogConfig.description?.trim() || undefined,
+        coverImageUrl: editBlogConfig.coverImageUrl?.trim() || undefined,
+      },
+      blogPosts: publishedWebsiteBlogPosts,
     };
   };
 
   const handleUploadImage = async (
     file: File | undefined,
-    folder: 'logos' | 'heroes' | 'banners' | 'products' | 'sections',
+    folder: 'logos' | 'heroes' | 'banners' | 'products' | 'sections' | 'blog',
     key: string,
     onDone: (publicUrl: string) => void
   ) => {
@@ -695,6 +733,8 @@ export const SubscribedWebsitePage: React.FC = () => {
     editCustomLinks,
     editSections,
     editThemeSettings,
+    editBlogConfig,
+    publishedWebsiteBlogPosts,
     unifiedWebsiteProducts,
   ]);
 
@@ -913,6 +953,9 @@ export const SubscribedWebsitePage: React.FC = () => {
     } else if (type === 'location') {
       defaultTitle = 'Store & Office Location';
       defaultSub = 'Visit us during our regular business hours or get directions.';
+    } else if (type === 'blog') {
+      defaultTitle = editBlogConfig.title?.trim() || 'Stories & Updates';
+      defaultSub = editBlogConfig.description?.trim() || 'Read our latest news, product insights, and updates.';
     }
 
     setEditSections((prev) => [
@@ -1873,6 +1916,11 @@ export const SubscribedWebsitePage: React.FC = () => {
                 label: `Product Showcase (${unifiedWebsiteProducts.length})`,
                 icon: ShoppingBag,
               },
+              {
+                id: 'blog',
+                label: `Blog (${publishedWebsiteBlogPosts.length})`,
+                icon: BookOpen,
+              },
               { id: 'location', label: 'Contact & Map', icon: MapPin },
               { id: 'animations', label: 'Effects', icon: Activity },
               { id: 'publish', label: 'Publish', icon: Globe },
@@ -2668,7 +2716,7 @@ export const SubscribedWebsitePage: React.FC = () => {
 
                 {/* Add Section Buttons */}
                 <div className="flex flex-wrap gap-1.5">
-                  {(['highlights', 'testimonials', 'faq', 'banner', 'about', 'location'] as WebsiteSectionType[]).map(
+                  {(['highlights', 'testimonials', 'faq', 'banner', 'about', 'blog', 'location'] as WebsiteSectionType[]).map(
                     (type) => (
                       <button
                         key={type}
@@ -4213,6 +4261,157 @@ export const SubscribedWebsitePage: React.FC = () => {
                       />
                     </label>
                   </div>
+                </div>
+              </div>
+            )}
+
+            {/* TAB: BLOG & ARTICLES CONFIGURATION */}
+            {editorTab === 'blog' && (
+              <div className="space-y-4">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                      Blog &amp; Editorial Settings
+                    </h3>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      Optional Blog module shared on your existing storefront website. Navigation stays hidden until at least one article is published.
+                    </p>
+                  </div>
+                  <Link
+                    to="/dashboard/blog"
+                    className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs inline-flex items-center gap-1 shrink-0"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span>Write Posts</span>
+                  </Link>
+                </div>
+
+                <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-3">
+                  <label className="flex items-center justify-between gap-2 cursor-pointer">
+                    <div>
+                      <span className="text-xs font-bold text-slate-900 dark:text-white block">
+                        Enable Blog on Storefront
+                      </span>
+                      <span className="text-[11px] text-slate-500 block">
+                        Shows Blog link in navigation when published articles exist
+                      </span>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={editBlogConfig.enabled}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setEditBlogConfig((prev) => ({ ...prev, enabled: checked }));
+                        markDirty();
+                      }}
+                      className="w-4 h-4 accent-blue-600 rounded cursor-pointer"
+                    />
+                  </label>
+
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                      Blog Title / Name
+                    </label>
+                    <input
+                      type="text"
+                      value={editBlogConfig.title || ''}
+                      onChange={(e) => {
+                        setEditBlogConfig((prev) => ({ ...prev, title: e.target.value }));
+                        markDirty();
+                      }}
+                      placeholder={`${editBusinessName || 'Store'} Blog`}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                      Blog Description
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={editBlogConfig.description || ''}
+                      onChange={(e) => {
+                        setEditBlogConfig((prev) => ({ ...prev, description: e.target.value }));
+                        markDirty();
+                      }}
+                      placeholder="Stories, product guides, and announcements."
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs resize-none"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                      Blog Cover Image (Optional)
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={editBlogConfig.coverImageUrl || ''}
+                        onChange={(e) => {
+                          setEditBlogConfig((prev) => ({ ...prev, coverImageUrl: e.target.value }));
+                          markDirty();
+                        }}
+                        placeholder="https://..."
+                        className="flex-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs"
+                      />
+                      <label className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer shrink-0">
+                        {uploadingKey === 'blog-cover' ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600" />
+                        ) : (
+                          <Upload className="w-3.5 h-3.5 text-blue-600" />
+                        )}
+                        <span>Upload</span>
+                        <input
+                          type="file"
+                          accept="image/png,image/jpeg,image/webp,image/gif,image/avif"
+                          className="hidden"
+                          onChange={(e) =>
+                            void handleUploadImage(
+                              e.target.files?.[0],
+                              'blog',
+                              'blog-cover',
+                              (url) => {
+                                setEditBlogConfig((prev) => ({ ...prev, coverImageUrl: url }));
+                                markDirty();
+                              }
+                            )
+                          }
+                        />
+                      </label>
+                    </div>
+                    {editBlogConfig.coverImageUrl && (
+                      <div className="relative h-24 rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700">
+                        <img
+                          src={sanitizeImageUrl(editBlogConfig.coverImageUrl)}
+                          alt="Blog cover"
+                          className="w-full h-full object-cover"
+                        />
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <div className="p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-2">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-bold text-slate-800 dark:text-slate-200">
+                      Articles Summary
+                    </span>
+                    <span className="font-mono text-[11px] text-slate-500">
+                      {publishedWebsiteBlogPosts.length} published ·{' '}
+                      {Math.max(0, activeWebsiteBlogPosts.length - publishedWebsiteBlogPosts.length)} draft
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 leading-relaxed">
+                    Create, edit, publish, or keep posts as private drafts inside the Blog &amp; Articles manager. Draft articles never appear on your live website.
+                  </p>
+                  <Link
+                    to="/dashboard/blog"
+                    className="w-full min-h-[38px] px-3 py-2 rounded-lg bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 dark:hover:bg-slate-700 text-white font-semibold text-xs flex items-center justify-center gap-1.5"
+                  >
+                    <BookOpen className="w-3.5 h-3.5" />
+                    <span>Open Blog &amp; Article Manager</span>
+                  </Link>
                 </div>
               </div>
             )}

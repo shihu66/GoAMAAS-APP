@@ -17,6 +17,9 @@ import {
   ServicePricingCatalogEntry,
   WebsiteLifecycleAuditLog,
   WebsiteEditableFields,
+  WebsiteBlogPost,
+  WebsiteBlogPostDraftInput,
+  WebsiteBlogConfig,
   AdminPaymentApprovalRpcResult,
   AdminWebsiteDeleteResult,
   AdminStorageCleanupRetryResult,
@@ -42,6 +45,7 @@ import {
   embedPublicStorefrontMetaInConfig,
   extractOrderMetadataFromItems,
   extractPublicStorefrontMeta,
+  normalizeWebsiteBlogConfig,
 } from './storefrontSync';
 
 export const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -3223,7 +3227,7 @@ export function classifyWebsiteStorageUploadError(
 
 export async function uploadWebsiteAssetToStorage(params: {
   file: File;
-  folder: 'logos' | 'heroes' | 'banners' | 'products' | 'sections';
+  folder: 'logos' | 'heroes' | 'banners' | 'products' | 'sections' | 'blog';
   websiteId?: string;
   storeId?: string;
 }): Promise<{ publicUrl: string | null; storagePath?: string; usedCompactFallback?: boolean; error: Error | null }> {
@@ -3580,6 +3584,8 @@ export function mapDatabaseRowToSubscribedWebsite(row: any): SubscribedWebsite {
     customLinks: storefrontMeta.customLinks || [],
     sections: storefrontMeta.sections,
     themeSettings: storefrontMeta.themeSettings,
+    blogConfig: storefrontMeta.blogConfig || config.blogConfig,
+    blogPosts: storefrontMeta.blogPosts || config.blogPosts || [],
     hasUnpublishedDraft: hasDraft,
     draftConfig: hasDraft ? draftRaw : undefined,
     planName: row.plan_tier || 'GoAMAAS Website',
@@ -3878,10 +3884,27 @@ function isPublicSitePayloadActiveAndUnexpired(site: Record<string, any> | null 
   return { allowed, expired };
 }
 
-function normalizeResolvedPublicSitePayload(rawSite: Record<string, any>): Record<string, any> {
+export function normalizeResolvedPublicSitePayload(rawSite: Record<string, any>): Record<string, any> {
   const storefrontMeta = extractPublicStorefrontMeta(rawSite);
   const rawItems = Array.isArray(rawSite.servicesOrProducts) ? rawSite.servicesOrProducts : [];
   const visibleItems = rawItems.filter((item: any) => item && item.isVisible !== false);
+  const rawBlogPosts = Array.isArray(rawSite.blogPosts)
+    ? rawSite.blogPosts
+    : Array.isArray(rawSite.blog_posts)
+    ? rawSite.blog_posts
+    : Array.isArray(storefrontMeta.blogPosts)
+    ? storefrontMeta.blogPosts
+    : [];
+  const publishedBlogPosts = rawBlogPosts
+    .map((p: any) => {
+      if (!p || typeof p !== 'object') return null;
+      if ('website_id' in p || 'cover_image_url' in p || 'published_at' in p || !('websiteId' in p)) {
+        return mapDatabaseRowToWebsiteBlogPost(p);
+      }
+      return p;
+    })
+    .filter((p: any) => p && p.status === 'published');
+  const rawBlogConfig = rawSite.blogConfig || rawSite.blog_config || storefrontMeta.blogConfig;
   return {
     ...rawSite,
     heroImageUrl: storefrontMeta.heroImageUrl || undefined,
@@ -3900,6 +3923,8 @@ function normalizeResolvedPublicSitePayload(rawSite: Record<string, any>): Recor
     customLinks: storefrontMeta.customLinks || [],
     sections: storefrontMeta.sections,
     themeSettings: storefrontMeta.themeSettings,
+    blogConfig: rawBlogConfig ? normalizeWebsiteBlogConfig(rawBlogConfig) : undefined,
+    blogPosts: publishedBlogPosts,
     servicesOrProducts: visibleItems,
   };
 }
@@ -3971,7 +3996,24 @@ export async function fetchPublishedWebsiteBySubdomain(
         if (!check.allowed) {
           return { data: null, error: null, notFound: true, expired: check.expired };
         }
-        return { data: normalizeResolvedPublicSitePayload(res.site), error: null };
+        const normalized = normalizeResolvedPublicSitePayload(res.site);
+        // Enrich with published posts from website_blog_posts table if UUID id is present
+        if (normalized.id && UUID_REGEX.test(String(normalized.id))) {
+          try {
+            const { data: pubBlogRows, error: pubBlogErr } = await supabase
+              .from('website_blog_posts')
+              .select('id,website_id,title,slug,excerpt,content,cover_image_url,category,status,published_at,author_name,created_at,updated_at')
+              .eq('website_id', normalized.id)
+              .eq('status', 'published')
+              .order('created_at', { ascending: false });
+            if (!pubBlogErr && Array.isArray(pubBlogRows)) {
+              normalized.blogPosts = pubBlogRows.map(mapDatabaseRowToWebsiteBlogPost);
+            }
+          } catch {
+            // Keep metadata-hydrated blogPosts on fallback
+          }
+        }
+        return { data: normalized, error: null };
       }
     }
 
@@ -4121,6 +4163,8 @@ export async function updateClientWebsiteInDb(
       ...(updates.logoUrl !== undefined && { logoUrl: updates.logoUrl }),
       ...(updates.templateId !== undefined && { templateId: updates.templateId }),
       ...(updates.templateName !== undefined && { templateName: updates.templateName }),
+      ...(updates.blogConfig !== undefined && { blogConfig: updates.blogConfig }),
+      ...(updates.blogPosts !== undefined && { blogPosts: updates.blogPosts }),
     };
 
     const isCurrentlyLive = current.deployment_status === 'live';
@@ -4268,6 +4312,158 @@ export async function cancelClientWebsiteSubscriptionInDb(
       message: 'Failed to cancel website subscription',
       error: err instanceof Error ? err : new Error('Cancellation operation failed'),
     };
+  }
+}
+
+// ==============================================================================
+// Website Blog Posts API (Database-First Multi-Tenant Integration)
+// ==============================================================================
+
+export function mapDatabaseRowToWebsiteBlogPost(row: any): WebsiteBlogPost {
+  return {
+    id: row.id,
+    websiteId: row.website_id,
+    storeId: row.store_id || undefined,
+    title: row.title || '',
+    slug: row.slug || '',
+    excerpt: row.excerpt || undefined,
+    content: row.content || '',
+    coverImageUrl: row.cover_image_url || undefined,
+    category: row.category || undefined,
+    status: (row.status as WebsiteBlogPost['status']) || 'draft',
+    publishedAt: row.published_at ? new Date(row.published_at).toISOString() : undefined,
+    authorName: row.author_name || undefined,
+    createdAt: row.created_at ? new Date(row.created_at).toISOString() : new Date().toISOString(),
+    updatedAt: row.updated_at ? new Date(row.updated_at).toISOString() : new Date().toISOString(),
+  };
+}
+
+export async function fetchWebsiteBlogPostsFromDb(
+  websiteId: string
+): Promise<{ data: WebsiteBlogPost[] | null; error: Error | null }> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { data: null, error: null };
+  }
+  try {
+    const { data, error } = await supabase
+      .from('website_blog_posts')
+      .select('*')
+      .eq('website_id', websiteId)
+      .order('created_at', { ascending: false });
+
+    if (error) {
+      return { data: null, error };
+    }
+    return { data: (data || []).map(mapDatabaseRowToWebsiteBlogPost), error: null };
+  } catch (err: unknown) {
+    return { data: null, error: err instanceof Error ? err : new Error('Failed to fetch blog posts') };
+  }
+}
+
+export async function createWebsiteBlogPostInDb(
+  input: WebsiteBlogPostDraftInput
+): Promise<{ data: WebsiteBlogPost | null; error: Error | null }> {
+  if (!isSupabaseConfigured || !supabase) {
+    const now = new Date().toISOString();
+    const localPost: WebsiteBlogPost = {
+      id: `local-post-${Date.now()}`,
+      ...input,
+      createdAt: now,
+      updatedAt: now,
+    };
+    return { data: localPost, error: null };
+  }
+  try {
+    const payload: Record<string, any> = {
+      website_id: input.websiteId,
+      title: input.title,
+      slug: input.slug,
+      content: input.content,
+      status: input.status || 'draft',
+    };
+    if (input.storeId) payload.store_id = input.storeId;
+    if (input.excerpt !== undefined) payload.excerpt = input.excerpt;
+    if (input.coverImageUrl !== undefined) payload.cover_image_url = input.coverImageUrl;
+    if (input.category !== undefined) payload.category = input.category;
+    if (input.authorName !== undefined) payload.author_name = input.authorName;
+    if (input.publishedAt !== undefined) payload.published_at = input.publishedAt;
+    else if (input.status === 'published') payload.published_at = new Date().toISOString();
+
+    const { data, error } = await supabase
+      .from('website_blog_posts')
+      .insert(payload)
+      .select('*')
+      .single();
+
+    if (error) {
+      return { data: null, error };
+    }
+    return { data: mapDatabaseRowToWebsiteBlogPost(data), error: null };
+  } catch (err: unknown) {
+    return { data: null, error: err instanceof Error ? err : new Error('Failed to create blog post') };
+  }
+}
+
+export async function updateWebsiteBlogPostInDb(
+  postId: string,
+  updates: Partial<WebsiteBlogPostDraftInput>
+): Promise<{ data: WebsiteBlogPost | null; error: Error | null }> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { data: null, error: null };
+  }
+  try {
+    const payload: Record<string, any> = {
+      updated_at: new Date().toISOString(),
+    };
+    if (updates.title !== undefined) payload.title = updates.title;
+    if (updates.slug !== undefined) payload.slug = updates.slug;
+    if (updates.excerpt !== undefined) payload.excerpt = updates.excerpt;
+    if (updates.content !== undefined) payload.content = updates.content;
+    if (updates.coverImageUrl !== undefined) payload.cover_image_url = updates.coverImageUrl;
+    if (updates.category !== undefined) payload.category = updates.category;
+    if (updates.status !== undefined) {
+      payload.status = updates.status;
+      if (updates.status === 'published' && !updates.publishedAt) {
+        payload.published_at = new Date().toISOString();
+      }
+    }
+    if (updates.publishedAt !== undefined) payload.published_at = updates.publishedAt;
+    if (updates.authorName !== undefined) payload.author_name = updates.authorName;
+
+    const { data, error } = await supabase
+      .from('website_blog_posts')
+      .update(payload)
+      .eq('id', postId)
+      .select('*')
+      .single();
+
+    if (error) {
+      return { data: null, error };
+    }
+    return { data: mapDatabaseRowToWebsiteBlogPost(data), error: null };
+  } catch (err: unknown) {
+    return { data: null, error: err instanceof Error ? err : new Error('Failed to update blog post') };
+  }
+}
+
+export async function deleteWebsiteBlogPostInDb(
+  postId: string
+): Promise<{ success: boolean; error: Error | null }> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { success: true, error: null };
+  }
+  try {
+    const { error } = await supabase
+      .from('website_blog_posts')
+      .delete()
+      .eq('id', postId);
+
+    if (error) {
+      return { success: false, error };
+    }
+    return { success: true, error: null };
+  } catch (err: unknown) {
+    return { success: false, error: err instanceof Error ? err : new Error('Failed to delete blog post') };
   }
 }
 

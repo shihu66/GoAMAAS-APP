@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { useParams, useSearchParams, Link, useNavigate } from 'react-router-dom';
+import React, { useEffect, useState, useMemo } from 'react';
+import { useParams, useSearchParams, useLocation, Link, useNavigate } from 'react-router-dom';
 import { useApp } from '../../context/AppContext';
 import { SubscribedWebsite } from '../../types';
 import {
@@ -19,8 +19,12 @@ import { ToastContainer } from '../../components/ui/Toast';
 import { Globe, ArrowLeft, Loader2, Sparkles } from 'lucide-react';
 
 export const PublicTenantWebsitePage: React.FC = () => {
-  const { subdomain: paramSubdomain } = useParams<{ subdomain?: string }>();
+  const { subdomain: paramSubdomain, slug: paramBlogSlug } = useParams<{
+    subdomain?: string;
+    slug?: string;
+  }>();
   const [searchParams, setSearchParams] = useSearchParams();
+  const location = useLocation();
   const navigate = useNavigate();
   const {
     user,
@@ -56,6 +60,57 @@ export const PublicTenantWebsitePage: React.FC = () => {
     }
     return null;
   })();
+
+  // Determine base path prefix and Blog subroute mode (/blog or /blog/:slug)
+  const { basePath, blogViewMode, blogPostSlug } = useMemo(() => {
+    const path = location.pathname;
+    const tenantHost = isTenantSubdomainHost();
+
+    let resolvedBase = '';
+    let remainder = path;
+
+    if (!tenantHost && resolvedSubdomain) {
+      const prefixes = [
+        `/s/${paramSubdomain || resolvedSubdomain}`,
+        `/sites/${paramSubdomain || resolvedSubdomain}`,
+        `/site/${paramSubdomain || resolvedSubdomain}`,
+      ];
+      const matched = prefixes.find(
+        (pref) => path === pref || path.startsWith(`${pref}/`)
+      );
+      resolvedBase = matched || `/s/${resolvedSubdomain}`;
+      remainder = path.slice(resolvedBase.length) || '/';
+    }
+
+    const cleanRemainder = remainder.replace(/\/+$/, '') || '/';
+    if (cleanRemainder === '/blog') {
+      return {
+        basePath: resolvedBase,
+        blogViewMode: 'listing' as const,
+        blogPostSlug: null,
+      };
+    }
+    if (cleanRemainder.startsWith('/blog/')) {
+      const slugVal = paramBlogSlug || cleanRemainder.slice('/blog/'.length);
+      let decodedSlug = slugVal;
+      try {
+        decodedSlug = decodeURIComponent(slugVal);
+      } catch {
+        decodedSlug = slugVal;
+      }
+      return {
+        basePath: resolvedBase,
+        blogViewMode: 'post' as const,
+        blogPostSlug: decodedSlug,
+      };
+    }
+
+    return {
+      basePath: resolvedBase,
+      blogViewMode: 'home' as const,
+      blogPostSlug: null,
+    };
+  }, [location.pathname, paramSubdomain, paramBlogSlug, resolvedSubdomain]);
 
   // Track current Supabase JWT access token for authenticated customer portal API calls
   useEffect(() => {
@@ -111,9 +166,20 @@ export const PublicTenantWebsitePage: React.FC = () => {
       setSite(validLiveSite);
       setLoading(false);
       if (typeof document !== 'undefined') {
-        document.title = validLiveSite?.businessName
-          ? `${validLiveSite.businessName} — Official Storefront`
-          : 'Storefront Unavailable — GoAMAAS';
+        if (!validLiveSite?.businessName) {
+          document.title = 'Storefront Unavailable — GoAMAAS';
+        } else if (blogViewMode === 'listing') {
+          document.title = `${validLiveSite.blogConfig?.title || 'Blog'} — ${validLiveSite.businessName}`;
+        } else if (blogViewMode === 'post' && blogPostSlug) {
+          const matchedPub = (validLiveSite.blogPosts || []).find(
+            (p) => p.status === 'published' && p.slug.toLowerCase() === blogPostSlug.toLowerCase()
+          );
+          document.title = matchedPub
+            ? `${matchedPub.title} — ${validLiveSite.businessName}`
+            : `Article Not Found — ${validLiveSite.businessName}`;
+        } else {
+          document.title = `${validLiveSite.businessName} — Official Storefront`;
+        }
       }
     };
     void loadSite();
@@ -121,7 +187,7 @@ export const PublicTenantWebsitePage: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [resolvedSubdomain, subscribedWebsites]);
+  }, [resolvedSubdomain, subscribedWebsites, blogViewMode, blogPostSlug]);
 
   const handleCustomerGoogleSignIn = async (tab?: CustomerPortalTab | 'cart') => {
     const sub = site?.subdomain || resolvedSubdomain || '';
@@ -230,6 +296,29 @@ export const PublicTenantWebsitePage: React.FC = () => {
         customerAccessToken={accessToken}
         initialPortalParam={initialPortalParam}
         initialOrderParam={initialOrderParam}
+        blogViewMode={blogViewMode}
+        blogPostSlug={blogPostSlug}
+        onNavigateBlog={(slug) => {
+          const target = slug
+            ? `${basePath}/blog/${encodeURIComponent(slug)}`
+            : `${basePath}/blog`;
+          navigate(target);
+          if (typeof window !== 'undefined') {
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }
+        }}
+        onNavigateStoreHome={(anchor) => {
+          const homeUrl = `${basePath || '/'}${anchor || ''}`;
+          navigate(homeUrl);
+          if (!anchor && typeof window !== 'undefined') {
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          } else if (anchor && typeof document !== 'undefined') {
+            setTimeout(() => {
+              const id = anchor.replace(/^#/, '');
+              document.getElementById(id)?.scrollIntoView({ behavior: 'smooth' });
+            }, 60);
+          }
+        }}
         onCustomerGoogleSignIn={handleCustomerGoogleSignIn}
         onCustomerSignOut={async () => {
           await logout();

@@ -783,6 +783,7 @@ export interface TranslationDictionary {
       landingPages: string;
       automations: string;
       webRequests: string;
+      blog: string;
       more: string;
       mainGroup: string;
       workspaceGroup: string;
@@ -2456,6 +2457,7 @@ export const TRANSLATIONS: Record<Language, TranslationDictionary> = {
         landingPages: 'Page Builder',
         automations: 'Automations',
         webRequests: 'Custom Site Request',
+        blog: 'Blog & Articles',
         more: 'More',
         mainGroup: 'Workspace',
         workspaceGroup: 'Account & Tools',
@@ -4160,6 +4162,7 @@ export const TRANSLATIONS: Record<Language, TranslationDictionary> = {
         landingPages: 'পেজ বিল্ডার',
         automations: 'অটোমেশন',
         webRequests: 'কাস্টম সাইট রিকোয়েস্ট',
+        blog: 'ব্লগ ও আর্টিকেল',
         more: 'আরও',
         mainGroup: 'ওয়ার্কস্পেস',
         workspaceGroup: 'অ্যাকাউন্ট ও টুলস',

@@ -357,7 +357,8 @@ export type WebsiteSectionType =
   | 'testimonials'
   | 'faq'
   | 'contact'
-  | 'location';
+  | 'location'
+  | 'blog';
 
 export interface WebsiteSectionItem {
   id: string;
@@ -505,6 +506,8 @@ export interface WebsiteEditableFields {
   sections?: WebsiteSectionConfig[];
   themeSettings?: WebsiteThemeSettings;
   customDomain?: string;
+  blogConfig?: WebsiteBlogConfig;
+  blogPosts?: WebsiteBlogPost[];
 }
 
 export interface SubscribedWebsite {
@@ -551,6 +554,8 @@ export interface SubscribedWebsite {
   customLinks?: WebsiteCustomLink[];
   sections?: WebsiteSectionConfig[];
   themeSettings?: WebsiteThemeSettings;
+  blogConfig?: WebsiteBlogConfig;
+  blogPosts?: WebsiteBlogPost[];
   hasUnpublishedDraft?: boolean;
   draftConfig?: WebsiteEditableFields;
   planName: string; // 'GoAMAAS Website'
@@ -612,6 +617,8 @@ export interface CreateSubscribedWebsiteInput {
   customLinks?: WebsiteCustomLink[];
   sections?: WebsiteSectionConfig[];
   themeSettings?: WebsiteThemeSettings;
+  blogConfig?: WebsiteBlogConfig;
+  blogPosts?: WebsiteBlogPost[];
 }
 
 export interface WebsiteSubscriptionPlanConfig {
@@ -899,3 +906,34 @@ export interface VerifiedPaymentReceipt {
   statusLabel: 'PAID / APPROVED';
 }
 
+export type WebsiteBlogPostStatus = 'published' | 'draft';
+
+export interface WebsiteBlogConfig {
+  enabled: boolean;
+  title?: string;
+  description?: string;
+  coverImageUrl?: string;
+}
+
+export interface WebsiteBlogPost {
+  id: string;
+  websiteId: string;
+  storeId?: string;
+  title: string;
+  slug: string;
+  excerpt?: string;
+  content: string;
+  coverImageUrl?: string;
+  category?: string;
+  status: WebsiteBlogPostStatus;
+  publishedAt?: string;
+  authorName?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type WebsiteBlogPostDraftInput = Omit<WebsiteBlogPost, 'id' | 'createdAt' | 'updatedAt'>;
+
+// Blog type aliases for convenience and backwards compatibility
+export type BlogPost = WebsiteBlogPost;
+export type BlogSettings = WebsiteBlogConfig;

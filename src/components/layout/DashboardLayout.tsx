@@ -31,6 +31,7 @@ import {
   Store as StoreIcon,
   MoreHorizontal,
   ArrowUpRight,
+  BookOpen,
 } from 'lucide-react';
 import { ToastContainer } from '../ui/Toast';
 
@@ -143,6 +144,7 @@ export const DashboardLayout: React.FC = () => {
 
   const extraToolItems = useMemo(
     () => [
+      { label: navText.blog, path: '/dashboard/blog', icon: BookOpen },
       { label: navText.landingPages, path: '/dashboard/landing-pages', icon: Layers },
       { label: navText.automations, path: '/dashboard/automations', icon: Bot },
       { label: navText.webRequests, path: '/dashboard/website-requests', icon: Sparkles },

@@ -371,6 +371,17 @@ export default async function handler(req: RequestWithQuery, res: ServerResponse
             ? site.servicesOrProducts.filter((item: any) => item && item.isVisible !== false)
             : [],
           socialLinks: cleanSocialLinks,
+          blogConfig:
+            site.blogConfig && typeof site.blogConfig === 'object'
+              ? site.blogConfig
+              : meta.blogConfig && typeof meta.blogConfig === 'object'
+              ? meta.blogConfig
+              : undefined,
+          blogPosts: Array.isArray(site.blogPosts)
+            ? site.blogPosts.filter((p: any) => p && p.status === 'published')
+            : Array.isArray(meta.blogPosts)
+            ? meta.blogPosts.filter((p: any) => p && p.status === 'published')
+            : [],
         };
 
         // Optional read-only server enrichment using SUPABASE_SERVICE_ROLE_KEY (for 20261029 slim RPC + live stock)
@@ -627,12 +638,53 @@ export default async function handler(req: RequestWithQuery, res: ServerResponse
                   })
                   .sort((a: any, b: any) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
 
+                const rowBlogConfig =
+                  rowConfig.blogConfig && typeof rowConfig.blogConfig === 'object'
+                    ? rowConfig.blogConfig
+                    : hydratedSite.blogConfig;
+                let liveBlogPosts: any[] = Array.isArray(rowConfig.blogPosts)
+                  ? rowConfig.blogPosts.filter((p: any) => p && p.status === 'published')
+                  : hydratedSite.blogPosts || [];
+
+                if (uuidRe.test(resolvedWebsiteId)) {
+                  try {
+                    const blogResp = await fetch(
+                      `${supabaseUrl}/rest/v1/website_blog_posts?website_id=eq.${encodeURIComponent(resolvedWebsiteId)}&status=eq.published&order=created_at.desc&select=id,website_id,title,slug,excerpt,content,cover_image_url,category,status,published_at,author_name,created_at,updated_at`,
+                      { method: 'GET', headers: adminHeaders }
+                    );
+                    if (blogResp.ok) {
+                      const dbPosts = (await blogResp.json()) as any[];
+                      if (Array.isArray(dbPosts)) {
+                        liveBlogPosts = dbPosts.map((p) => ({
+                          id: p.id,
+                          websiteId: p.website_id,
+                          title: p.title,
+                          slug: p.slug,
+                          excerpt: p.excerpt,
+                          content: p.content,
+                          coverImageUrl: p.cover_image_url,
+                          category: p.category,
+                          status: p.status,
+                          publishedAt: p.published_at,
+                          authorName: p.author_name,
+                          createdAt: p.created_at,
+                          updatedAt: p.updated_at,
+                        }));
+                      }
+                    }
+                  } catch {
+                    // Graceful fallback to config posts
+                  }
+                }
+
                 const { store_id: _droppedStoreId, storeId: _droppedCamelStoreId, ...cleanHydrated } = hydratedSite;
                 hydratedSite = {
                   ...cleanHydrated,
                   ...(uuidRe.test(resolvedWebsiteId) ? { id: resolvedWebsiteId } : {}),
                   ...(uuidRe.test(resolvedStoreId) ? { storeId: resolvedStoreId } : {}),
                   servicesOrProducts: enrichedItems,
+                  ...(rowBlogConfig ? { blogConfig: rowBlogConfig } : {}),
+                  blogPosts: liveBlogPosts,
                 };
               }
             }
