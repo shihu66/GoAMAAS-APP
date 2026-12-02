@@ -3,6 +3,7 @@ import { useApp } from '../../context/AppContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { WebsiteBlogPost, WebsiteBlogConfig, WebsiteBlogPostDraftInput } from '../../types';
 import { slugifyBlogTitle } from '../../lib/storefrontSync';
+import { isPlatformAdminAccountEmail } from '../../lib/paymentWorkflow';
 import {
   BookOpen,
   Plus,
@@ -23,6 +24,7 @@ import {
 
 export const BlogPage: React.FC = () => {
   const {
+    user,
     subscribedWebsites,
     blogPosts,
     isBlogLoading,
@@ -48,6 +50,15 @@ export const BlogPage: React.FC = () => {
   const activeWebsite = useMemo(() => {
     return subscribedWebsites.find((w) => w.id === selectedWebsiteId) || subscribedWebsites[0] || null;
   }, [subscribedWebsites, selectedWebsiteId]);
+
+  const isAdminSession = Boolean(user && isPlatformAdminAccountEmail(user.email));
+  const isOwnerMismatch = Boolean(
+    activeWebsite &&
+      user?.id &&
+      activeWebsite.userId &&
+      user.id.trim().toLowerCase() !== activeWebsite.userId.trim().toLowerCase()
+  );
+  const hasSessionMismatch = Boolean(isAdminSession || isOwnerMismatch);
 
   useEffect(() => {
     if (activeWebsite?.id) {
@@ -377,6 +388,25 @@ export const BlogPage: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {hasSessionMismatch && activeWebsite && (
+        <div className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-amber-950 dark:text-amber-200 text-xs flex items-start gap-3">
+          <AlertCircle className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+          <div className="space-y-1">
+            <span className="font-bold text-sm block">
+              {isAdminSession
+                ? 'Platform Administrator Session Detected'
+                : 'Active Account Session Mismatch'}
+            </span>
+            <p className="leading-relaxed text-amber-900 dark:text-amber-200/90">
+              You are signed in as <strong>{user?.email || 'an administrator'}</strong>, but <strong>{activeWebsite.businessName}</strong> ({activeWebsite.subdomain}.amaas.xyz) belongs to merchant account <strong>{activeWebsite.ownerName || 'the store owner'}</strong>.
+            </p>
+            <p className="text-[11px] text-amber-800 dark:text-amber-300">
+              To create, edit, or publish blog posts for this website, please sign in with the merchant owner&apos;s Google account in an Incognito/Private window or a separate browser profile.
+            </p>
+          </div>
+        </div>
+      )}
 
       {/* Website Context Banner & Metric Badges */}
       <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
@@ -726,6 +756,17 @@ export const BlogPage: React.FC = () => {
                 <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300 flex items-center gap-2">
                   <AlertCircle className="w-4 h-4 shrink-0" />
                   <span>{formError}</span>
+                </div>
+              )}
+              {hasSessionMismatch && (
+                <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800/80 text-amber-950 dark:text-amber-200 text-xs flex items-start gap-2.5">
+                  <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <div className="space-y-0.5">
+                    <span className="font-semibold block">Account Ownership Notice</span>
+                    <p className="text-[11px] leading-relaxed">
+                      Your active session (<strong>{user?.email || 'admin'}</strong>) does not match the website owner ({activeWebsite?.ownerName || 'Merchant'}). Post publishing will be rejected by database security policies unless signed into the merchant owner&apos;s account.
+                    </p>
+                  </div>
                 </div>
               )}
               {editorTab === 'preview' ? (
