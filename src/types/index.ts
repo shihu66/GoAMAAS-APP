@@ -910,6 +910,7 @@ export type WebsiteBlogPostStatus = 'published' | 'draft';
 
 export interface WebsiteBlogConfig {
   enabled: boolean;
+  explicitlyDisabled?: boolean;
   title?: string;
   description?: string;
   coverImageUrl?: string;

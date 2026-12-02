@@ -4,6 +4,7 @@ import {
   Product,
   ProductCatalogMetaEntry,
   SubscribedWebsite,
+  WebsiteBlogConfig,
   WebsiteCustomLink,
   WebsiteProductItem,
   WebsiteSectionConfig,
@@ -139,6 +140,21 @@ export function slugifyBlogTitle(title: string): string {
     .replace(/^-+|-+$/g, '') || `post-${Date.now()}`;
 }
 
+export function isUntouchedDisabledBlogConfig(raw: any): boolean {
+  if (!raw || typeof raw !== 'object') return false;
+  if (raw.enabled !== false) return false;
+  if (raw.explicitlyDisabled === true || raw.explicitly_disabled === true) return false;
+  const title = typeof raw.title === 'string' ? raw.title.trim() : '';
+  const desc = typeof raw.description === 'string' ? raw.description.trim() : '';
+  const coverRaw =
+    typeof raw.coverImageUrl === 'string'
+      ? raw.coverImageUrl.trim()
+      : typeof raw.cover_image_url === 'string'
+      ? raw.cover_image_url.trim()
+      : '';
+  return (!title || title === 'Our Blog') && !desc && !coverRaw;
+}
+
 export function normalizeWebsiteBlogConfig(raw?: any): SubscribedWebsite['blogConfig'] {
   if (!raw || typeof raw !== 'object') {
     return { enabled: false, title: 'Our Blog', description: 'Latest news, updates and articles.' };
@@ -148,12 +164,41 @@ export function normalizeWebsiteBlogConfig(raw?: any): SubscribedWebsite['blogCo
     : typeof raw.cover_image_url === 'string'
     ? raw.cover_image_url
     : '';
+  const explicitlyDisabled =
+    raw.enabled === false &&
+    (raw.explicitlyDisabled === true || raw.explicitly_disabled === true);
   return {
     enabled: Boolean(raw.enabled),
+    ...(explicitlyDisabled ? { explicitlyDisabled: true } : {}),
     title: typeof raw.title === 'string' && raw.title.trim() ? raw.title.trim() : 'Our Blog',
     description: typeof raw.description === 'string' ? raw.description.trim() : '',
     coverImageUrl: coverUrlRaw.trim() || undefined,
   };
+}
+
+export function resolveEffectiveStorefrontBlogConfig(
+  candidates: Array<any>,
+  publishedPostsCount: number,
+  fallbackTitle = 'Our Blog'
+): WebsiteBlogConfig | undefined {
+  for (const candidate of candidates) {
+    if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) continue;
+    if (publishedPostsCount > 0 && isUntouchedDisabledBlogConfig(candidate)) {
+      continue;
+    }
+    return normalizeWebsiteBlogConfig(candidate);
+  }
+  if (publishedPostsCount > 0) {
+    return {
+      enabled: true,
+      title: fallbackTitle,
+      description: 'Latest news, updates and articles.',
+    };
+  }
+  const firstCandidate = candidates.find(
+    (c) => c && typeof c === 'object' && !Array.isArray(c)
+  );
+  return firstCandidate ? normalizeWebsiteBlogConfig(firstCandidate) : undefined;
 }
 
 export interface PublicStorefrontMetaEnvelope {
@@ -216,7 +261,7 @@ export function embedPublicStorefrontMetaInConfig(
     ? existingMeta.blogPosts
     : undefined;
   const resolvedMetaBlogPosts = Array.isArray(rawBlogPostsSource)
-    ? rawBlogPostsSource.filter((p: any) => p && p.status === 'published')
+    ? rawBlogPostsSource.filter((p: any) => p && String(p.status || '').trim().toLowerCase() === 'published')
     : undefined;
 
   const meta: PublicStorefrontMetaEnvelope = {
@@ -370,7 +415,7 @@ export function extractPublicStorefrontMeta(raw: Record<string, any> | null | un
     customDomain: pickStr('customDomain'),
     nicheLabel: pickStr('nicheLabel'),
     blogConfig,
-    blogPosts: blogPosts.filter((p: any) => p && p.status === 'published'),
+    blogPosts: blogPosts.filter((p: any) => p && String(p.status || '').trim().toLowerCase() === 'published'),
   };
 }
 

@@ -177,11 +177,13 @@ import {
   buildWebsiteProductItemFromProduct,
   extractPublicStorefrontMeta,
   getEffectiveProductUnitPrice,
+  isUntouchedDisabledBlogConfig,
   mergeStoreProductsWithWebsites,
   normalizeCustomerPhone,
   normalizeWebsiteBlogConfig,
   phonesMatch,
   removeProductFromWebsiteCatalog,
+  resolveEffectiveStorefrontBlogConfig,
   upsertProductIntoWebsiteCatalog,
   validatePublicCustomerInquiryInput,
   validatePublicCustomerOrderInput,
@@ -3866,17 +3868,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const targetWebsiteId = input.websiteId;
         if (targetWebsiteId) {
           const sitePostsPublished = nextAllPosts.filter(
-            (p) => p.websiteId === targetWebsiteId && p.status === 'published'
+            (p) =>
+              p.websiteId === targetWebsiteId &&
+              String(p.status || '').trim().toLowerCase() === 'published'
           );
           const existingSite = subscribedWebsites.find((s) => s.id === targetWebsiteId);
-          const defaultBlogConfig =
-            data.status === 'published' && !existingSite?.blogConfig
-              ? {
-                  enabled: true,
-                  title: `${existingSite?.businessName || 'Our'} Blog`,
-                  description: 'Latest news, updates and articles.',
-                }
-              : undefined;
+          const isPostPublished =
+            String(data.status || '').trim().toLowerCase() === 'published';
+          const shouldAutoEnableBlog =
+            isPostPublished &&
+            !existingSite?.blogConfig?.explicitlyDisabled &&
+            (!existingSite?.blogConfig || isUntouchedDisabledBlogConfig(existingSite.blogConfig));
+          const defaultBlogConfig = shouldAutoEnableBlog
+            ? {
+                enabled: true,
+                title: `${existingSite?.businessName || 'Our'} Blog`,
+                description: 'Latest news, updates and articles.',
+              }
+            : undefined;
 
           setSubscribedWebsites((prevSites) =>
             prevSites.map((s) =>
@@ -3940,17 +3949,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const targetWebsiteId = updatedPost.websiteId;
         if (targetWebsiteId) {
           const sitePostsPublished = nextAllPosts.filter(
-            (p) => p.websiteId === targetWebsiteId && p.status === 'published'
+            (p) =>
+              p.websiteId === targetWebsiteId &&
+              String(p.status || '').trim().toLowerCase() === 'published'
           );
           const existingSite = subscribedWebsites.find((s) => s.id === targetWebsiteId);
-          const defaultBlogConfig =
-            updatedPost.status === 'published' && !existingSite?.blogConfig
-              ? {
-                  enabled: true,
-                  title: `${existingSite?.businessName || 'Our'} Blog`,
-                  description: 'Latest news, updates and articles.',
-                }
-              : undefined;
+          const isPostPublished =
+            String(updatedPost.status || '').trim().toLowerCase() === 'published';
+          const shouldAutoEnableBlog =
+            isPostPublished &&
+            !existingSite?.blogConfig?.explicitlyDisabled &&
+            (!existingSite?.blogConfig || isUntouchedDisabledBlogConfig(existingSite.blogConfig));
+          const defaultBlogConfig = shouldAutoEnableBlog
+            ? {
+                enabled: true,
+                title: `${existingSite?.businessName || 'Our'} Blog`,
+                description: 'Latest news, updates and articles.',
+              }
+            : undefined;
 
           setSubscribedWebsites((prevSites) =>
             prevSites.map((s) =>
@@ -4782,24 +4798,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             : data
         );
         const resolvedBlogPosts: WebsiteBlogPost[] = Array.isArray(data.blogPosts)
-          ? data.blogPosts.filter((p: any) => p && p.status === 'published')
+          ? data.blogPosts.filter(
+              (p: any) => p && String(p.status || '').trim().toLowerCase() === 'published'
+            )
           : Array.isArray(storefrontMeta.blogPosts)
-          ? storefrontMeta.blogPosts.filter((p: any) => p && p.status === 'published')
+          ? storefrontMeta.blogPosts.filter(
+              (p: any) => p && String(p.status || '').trim().toLowerCase() === 'published'
+            )
           : [];
-        const rawResolvedBlogConfig =
-          data.blogConfig ||
-          data.blog_config ||
-          storefrontMeta.blogConfig ||
-          data.config?.blogConfig;
-        const resolvedBlogConfig = rawResolvedBlogConfig
-          ? normalizeWebsiteBlogConfig(rawResolvedBlogConfig)
-          : resolvedBlogPosts.length > 0
-          ? {
-              enabled: true,
-              title: `${data.businessName || data.business_name || 'Our'} Blog`,
-              description: 'Latest news, updates and articles.',
-            }
-          : undefined;
+        const resolvedBlogConfig = resolveEffectiveStorefrontBlogConfig(
+          [
+            data.blogConfig,
+            data.blog_config,
+            storefrontMeta.blogConfig,
+            data.config?.blogConfig,
+          ],
+          resolvedBlogPosts.length,
+          `${data.businessName || data.business_name || 'Our'} Blog`
+        );
 
         const mapped: SubscribedWebsite = {
           id: data.id || `site-${data.subdomain}`,
@@ -4896,13 +4912,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const linkedLocalPosts = blogPosts.filter((p) => p.websiteId === local.id);
       const resolvedLocalPosts =
         linkedLocalPosts.length > 0
-          ? linkedLocalPosts.filter((p) => p.status === 'published')
-          : (local.blogPosts || []).filter((p) => p && p.status === 'published');
+          ? linkedLocalPosts.filter(
+              (p) => String(p.status || '').trim().toLowerCase() === 'published'
+            )
+          : (local.blogPosts || []).filter(
+              (p) => p && String(p.status || '').trim().toLowerCase() === 'published'
+            );
+      const resolvedLocalBlogConfig = resolveEffectiveStorefrontBlogConfig(
+        [local.blogConfig],
+        resolvedLocalPosts.length,
+        `${local.businessName || 'Our'} Blog`
+      );
 
       return {
         site: {
           ...local,
           servicesOrProducts: resolvedProducts,
+          blogConfig: resolvedLocalBlogConfig,
           blogPosts: resolvedLocalPosts,
           hasUnpublishedDraft: false,
           draftConfig: undefined,

@@ -13,6 +13,7 @@ import {
   PublicCustomerInquiryInput,
   PublicCustomerOrderInput,
   buildGoogleMapsDirectionsUrl,
+  resolveEffectiveStorefrontBlogConfig,
   validatePublicCustomerInquiryInput,
   validatePublicCustomerOrderInput,
 } from '../../lib/storefrontSync';
@@ -217,14 +218,23 @@ function buildDefaultSections(site: Partial<SubscribedWebsite>): WebsiteSectionC
     order: 3,
   });
 
-  const isBlogEnabled = site.blogConfig?.enabled ?? true;
-  const hasPublishedPosts = (site.blogPosts || []).some((p) => p && p.status === 'published');
-  if (isBlogEnabled && hasPublishedPosts) {
+  const publishedPosts = (site.blogPosts || []).filter(
+    (p) => p && String(p.status || '').trim().toLowerCase() === 'published'
+  );
+  const resolvedDefaultBlogCfg = resolveEffectiveStorefrontBlogConfig(
+    [site.blogConfig],
+    publishedPosts.length,
+    `${site.businessName || 'Our'} Blog`
+  );
+  const isBlogEnabled = resolvedDefaultBlogCfg?.enabled !== false;
+  if (isBlogEnabled && publishedPosts.length > 0) {
     sections.push({
       id: 'sec-blog',
       type: 'blog',
-      title: site.blogConfig?.title || 'Stories & Updates',
-      subtitle: site.blogConfig?.description || 'Read our latest announcements, product insights, and customer stories.',
+      title: resolvedDefaultBlogCfg?.title || 'Stories & Updates',
+      subtitle:
+        resolvedDefaultBlogCfg?.description ||
+        'Read our latest announcements, product insights, and customer stories.',
       enabled: true,
       order: 3.5,
     });
@@ -1110,11 +1120,30 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
 
   const hasAnyDirectContact = Boolean(phone || email || address || hasWhatsapp);
 
+  const rawPublishedBlogPosts = useMemo(
+    () =>
+      (site.blogPosts || []).filter(
+        (p) => p && String(p.status || '').trim().toLowerCase() === 'published'
+      ),
+    [site.blogPosts]
+  );
+
+  const effectiveBlogConfig = useMemo(
+    () =>
+      resolveEffectiveStorefrontBlogConfig(
+        [site.blogConfig],
+        rawPublishedBlogPosts.length,
+        `${businessName} Blog`
+      ),
+    [site.blogConfig, rawPublishedBlogPosts.length, businessName]
+  );
+
+  const isBlogEnabled = effectiveBlogConfig?.enabled !== false;
+
   const publishedBlogPosts = useMemo(() => {
-    const isBlogEnabled = site.blogConfig?.enabled ?? true;
     if (!isBlogEnabled) return [];
-    return (site.blogPosts || []).filter((p) => p && p.status === 'published');
-  }, [site.blogConfig, site.blogPosts]);
+    return rawPublishedBlogPosts;
+  }, [isBlogEnabled, rawPublishedBlogPosts]);
 
   const [readingBlogPost, setReadingBlogPost] = useState<WebsiteBlogPost | null>(null);
   const [blogCategoryFilter, setBlogCategoryFilter] = useState<string>('all');
@@ -1194,29 +1223,46 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
       .filter((s) => s.enabled !== false)
       .slice();
 
-    const isBlogEnabled = site.blogConfig?.enabled ?? true;
+    const heroExplicitlyDisabled = (site.sections || []).some(
+      (s) => s.type === 'hero' && s.enabled === false
+    );
+    if (!heroExplicitlyDisabled && !secs.some((s) => s.type === 'hero')) {
+      secs.unshift({
+        id: 'sec-hero',
+        type: 'hero',
+        title: site.headline || 'Quality Products & Attentive Service',
+        subtitle:
+          site.subheadline ||
+          'Explore our featured offerings and place your order directly online.',
+        enabled: true,
+        order: -1,
+      });
+    }
+
     if (isBlogEnabled && publishedBlogPosts.length > 0 && !secs.some((s) => s.type === 'blog')) {
       secs.push({
         id: 'sec-blog',
         type: 'blog',
-        title: site.blogConfig?.title || 'Stories & Updates',
-        subtitle: site.blogConfig?.description || 'Read our latest announcements, product insights, and customer stories.',
+        title: effectiveBlogConfig?.title || 'Stories & Updates',
+        subtitle:
+          effectiveBlogConfig?.description ||
+          'Read our latest announcements, product insights, and customer stories.',
         enabled: true,
         order: 3.5,
       });
     }
 
     return secs.sort((a, b) => a.order - b.order);
-  }, [site.sections, site.blogConfig, site.blogPosts, publishedBlogPosts.length]);
+  }, [site.sections, site.headline, site.subheadline, isBlogEnabled, effectiveBlogConfig, publishedBlogPosts.length]);
 
   const hasAboutSection = activeSections.some((s) => s.type === 'about');
   const hasProductsSection = activeSections.some((s) => s.type === 'products');
   const hasContactSection = activeSections.some((s) => s.type === 'contact');
-  const isBlogEnabled = site.blogConfig?.enabled !== false;
+  const hasHeroBlogCta = isBlogEnabled && publishedBlogPosts.length > 0;
   const hasBlogNav = isBlogEnabled && publishedBlogPosts.length > 0;
   const hasBlogSection = activeSections.some((s) => s.type === 'blog') && hasBlogNav;
   const resolvedStoreHomeHref = (storeHomeHref || '').trim() || '#';
-  const resolvedBlogHref = (blogListingHref || '').trim() || '#blog';
+  const resolvedBlogHref = (blogListingHref || '').trim() || (isPublicView ? '/blog' : '#blog');
   const buildStoreAnchorHref = (anchor: string) =>
     effectiveBlogMode !== 'home' && resolvedStoreHomeHref !== '#'
       ? `${resolvedStoreHomeHref}${anchor}`
@@ -1325,12 +1371,17 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
 
         const isDarkSurfaceBg = isDarkHexColor(surfaceColor) || isDarkThemeBg;
         const renderHeroBlogCta = (variant: 'surface' | 'overlay') => {
-          if (!hasBlogNav) return null;
+          if (!hasHeroBlogCta) return null;
           const useLightText = variant === 'overlay' || isDarkSurfaceBg;
-          const accentBorder =
-            useLightText && isDarkHexColor(brandColor)
-              ? 'rgba(255,255,255,0.45)'
-              : brandColor;
+          const isBrandLight = !isDarkHexColor(brandColor);
+          const readableSurfaceAccent = isBrandLight ? '#0F172A' : brandColor;
+          const accentBorder = useLightText
+            ? isBrandLight
+              ? brandColor
+              : 'rgba(255,255,255,0.45)'
+            : isBrandLight
+            ? '#CBD5E1'
+            : brandColor;
 
           return (
             <a
@@ -1339,20 +1390,20 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
               onClick={(e) => openBlogListing(e)}
               className={`group min-h-[44px] px-5 py-2.5 ${buttonRadiusClass} border font-semibold text-xs whitespace-nowrap inline-flex items-center justify-center gap-1.5 transition-all duration-200 hover:-translate-y-0.5 cursor-pointer ${animHoverClass} ${
                 variant === 'overlay'
-                  ? 'bg-slate-950/45 hover:bg-slate-950/65 text-white backdrop-blur-xs shadow-sm hover:shadow-md'
+                  ? 'bg-slate-950/45 hover:bg-slate-950/65 text-white backdrop-blur-sm shadow-sm hover:shadow-md'
                   : isDarkSurfaceBg
-                  ? 'bg-slate-900/85 hover:bg-slate-800 text-white shadow-xs hover:shadow-sm'
-                  : 'bg-white hover:bg-slate-50 shadow-xs hover:shadow-sm'
+                  ? 'bg-slate-900/85 hover:bg-slate-800 text-white shadow-sm hover:shadow-md'
+                  : 'bg-white hover:bg-slate-50 shadow-sm hover:shadow-md'
               }`}
               style={{
                 borderColor: accentBorder,
-                ...(!useLightText ? { color: brandColor } : {}),
+                ...(!useLightText ? { color: readableSurfaceAccent } : {}),
               }}
             >
               <BookOpen
                 className="w-3.5 h-3.5 shrink-0"
                 style={
-                  useLightText && !isDarkHexColor(brandColor)
+                  useLightText && isBrandLight
                     ? { color: brandColor }
                     : undefined
                 }

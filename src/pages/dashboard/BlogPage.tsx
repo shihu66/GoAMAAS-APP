@@ -291,7 +291,10 @@ export const BlogPage: React.FC = () => {
     if (!activeWebsite) return;
     setIsSavingSettings(true);
     try {
-      await updateBlogConfig(activeWebsite.id, settingsData);
+      await updateBlogConfig(activeWebsite.id, {
+        ...settingsData,
+        explicitlyDisabled: !settingsData.enabled,
+      });
       setIsSettingsOpen(false);
     } finally {
       setIsSavingSettings(false);

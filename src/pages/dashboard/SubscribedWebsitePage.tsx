@@ -399,6 +399,9 @@ export const SubscribedWebsitePage: React.FC = () => {
     const srcBlogConfig = draft?.blogConfig ?? site.blogConfig;
     setEditBlogConfig({
       enabled: srcBlogConfig?.enabled ?? true,
+      ...(srcBlogConfig?.enabled === false && srcBlogConfig?.explicitlyDisabled
+        ? { explicitlyDisabled: true }
+        : {}),
       title: srcBlogConfig?.title || `${draft?.businessName ?? site.businessName ?? 'Business'} Blog`,
       description: srcBlogConfig?.description || 'Stories, tips, and updates for our customers.',
       coverImageUrl: srcBlogConfig?.coverImageUrl || '',
@@ -592,6 +595,9 @@ export const SubscribedWebsitePage: React.FC = () => {
       servicesOrProducts: unifiedWebsiteProducts,
       blogConfig: {
         enabled: editBlogConfig.enabled,
+        ...(editBlogConfig.enabled === false && editBlogConfig.explicitlyDisabled
+          ? { explicitlyDisabled: true }
+          : {}),
         title: editBlogConfig.title?.trim() || undefined,
         description: editBlogConfig.description?.trim() || undefined,
         coverImageUrl: editBlogConfig.coverImageUrl?.trim() || undefined,
@@ -4301,7 +4307,11 @@ export const SubscribedWebsitePage: React.FC = () => {
                       checked={editBlogConfig.enabled}
                       onChange={(e) => {
                         const checked = e.target.checked;
-                        setEditBlogConfig((prev) => ({ ...prev, enabled: checked }));
+                        setEditBlogConfig((prev) => ({
+                          ...prev,
+                          enabled: checked,
+                          explicitlyDisabled: !checked,
+                        }));
                         markDirty();
                       }}
                       className="w-4 h-4 accent-blue-600 rounded cursor-pointer"

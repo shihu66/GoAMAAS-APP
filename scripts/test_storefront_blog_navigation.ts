@@ -4,7 +4,10 @@ import path from 'node:path';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { WebsitePreviewRenderer } from '../src/components/website/WebsitePreviewRenderer';
-import { isCustomDomainHost } from '../src/lib/supabase';
+import {
+  isCustomDomainHost,
+  normalizeResolvedPublicSitePayload,
+} from '../src/lib/supabase';
 import handler from '../api/resolve-tenant';
 import type { SubscribedWebsite, WebsiteBlogPost } from '../src/types';
 
@@ -102,6 +105,14 @@ function invokeHandler(opts: {
   });
 }
 
+function extractFirstHeroSectionHtml(fullHtml: string): string {
+  const mainIdx = fullHtml.indexOf('<main');
+  const scope = mainIdx >= 0 ? fullHtml.slice(mainIdx) : fullHtml;
+  const start = scope.indexOf('<section');
+  const end = scope.indexOf('</section>', start);
+  return start >= 0 && end >= start ? scope.slice(start, end + '</section>'.length) : '';
+}
+
 async function runTests(): Promise<void> {
   // 1. Desktop & Mobile header Blog links render with exact tenant href when enabled + published post exists
   const routeVariants = [
@@ -125,6 +136,12 @@ async function runTests(): Promise<void> {
           onNavigateStoreHome: () => {},
         })
       );
+      const heroHtml = extractFirstHeroSectionHtml(html);
+      assert.ok(
+        heroHtml.includes('data-testid="storefront-hero-blog-button"') &&
+          heroHtml.includes('Explore Our Blog'),
+        `Rendered hero <section> must contain "Explore Our Blog" button (${variant.label}, ${viewMode})`
+      );
       assert.ok(
         html.includes('data-testid="storefront-desktop-blog-link"') &&
           html.includes(`href="${variant.blogListingHref}"`),
@@ -134,13 +151,8 @@ async function runTests(): Promise<void> {
         html.includes('data-testid="storefront-mobile-header-blog-link"'),
         `Mobile header must include visible Blog link (${variant.label}, ${viewMode})`
       );
-      assert.ok(
-        html.includes('data-testid="storefront-hero-blog-button"') &&
-          html.includes('Explore Our Blog'),
-        `Hero section must render "Explore Our Blog" button pointing to ${variant.blogListingHref} (${variant.label}, ${viewMode})`
-      );
-      const heroBtnIdx = html.indexOf('data-testid="storefront-hero-blog-button"');
-      const heroBtnAttrWindow = html.slice(Math.max(0, heroBtnIdx - 140), heroBtnIdx + 200);
+      const heroBtnIdx = heroHtml.indexOf('data-testid="storefront-hero-blog-button"');
+      const heroBtnAttrWindow = heroHtml.slice(Math.max(0, heroBtnIdx - 140), heroBtnIdx + 200);
       assert.ok(
         heroBtnAttrWindow.includes(`href="${variant.blogListingHref}"`),
         `Hero Blog button href must match ${variant.blogListingHref} (${variant.label})`
@@ -157,12 +169,18 @@ async function runTests(): Promise<void> {
     name: string;
     heroLayout: 'split' | 'cover' | 'centered';
     heroImageUrl?: string;
-    surfaceColor?: string;
+    brandColor?: string;
   }> = [
     {
       name: 'split hero',
       heroLayout: 'split',
       heroImageUrl: 'https://images.example.com/hero.jpg',
+    },
+    {
+      name: 'split hero with light brandColor contrast fallback',
+      heroLayout: 'split',
+      heroImageUrl: 'https://images.example.com/hero.jpg',
+      brandColor: '#FFFFFF',
     },
     {
       name: 'cover hero',
@@ -179,13 +197,14 @@ async function runTests(): Promise<void> {
       React.createElement(WebsitePreviewRenderer, {
         site: {
           ...baseSite,
+          brandColor: layoutCase.brandColor || baseSite.brandColor,
           headline: 'Authentic Artisanal Craft',
           subheadline: 'Delivered nationwide across Bangladesh.',
           heroImageUrl: layoutCase.heroImageUrl,
           heroCtaText: 'Shop Now',
           secondaryCtaText: 'Learn More',
           themeSettings: {
-            primaryColor: '#0F766E',
+            primaryColor: layoutCase.brandColor || '#0F766E',
             heroLayout: layoutCase.heroLayout,
           },
         },
@@ -195,18 +214,29 @@ async function runTests(): Promise<void> {
         storeHomeHref: '/',
       })
     );
+    const heroHtml = extractFirstHeroSectionHtml(layoutHtml);
     assert.ok(
-      layoutHtml.includes('Authentic Artisanal Craft') &&
-        layoutHtml.includes('Delivered nationwide across Bangladesh.') &&
-        layoutHtml.includes('Shop Now') &&
-        layoutHtml.includes('Learn More') &&
-        layoutHtml.includes('data-testid="storefront-hero-blog-button"') &&
-        layoutHtml.includes('Explore Our Blog'),
+      heroHtml.includes('Authentic Artisanal Craft') &&
+        heroHtml.includes('Delivered nationwide across Bangladesh.') &&
+        heroHtml.includes('Shop Now') &&
+        heroHtml.includes('Learn More') &&
+        heroHtml.includes('data-testid="storefront-hero-blog-button"') &&
+        heroHtml.includes('Explore Our Blog'),
       `${layoutCase.name} must preserve hero heading, description, existing CTAs, and render Explore Our Blog button`
     );
+    if (layoutCase.brandColor === '#FFFFFF') {
+      const btnIdx = heroHtml.indexOf('data-testid="storefront-hero-blog-button"');
+      const openTagStart = heroHtml.lastIndexOf('<a', btnIdx);
+      const closeTagEnd = heroHtml.indexOf('</a>', btnIdx);
+      const btnTag = heroHtml.slice(openTagStart, closeTagEnd + 4);
+      assert.ok(
+        btnTag.includes('#0F172A') || btnTag.includes('rgb(15, 23, 42)') || btnTag.includes('rgb(15,23,42)'),
+        `Light surface hero Blog button must fall back to dark readable text (#0F172A) when brandColor is light (#FFFFFF). Actual: ${btnTag}`
+      );
+    }
   }
 
-  // 2. Blog nav still appears even if homepage 'blog' section is explicitly disabled in site.sections
+  // 2. Blog nav & Hero CTA still appear even if homepage 'blog' section is explicitly disabled or custom sections omit sec-hero
   const hiddenHomeSectionSite: Partial<SubscribedWebsite> = {
     ...baseSite,
     sections: [
@@ -227,11 +257,33 @@ async function runTests(): Promise<void> {
   assert.ok(
     hiddenSecHtml.includes('data-testid="storefront-desktop-blog-link"') &&
       hiddenSecHtml.includes('data-testid="storefront-mobile-header-blog-link"') &&
-      hiddenSecHtml.includes('data-testid="storefront-hero-blog-button"'),
+      hiddenSecHtml.includes('data-testid="storefront-hero-blog-button"') &&
+      extractFirstHeroSectionHtml(hiddenSecHtml).includes('Explore Our Blog'),
     'Header, mobile, and hero Blog CTAs must remain visible when blogConfig.enabled !== false and published posts exist, even if homepage blog block is disabled'
   );
 
-  // 3. Blog nav links & Hero CTA MUST be hidden when blogConfig.enabled === false or zero published posts exist
+  // 3. Stale untouched products_only blogConfig placeholder MUST unwrap when published posts exist
+  const staleProductsOnlySite: Partial<SubscribedWebsite> = {
+    ...baseSite,
+    blogConfig: { enabled: false, title: 'Our Blog', description: '' },
+    blogPosts: [publishedPost],
+  };
+  const staleProductsOnlyHtml = renderToStaticMarkup(
+    React.createElement(WebsitePreviewRenderer, {
+      site: staleProductsOnlySite,
+      viewMode: 'desktop',
+      isPublicView: true,
+      blogListingHref: '/blog',
+      storeHomeHref: '/',
+    })
+  );
+  assert.ok(
+    extractFirstHeroSectionHtml(staleProductsOnlyHtml).includes('Explore Our Blog') &&
+      staleProductsOnlyHtml.includes('data-testid="storefront-hero-blog-button"'),
+    'Untouched products_only blogConfig placeholder must unwrap when published posts exist'
+  );
+
+  // 4. Blog nav links & Hero CTA MUST stay hidden when Blog is explicitly disabled or zero published posts exist
   const disabledBlogHtml = renderToStaticMarkup(
     React.createElement(WebsitePreviewRenderer, {
       site: {
@@ -251,6 +303,29 @@ async function runTests(): Promise<void> {
       !disabledBlogHtml.includes('Explore Our Blog') &&
       !disabledBlogHtml.includes('storefront-footer-blog-link'),
     'All Blog navigation links and Hero CTA must stay hidden when blogConfig.enabled === false'
+  );
+
+  const explicitlyDisabledDefaultTitleHtml = renderToStaticMarkup(
+    React.createElement(WebsitePreviewRenderer, {
+      site: {
+        ...baseSite,
+        blogConfig: {
+          enabled: false,
+          explicitlyDisabled: true,
+          title: 'Our Blog',
+          description: '',
+        },
+      },
+      viewMode: 'desktop',
+      isPublicView: true,
+      blogListingHref: '/blog',
+      storeHomeHref: '/',
+    })
+  );
+  assert.ok(
+    !explicitlyDisabledDefaultTitleHtml.includes('storefront-hero-blog-button') &&
+      !explicitlyDisabledDefaultTitleHtml.includes('Explore Our Blog'),
+    'Explicitly disabled Blog with default title must keep Hero CTA hidden'
   );
 
   const draftOnlyHtml = renderToStaticMarkup(
@@ -292,7 +367,7 @@ async function runTests(): Promise<void> {
     'Hero Blog CTA must stay hidden when zero posts exist'
   );
 
-  // 4. Light & Dark theme support checks (dark themeSettings background + Tailwind dark: classes)
+  // 5. Light & Dark theme support checks (dark themeSettings background + Tailwind dark: classes)
   const darkThemeHtml = renderToStaticMarkup(
     React.createElement(WebsitePreviewRenderer, {
       site: {
@@ -329,7 +404,7 @@ async function runTests(): Promise<void> {
     'Mobile drawer menu must include Blog link with resolved tenant href'
   );
 
-  // 5. Custom domain host classification safety checks
+  // 6. Custom domain host classification safety checks
   assert.equal(isCustomDomainHost('dhakakicks.com'), true);
   assert.equal(isCustomDomainHost('shop.dhakakicks.com'), true);
   assert.equal(isCustomDomainHost('amaas.xyz'), false);
@@ -341,13 +416,17 @@ async function runTests(): Promise<void> {
   assert.equal(isCustomDomainHost('goamaas-preview.vercel.app'), false);
   assert.equal(isCustomDomainHost('goamaas-abc.run.app'), false);
 
-  // 6. /api/resolve-tenant custom domain lookup + security checks
+  // 7. End-to-end /api/resolve-tenant -> normalizeResolvedPublicSitePayload -> WebsitePreviewRenderer test
+  // Reproduces the exact live runtime bug: site created with Products Only has stale { enabled: false, title: 'Our Blog', description: '' }
+  // while merchant has since published a post in website_blog_posts
   const origEnv = { ...process.env };
   const origFetch = globalThis.fetch;
   try {
     process.env.VITE_SUPABASE_URL = 'https://umiheyukaddfaupsyooh.supabase.co';
     process.env.VITE_SUPABASE_ANON_KEY = 'anon-key-test';
     process.env.SUPABASE_SERVICE_ROLE_KEY = 'service-role-test';
+
+    let blogConfigMode: 'stale_products_only' | 'explicit_disabled' = 'stale_products_only';
 
     globalThis.fetch = (async (input: any) => {
       const url = String(input);
@@ -376,16 +455,29 @@ async function runTests(): Promise<void> {
         );
       }
       if (url.includes('/rest/v1/subscribed_websites')) {
+        const storedBlogConfig =
+          blogConfigMode === 'stale_products_only'
+            ? { enabled: false, title: 'Our Blog', description: '' }
+            : { enabled: false, explicitlyDisabled: true, title: 'Our Blog', description: '' };
         return new Response(
           JSON.stringify([
             {
               id: '22222222-2222-4222-8222-222222222222',
               subdomain: 'dhakakicks',
+              business_name: 'Dhaka Kicks',
               status: 'active',
               payment_status: 'paid',
               deployment_status: 'live',
               current_period_end: '2099-01-01T00:00:00Z',
-              config: { customDomain: 'dhakakicks.com', blogConfig: { enabled: true, title: 'Journal', description: '' } },
+              config: {
+                customDomain: 'dhakakicks.com',
+                blogConfig: storedBlogConfig,
+                socialLinks: {
+                  __storefrontMeta: {
+                    blogConfig: storedBlogConfig,
+                  },
+                },
+              },
             },
           ]),
           { status: 200, headers: { 'content-type': 'application/json' } }
@@ -417,6 +509,8 @@ async function runTests(): Promise<void> {
       });
     }) as typeof fetch;
 
+    // 7a. Stale products_only config + published DB post -> resolves enabled: true and renders hero button
+    blogConfigMode = 'stale_products_only';
     const customDomainRes = await invokeHandler({
       method: 'GET',
       url: '/api/resolve-tenant',
@@ -426,6 +520,49 @@ async function runTests(): Promise<void> {
     assert.equal(customDomainRes.body?.found, true);
     assert.equal(customDomainRes.body?.subdomain, 'dhakakicks');
     assert.equal(customDomainRes.body?.site?.blogPosts?.length, 1);
+    assert.equal(customDomainRes.body?.site?.blogConfig?.enabled, true);
+
+    const normalizedSite = normalizeResolvedPublicSitePayload(customDomainRes.body.site);
+    assert.equal(normalizedSite.blogConfig?.enabled, true);
+    const liveRenderedHtml = renderToStaticMarkup(
+      React.createElement(WebsitePreviewRenderer, {
+        site: normalizedSite as SubscribedWebsite,
+        viewMode: 'desktop',
+        isPublicView: true,
+        blogListingHref: '/blog',
+        storeHomeHref: '/',
+      })
+    );
+    const liveHeroHtml = extractFirstHeroSectionHtml(liveRenderedHtml);
+    assert.ok(
+      liveHeroHtml.includes('data-testid="storefront-hero-blog-button"') &&
+        liveHeroHtml.includes('Explore Our Blog'),
+      'End-to-end resolved storefront hero HTML must contain Explore Our Blog when stale products_only site publishes posts'
+    );
+
+    // 7b. Explicitly disabled blog -> resolves enabled: false and keeps hero button hidden
+    blogConfigMode = 'explicit_disabled';
+    const disabledRes = await invokeHandler({
+      method: 'GET',
+      url: '/api/resolve-tenant?subdomain=dhakakicks',
+    });
+    assert.equal(disabledRes.statusCode, 200);
+    assert.equal(disabledRes.body?.site?.blogConfig?.enabled, false);
+    const normalizedDisabled = normalizeResolvedPublicSitePayload(disabledRes.body.site);
+    const disabledRenderedHtml = renderToStaticMarkup(
+      React.createElement(WebsitePreviewRenderer, {
+        site: normalizedDisabled as SubscribedWebsite,
+        viewMode: 'desktop',
+        isPublicView: true,
+        blogListingHref: '/blog',
+        storeHomeHref: '/',
+      })
+    );
+    assert.ok(
+      !disabledRenderedHtml.includes('storefront-hero-blog-button') &&
+        !disabledRenderedHtml.includes('Explore Our Blog'),
+      'Explicitly disabled Blog via API must keep hero Explore Our Blog button hidden'
+    );
 
     const multiLabelBlocked = await invokeHandler({
       method: 'GET',
@@ -438,7 +575,7 @@ async function runTests(): Promise<void> {
     globalThis.fetch = origFetch;
   }
 
-  console.log('ALL STOREFRONT BLOG NAVIGATION & ROUTING TESTS PASSED (6/6)');
+  console.log('ALL STOREFRONT BLOG NAVIGATION & HERO CTA REGRESSION TESTS PASSED (8/8)');
 }
 
 runTests().catch((err) => {

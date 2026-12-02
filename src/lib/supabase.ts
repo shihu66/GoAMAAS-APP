@@ -46,6 +46,7 @@ import {
   extractOrderMetadataFromItems,
   extractPublicStorefrontMeta,
   normalizeWebsiteBlogConfig,
+  resolveEffectiveStorefrontBlogConfig,
 } from './storefrontSync';
 
 export const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -3950,13 +3951,11 @@ export function normalizeResolvedPublicSitePayload(rawSite: Record<string, any>)
       }
       return p;
     })
-    .filter((p: any) => p && p.status === 'published');
-  const rawBlogConfig = rawSite.blogConfig || rawSite.blog_config || storefrontMeta.blogConfig;
-  const normalizedBlogConfig = rawBlogConfig
-    ? normalizeWebsiteBlogConfig(rawBlogConfig)
-    : publishedBlogPosts.length > 0
-    ? { enabled: true, title: 'Our Blog', description: 'Latest news, updates and articles.' }
-    : undefined;
+    .filter((p: any) => p && String(p.status || '').trim().toLowerCase() === 'published');
+  const normalizedBlogConfig = resolveEffectiveStorefrontBlogConfig(
+    [rawSite.blogConfig, rawSite.blog_config, storefrontMeta.blogConfig],
+    publishedBlogPosts.length
+  );
   return {
     ...rawSite,
     heroImageUrl: storefrontMeta.heroImageUrl || undefined,
@@ -4062,14 +4061,11 @@ export async function fetchPublishedWebsiteBySubdomain(
             } else if (Array.isArray(pubBlogRows)) {
               normalized.blogPosts = pubBlogRows
                 .map(mapDatabaseRowToWebsiteBlogPost)
-                .filter((p) => p.status === 'published');
-              if (normalized.blogPosts.length > 0 && !normalized.blogConfig) {
-                normalized.blogConfig = {
-                  enabled: true,
-                  title: 'Our Blog',
-                  description: 'Latest news, updates and articles.',
-                };
-              }
+                .filter((p) => String(p.status || '').trim().toLowerCase() === 'published');
+              normalized.blogConfig = resolveEffectiveStorefrontBlogConfig(
+                [normalized.blogConfig],
+                normalized.blogPosts.length
+              );
             }
           } catch (blogQueryErr) {
             console.warn('[GoAMAAS] Unexpected error querying published blog posts:', blogQueryErr);
@@ -4297,6 +4293,16 @@ export async function updateClientWebsiteInDb(
       if (options?.clearDraft !== false) {
         delete baseWithoutDraft.draft;
         delete baseWithoutDraft.hasUnpublishedDraft;
+      } else if (
+        baseWithoutDraft.draft &&
+        typeof baseWithoutDraft.draft === 'object' &&
+        (configPatch.blogConfig !== undefined || configPatch.blogPosts !== undefined)
+      ) {
+        baseWithoutDraft.draft = {
+          ...baseWithoutDraft.draft,
+          ...(configPatch.blogConfig !== undefined ? { blogConfig: configPatch.blogConfig } : {}),
+          ...(configPatch.blogPosts !== undefined ? { blogPosts: configPatch.blogPosts } : {}),
+        };
       }
       mergedConfig = embedPublicStorefrontMetaInConfig({
         ...baseWithoutDraft,
