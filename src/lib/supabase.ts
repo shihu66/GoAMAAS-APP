@@ -4487,8 +4487,42 @@ export async function createWebsiteBlogPostInDb(
     return { data: localPost, error: null };
   }
   try {
+    const sessionRes = await ensureActiveSupabaseSession();
+    if (sessionRes.error || !sessionRes.user) {
+      return {
+        data: null,
+        error: new Error(sessionRes.error?.message || 'Authentication required to create or publish blog posts.'),
+      };
+    }
+    const authUser = sessionRes.user;
+    const cleanWebsiteId = (input.websiteId || '').trim();
+    if (!UUID_REGEX.test(cleanWebsiteId)) {
+      return { data: null, error: new Error('Invalid website ID format: expected UUID') };
+    }
+
+    const { data: siteRow, error: siteErr } = await supabase
+      .from('subscribed_websites')
+      .select('id, user_id')
+      .eq('id', cleanWebsiteId)
+      .maybeSingle();
+
+    if (siteErr || !siteRow) {
+      return {
+        data: null,
+        error: new Error(siteErr?.message || 'Website not found or you do not have permission to post on this website.'),
+      };
+    }
+    const ownerUserId = siteRow.user_id || authUser.id;
+    if (siteRow.user_id && siteRow.user_id !== authUser.id) {
+      return {
+        data: null,
+        error: new Error('Unauthorized: You can only create blog posts for your own website.'),
+      };
+    }
+
     const payload: Record<string, any> = {
-      website_id: input.websiteId,
+      website_id: cleanWebsiteId,
+      user_id: ownerUserId,
       title: input.title,
       slug: input.slug,
       content: input.content,
