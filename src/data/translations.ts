@@ -778,6 +778,7 @@ export interface TranslationDictionary {
       customers: string;
       analytics: string;
       settings: string;
+      paymentDelivery: string;
       support: string;
       billing: string;
       landingPages: string;
@@ -2452,6 +2453,7 @@ export const TRANSLATIONS: Record<Language, TranslationDictionary> = {
         customers: 'Customers',
         analytics: 'Analytics',
         settings: 'Settings',
+        paymentDelivery: 'Payment & Delivery',
         support: 'Inbox & Support',
         billing: 'Billing & Add-ons',
         landingPages: 'Page Builder',
@@ -4157,6 +4159,7 @@ export const TRANSLATIONS: Record<Language, TranslationDictionary> = {
         customers: 'কাস্টমার',
         analytics: 'বিশ্লেষণ',
         settings: 'সেটিংস',
+        paymentDelivery: 'পেমেন্ট ও ডেলিভারি',
         support: 'ইনবক্স ও সাপোর্ট',
         billing: 'বিলিং ও অ্যাড-অন',
         landingPages: 'পেজ বিল্ডার',

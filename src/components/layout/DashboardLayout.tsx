@@ -32,6 +32,7 @@ import {
   MoreHorizontal,
   ArrowUpRight,
   BookOpen,
+  Wallet,
 } from 'lucide-react';
 import { ToastContainer } from '../ui/Toast';
 
@@ -136,6 +137,7 @@ export const DashboardLayout: React.FC = () => {
 
   const accountNavItems = useMemo(
     () => [
+      { label: navText.paymentDelivery, path: '/dashboard/payment-delivery', icon: Wallet },
       { label: navText.settings, path: '/dashboard/settings', icon: Settings },
       { label: navText.billing, path: '/dashboard/billing', icon: CreditCard },
     ],

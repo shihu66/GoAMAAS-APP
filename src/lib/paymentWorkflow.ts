@@ -177,6 +177,89 @@ export function isWebsiteTrulyLive(
   return true;
 }
 
+export const BLOG_SUBSCRIPTION_REQUIRED_MESSAGE =
+  'Blog is available only with an active website subscription. Activate your subscription to use this feature.';
+
+export type WebsiteBlogAccessReasonCode =
+  | 'ACTIVE'
+  | 'NO_WEBSITE'
+  | 'WEBSITE_SUSPENDED'
+  | 'SUBSCRIPTION_CANCELLED'
+  | 'SUBSCRIPTION_INACTIVE'
+  | 'SUBSCRIPTION_UNPAID'
+  | 'SUBSCRIPTION_EXPIRED';
+
+export interface WebsiteBlogSubscriptionAccessResult {
+  allowed: boolean;
+  reasonCode: WebsiteBlogAccessReasonCode;
+  message?: string;
+}
+
+/**
+ * Authoritative active website subscription gate for Blog management & public publishing.
+ * Enforces the existing website subscription lifecycle (`subscriptionStatus`, `paymentStatus`,
+ * `deploymentStatus`, and `currentPeriodEnd` / `nextBillingDate` via `isWebsiteSubscriptionExpired`).
+ * Denies draft, unpaid, pending/pending_review, failed, rejected, grace_period, past_due,
+ * suspended, cancelled, and expired websites. Does NOT delete existing blog posts on expiry.
+ */
+export function evaluateWebsiteBlogSubscriptionAccess(
+  site?: Partial<SubscribedWebsite> | null,
+  nowMs: number = Date.now()
+): WebsiteBlogSubscriptionAccessResult {
+  if (!site || !site.id) {
+    return {
+      allowed: false,
+      reasonCode: 'NO_WEBSITE',
+      message: BLOG_SUBSCRIPTION_REQUIRED_MESSAGE,
+    };
+  }
+
+  if (site.subscriptionStatus === 'suspended' || site.deploymentStatus === 'suspended') {
+    return {
+      allowed: false,
+      reasonCode: 'WEBSITE_SUSPENDED',
+      message: BLOG_SUBSCRIPTION_REQUIRED_MESSAGE,
+    };
+  }
+
+  if (site.subscriptionStatus === 'cancelled') {
+    return {
+      allowed: false,
+      reasonCode: 'SUBSCRIPTION_CANCELLED',
+      message: BLOG_SUBSCRIPTION_REQUIRED_MESSAGE,
+    };
+  }
+
+  if (site.paymentStatus !== 'paid') {
+    return {
+      allowed: false,
+      reasonCode: 'SUBSCRIPTION_UNPAID',
+      message: BLOG_SUBSCRIPTION_REQUIRED_MESSAGE,
+    };
+  }
+
+  if (isWebsiteSubscriptionExpired(site as SubscribedWebsite, nowMs)) {
+    return {
+      allowed: false,
+      reasonCode: 'SUBSCRIPTION_EXPIRED',
+      message: BLOG_SUBSCRIPTION_REQUIRED_MESSAGE,
+    };
+  }
+
+  if (site.subscriptionStatus !== 'active') {
+    return {
+      allowed: false,
+      reasonCode: 'SUBSCRIPTION_INACTIVE',
+      message: BLOG_SUBSCRIPTION_REQUIRED_MESSAGE,
+    };
+  }
+
+  return {
+    allowed: true,
+    reasonCode: 'ACTIVE',
+  };
+}
+
 /**
  * Formats an ISO or YYYY-MM-DD date string cleanly in the viewer's local timezone.
  */

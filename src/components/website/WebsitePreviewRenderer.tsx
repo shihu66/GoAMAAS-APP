@@ -18,6 +18,18 @@ import {
   validatePublicCustomerOrderInput,
 } from '../../lib/storefrontSync';
 import {
+  evaluateWebsiteBlogSubscriptionAccess,
+} from '../../lib/paymentWorkflow';
+import {
+  calculateAuthoritativeOrderTotals,
+  getDeliveryOptionsForCheckout,
+  mapProviderToOrderPaymentMethod,
+  resolveDeliverySettings,
+  resolveEnabledPaymentMethods,
+  resolveWebsiteCheckoutSettings,
+  validateCheckoutPaymentSelection,
+} from '../../lib/checkoutSettings';
+import {
   sanitizeEmailHref,
   sanitizeHrefUrl,
   sanitizeImageUrl,
@@ -226,7 +238,8 @@ function buildDefaultSections(site: Partial<SubscribedWebsite>): WebsiteSectionC
     publishedPosts.length,
     `${site.businessName || 'Our'} Blog`
   );
-  const isBlogEnabled = resolvedDefaultBlogCfg?.enabled !== false;
+  const hasBlogSubscriptionAccess = evaluateWebsiteBlogSubscriptionAccess(site).allowed;
+  const isBlogEnabled = hasBlogSubscriptionAccess && resolvedDefaultBlogCfg?.enabled !== false;
   if (isBlogEnabled && publishedPosts.length > 0) {
     sections.push({
       id: 'sec-blog',
@@ -404,12 +417,60 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
   const [shippingAddress, setShippingAddress] = useState('');
   const [city, setCity] = useState('Dhaka');
   const [deliveryArea, setDeliveryArea] = useState('');
+  const checkoutSettings = useMemo(() => resolveWebsiteCheckoutSettings(site), [site]);
+  const deliverySettings = useMemo(() => resolveDeliverySettings(site), [site]);
+  const enabledPaymentMethods = useMemo(() => resolveEnabledPaymentMethods(site), [site]);
+  const checkoutDeliveryOptions = useMemo(
+    () => getDeliveryOptionsForCheckout(deliverySettings),
+    [deliverySettings]
+  );
+
   const [deliveryMethod, setDeliveryMethod] =
     useState<PublicCustomerOrderInput['deliveryMethod']>('Inside Dhaka');
-  const [paymentMethod, setPaymentMethod] =
-    useState<PublicCustomerOrderInput['paymentMethod']>('Cash on Delivery (COD)');
+  const [selectedPaymentMethodId, setSelectedPaymentMethodId] = useState<string>(
+    () => resolveEnabledPaymentMethods(site)[0]?.id || ''
+  );
+  const [paymentReference, setPaymentReference] = useState('');
+  const [paymentSenderNumber, setPaymentSenderNumber] = useState('');
   const [deliveryInstructions, setDeliveryInstructions] = useState('');
   const [orderNotes, setOrderNotes] = useState('');
+
+  useEffect(() => {
+    if (enabledPaymentMethods.length === 0) {
+      if (selectedPaymentMethodId !== '') setSelectedPaymentMethodId('');
+      return;
+    }
+    const stillExists = enabledPaymentMethods.some((m) => m.id === selectedPaymentMethodId);
+    if (!stillExists) {
+      setSelectedPaymentMethodId(enabledPaymentMethods[0].id);
+    }
+  }, [enabledPaymentMethods, selectedPaymentMethodId]);
+
+  const selectedPaymentConfig = useMemo(
+    () =>
+      enabledPaymentMethods.find((m) => m.id === selectedPaymentMethodId) ||
+      enabledPaymentMethods[0] ||
+      null,
+    [enabledPaymentMethods, selectedPaymentMethodId]
+  );
+
+  const paymentMethod: PublicCustomerOrderInput['paymentMethod'] = selectedPaymentConfig
+    ? mapProviderToOrderPaymentMethod(selectedPaymentConfig.provider)
+    : 'Cash on Delivery (COD)';
+
+  useEffect(() => {
+    if (checkoutDeliveryOptions.length === 0) return;
+    const mapOptionValue = (key: string) => {
+      if (key === 'inside_dhaka') return 'Inside Dhaka';
+      if (key === 'outside_dhaka') return 'Outside Dhaka';
+      if (key === 'store_pickup') return 'Store Pickup';
+      return key;
+    };
+    const validValues = checkoutDeliveryOptions.map((o) => mapOptionValue(o.key));
+    if (!validValues.includes(String(deliveryMethod || ''))) {
+      setDeliveryMethod(validValues[0] as PublicCustomerOrderInput['deliveryMethod']);
+    }
+  }, [checkoutDeliveryOptions, deliveryMethod]);
 
   const [checkoutAttemptId, setCheckoutAttemptId] = useState<string>(() => createCheckoutAttemptId());
   const [isSubmittingOrder, setIsSubmittingOrder] = useState(false);
@@ -803,12 +864,22 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
       }, 0),
     [cart]
   );
-  const deliveryCharge = useMemo(() => {
-    if (deliveryMethod === 'Store Pickup') return 0;
-    if (deliveryMethod === 'Outside Dhaka') return 120;
-    return 60;
-  }, [deliveryMethod]);
-  const cartGrandTotal = cart.length > 0 ? cartSubtotal + deliveryCharge : 0;
+  const orderTotals = useMemo(
+    () =>
+      calculateAuthoritativeOrderTotals({
+        lines: cart.map((line) => ({
+          unitPrice: line.unitPrice,
+          originalPrice: line.originalPrice,
+          quantity: line.quantity,
+        })),
+        deliverySettings,
+        deliveryMethod,
+        city,
+      }),
+    [cart, deliverySettings, deliveryMethod, city]
+  );
+  const deliveryCharge = cart.length > 0 ? orderTotals.deliveryCharge : 0;
+  const cartGrandTotal = cart.length > 0 ? orderTotals.grandTotal : 0;
 
   const scrollToCheckout = () => {
     if (checkoutSectionRef.current) {
@@ -908,10 +979,16 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
 
   const handleCityChange = (nextCity: string) => {
     setCity(nextCity);
-    if (deliveryMethod !== 'Store Pickup') {
-      if (nextCity.trim().toLowerCase() === 'dhaka') {
+    if (deliveryMethod !== 'Store Pickup' && deliverySettings.enabled) {
+      const normalized = nextCity.trim().toLowerCase();
+      const matchedExtraZone = (deliverySettings.extraZones || []).find(
+        (z) => z.enabled && Array.isArray(z.matchCities) && z.matchCities.includes(normalized)
+      );
+      if (matchedExtraZone) {
+        setDeliveryMethod(matchedExtraZone.key);
+      } else if (normalized === 'dhaka') {
         setDeliveryMethod('Inside Dhaka');
-      } else if (nextCity.trim().length >= 2) {
+      } else if (normalized.length >= 2) {
         setDeliveryMethod('Outside Dhaka');
       }
     }
@@ -935,6 +1012,29 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
       return;
     }
 
+    if (enabledPaymentMethods.length === 0 || !selectedPaymentConfig) {
+      setOrderFormError(
+        'Online checkout is currently unavailable because this store has not configured an active payment method.'
+      );
+      return;
+    }
+
+    const paymentSelectionCheck = validateCheckoutPaymentSelection({
+      methodConfig: selectedPaymentConfig,
+      paymentReference,
+      paymentSenderNumber,
+    });
+    if (!paymentSelectionCheck.valid) {
+      setOrderFormError(
+        paymentSelectionCheck.error || 'Please verify your selected payment details and try again.'
+      );
+      return;
+    }
+
+    const selectedZone = (deliverySettings.extraZones || []).find(
+      (z) => z.key === deliveryMethod || z.label === deliveryMethod
+    );
+
     const orderPayload: PublicCustomerOrderInput = {
       subdomain,
       websiteId: site.id,
@@ -947,7 +1047,17 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
       deliveryInstructions: deliveryInstructions.trim() || undefined,
       orderNotes: orderNotes.trim() || undefined,
       deliveryMethod,
+      deliveryZoneId: selectedZone?.id,
       paymentMethod,
+      paymentMethodId: selectedPaymentConfig.id,
+      paymentReference:
+        selectedPaymentConfig.mode === 'manual' && selectedPaymentConfig.provider !== 'cod'
+          ? paymentReference.trim() || undefined
+          : undefined,
+      paymentSenderNumber:
+        selectedPaymentConfig.mode === 'manual' && selectedPaymentConfig.provider !== 'cod'
+          ? paymentSenderNumber.trim() || undefined
+          : undefined,
       items: cart.map((c) => ({
         productId: c.productId,
         quantity: c.quantity,
@@ -1007,6 +1117,8 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
       }
       setOrderNotes('');
       setDeliveryInstructions('');
+      setPaymentReference('');
+      setPaymentSenderNumber('');
       setCheckoutAttemptId(createCheckoutAttemptId());
       onOrderPlaced?.(result.order);
       scrollToCheckout();
@@ -1128,6 +1240,11 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
     [site.blogPosts]
   );
 
+  const blogSubscriptionAccess = useMemo(
+    () => evaluateWebsiteBlogSubscriptionAccess(site),
+    [site]
+  );
+
   const effectiveBlogConfig = useMemo(
     () =>
       resolveEffectiveStorefrontBlogConfig(
@@ -1138,7 +1255,8 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
     [site.blogConfig, rawPublishedBlogPosts.length, businessName]
   );
 
-  const isBlogEnabled = effectiveBlogConfig?.enabled !== false;
+  const isBlogEnabled =
+    blogSubscriptionAccess.allowed && effectiveBlogConfig?.enabled !== false;
 
   const publishedBlogPosts = useMemo(() => {
     if (!isBlogEnabled) return [];
@@ -2481,7 +2599,7 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
                             </div>
                           )}
                           <div className="flex justify-between text-slate-600">
-                            <span>Delivery ({deliveryMethod})</span>
+                            <span>Delivery ({orderTotals.deliveryMethodLabel || deliveryMethod})</span>
                             <span className="font-mono tabular-nums font-semibold">
                               {cart.length > 0
                                 ? deliveryCharge === 0
@@ -2490,6 +2608,19 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
                                 : '৳0'}
                             </span>
                           </div>
+                          {deliverySettings.enabled &&
+                            typeof deliverySettings.freeDeliveryThreshold === 'number' &&
+                            deliverySettings.freeDeliveryThreshold > 0 &&
+                            deliveryMethod !== 'Store Pickup' && (
+                              <div className="text-[11px] text-emerald-700 font-medium">
+                                {orderTotals.freeDeliveryApplied
+                                  ? `Free delivery applied (orders ৳${deliverySettings.freeDeliveryThreshold.toLocaleString()}+)`
+                                  : `Add ৳${Math.max(
+                                      0,
+                                      deliverySettings.freeDeliveryThreshold - cartSubtotal
+                                    ).toLocaleString()} more for free delivery`}
+                              </div>
+                            )}
                           <div className="pt-2 border-t border-slate-200 flex justify-between text-sm font-extrabold text-slate-900">
                             <span>{lang === 'bn' ? 'সর্বমোট মূল্য' : 'Total Payable'}</span>
                             <span className="font-mono tabular-nums" style={{ color: brandColor }}>
@@ -2651,32 +2782,160 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
                               }
                               className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-slate-900 font-medium focus:bg-white focus:border-blue-500 outline-none"
                             >
-                              <option value="Inside Dhaka">Inside Dhaka (৳60)</option>
-                              <option value="Outside Dhaka">Outside Dhaka (৳120)</option>
-                              <option value="Store Pickup">Store Pickup (Free)</option>
+                              {checkoutDeliveryOptions.map((opt) => {
+                                const val =
+                                  opt.key === 'inside_dhaka'
+                                    ? 'Inside Dhaka'
+                                    : opt.key === 'outside_dhaka'
+                                    ? 'Outside Dhaka'
+                                    : opt.key === 'store_pickup'
+                                    ? 'Store Pickup'
+                                    : opt.key;
+                                return (
+                                  <option key={opt.key} value={val}>
+                                    {opt.label} {opt.fee === 0 ? '(Free)' : `(৳${opt.fee.toLocaleString()})`}
+                                  </option>
+                                );
+                              })}
                             </select>
+                            {deliverySettings.deliveryInstructions && (
+                              <p className="mt-1 text-[11px] text-slate-500">
+                                {deliverySettings.deliveryInstructions}
+                              </p>
+                            )}
                           </div>
 
                           <div>
                             <label className="block font-semibold text-slate-700 mb-1">
                               Payment Method
                             </label>
-                            <select
-                              value={paymentMethod}
-                              onChange={(e) =>
-                                setPaymentMethod(
-                                  e.target.value as PublicCustomerOrderInput['paymentMethod']
-                                )
-                              }
-                              className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-slate-900 font-medium focus:bg-white focus:border-blue-500 outline-none"
-                            >
-                              <option value="Cash on Delivery (COD)">Cash on Delivery (COD)</option>
-                              <option value="bKash">bKash (Pay on Confirmation)</option>
-                              <option value="Nagad">Nagad (Pay on Confirmation)</option>
-                              <option value="Bank Transfer">Bank Transfer</option>
-                            </select>
+                            {enabledPaymentMethods.length === 0 ? (
+                              <div
+                                data-testid="storefront-checkout-unavailable"
+                                className="min-h-[42px] px-3 py-2 rounded-xl border border-amber-300 bg-amber-50 text-amber-900 text-[11px] font-medium flex items-center"
+                              >
+                                Online checkout is currently unavailable because this store has not enabled any payment methods.
+                              </div>
+                            ) : (
+                              <select
+                                data-testid="checkout-payment-method-select"
+                                value={selectedPaymentConfig?.id || ''}
+                                onChange={(e) => {
+                                  setSelectedPaymentMethodId(e.target.value);
+                                  setPaymentReference('');
+                                  setPaymentSenderNumber('');
+                                  setOrderFormError(null);
+                                }}
+                                className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-slate-900 font-medium focus:bg-white focus:border-blue-500 outline-none"
+                              >
+                                {enabledPaymentMethods.map((method) => (
+                                  <option key={method.id} value={method.id}>
+                                    {method.label}
+                                    {method.mode === 'manual' && method.provider !== 'cod'
+                                      ? ' (Manual Payment)'
+                                      : method.mode === 'api'
+                                      ? ' (Automated Gateway)'
+                                      : ''}
+                                  </option>
+                                ))}
+                              </select>
+                            )}
                           </div>
                         </div>
+
+                        {selectedPaymentConfig && selectedPaymentConfig.mode === 'manual' && selectedPaymentConfig.provider !== 'cod' && (
+                          <div
+                            data-testid="storefront-payment-instructions"
+                            className="p-4 rounded-xl border border-blue-200 bg-blue-50/60 space-y-3"
+                          >
+                            <div className="space-y-1">
+                              <p className="font-bold text-slate-900 text-xs">
+                                {selectedPaymentConfig.label} Payment Details
+                              </p>
+                              {selectedPaymentConfig.bankName && (
+                                <p className="text-slate-700">
+                                  Bank: <strong>{selectedPaymentConfig.bankName}</strong>
+                                  {selectedPaymentConfig.branchName
+                                    ? ` · ${selectedPaymentConfig.branchName}`
+                                    : ''}
+                                </p>
+                              )}
+                              {selectedPaymentConfig.receivingNumber && (
+                                <p className="text-slate-800 font-mono">
+                                  Account / Number:{' '}
+                                  <strong>{selectedPaymentConfig.receivingNumber}</strong>
+                                  {selectedPaymentConfig.walletType
+                                    ? ` (${selectedPaymentConfig.walletType})`
+                                    : ''}
+                                </p>
+                              )}
+                              {selectedPaymentConfig.accountName && (
+                                <p className="text-slate-700">
+                                  Account Title: <strong>{selectedPaymentConfig.accountName}</strong>
+                                </p>
+                              )}
+                              {selectedPaymentConfig.routingNumber && (
+                                <p className="text-slate-600 font-mono">
+                                  Routing: {selectedPaymentConfig.routingNumber}
+                                </p>
+                              )}
+                              {selectedPaymentConfig.instructions && (
+                                <p className="text-slate-600 leading-relaxed pt-1">
+                                  {selectedPaymentConfig.instructions}
+                                </p>
+                              )}
+                            </div>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                              <div>
+                                <label className="block font-semibold text-slate-700 mb-1">
+                                  Transaction ID / Reference{' '}
+                                  {selectedPaymentConfig.requiresTransactionId !== false && (
+                                    <span className="text-rose-500">*</span>
+                                  )}
+                                </label>
+                                <input
+                                  type="text"
+                                  data-testid="checkout-payment-reference-input"
+                                  required={selectedPaymentConfig.requiresTransactionId !== false}
+                                  value={paymentReference}
+                                  onChange={(e) => setPaymentReference(e.target.value)}
+                                  placeholder="e.g. TRX9A82B1C"
+                                  className="w-full min-h-[40px] px-3 py-2 rounded-lg border border-slate-200 bg-white text-slate-900 font-mono"
+                                />
+                              </div>
+                              <div>
+                                <label className="block font-semibold text-slate-700 mb-1">
+                                  Sender Number / Account (Optional)
+                                </label>
+                                <input
+                                  type="text"
+                                  data-testid="checkout-payment-sender-input"
+                                  value={paymentSenderNumber}
+                                  onChange={(e) => setPaymentSenderNumber(e.target.value)}
+                                  placeholder="01XXXXXXXXX"
+                                  className="w-full min-h-[40px] px-3 py-2 rounded-lg border border-slate-200 bg-white text-slate-900 font-mono"
+                                />
+                              </div>
+                            </div>
+                          </div>
+                        )}
+
+                        {selectedPaymentConfig && selectedPaymentConfig.provider === 'cod' && selectedPaymentConfig.instructions && (
+                          <div className="p-3 rounded-xl border border-slate-200 bg-slate-50 text-slate-700 text-[11px]">
+                            {selectedPaymentConfig.instructions}
+                          </div>
+                        )}
+
+                        {selectedPaymentConfig && selectedPaymentConfig.mode === 'api' && !selectedPaymentConfig.apiProviderVerified && (
+                          <div
+                            data-testid="storefront-api-gateway-unavailable"
+                            className="p-3.5 rounded-xl border border-amber-200 bg-amber-50 text-amber-900 text-[11px] leading-relaxed"
+                          >
+                            {selectedPaymentConfig.apiNotice ||
+                              `${selectedPaymentConfig.label} automated payment verification is not connected yet.`}
+                          </div>
+                        )}
 
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                           <div>
@@ -2730,7 +2989,14 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
 
                         <button
                           type="submit"
-                          disabled={isSubmittingOrder || cart.length === 0}
+                          data-testid="checkout-submit-order-btn"
+                          disabled={
+                            isSubmittingOrder ||
+                            cart.length === 0 ||
+                            enabledPaymentMethods.length === 0 ||
+                            (selectedPaymentConfig?.mode === 'api' &&
+                              !selectedPaymentConfig.apiProviderVerified)
+                          }
                           className={`w-full min-h-[46px] px-5 py-3 ${buttonRadiusClass} text-white font-bold text-xs sm:text-sm shadow-sm hover:opacity-90 transition-opacity disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2 cursor-pointer`}
                           style={{ backgroundColor: brandColor }}
                         >
@@ -2739,6 +3005,8 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
                               <Loader2 className="w-4 h-4 animate-spin" />
                               <span>Verifying Stock &amp; Saving Order...</span>
                             </>
+                          ) : enabledPaymentMethods.length === 0 ? (
+                            <span>Checkout Unavailable — No Active Payment Methods</span>
                           ) : (
                             <>
                               <ShoppingBag className="w-4 h-4" />
@@ -2853,7 +3121,9 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
       }
 
       case 'blog': {
-        if (publishedBlogPosts.length === 0) return null;
+        if (!blogSubscriptionAccess.allowed || !isBlogEnabled || publishedBlogPosts.length === 0) {
+          return null;
+        }
 
         const blogTitle = section.title || site.blogConfig?.title || 'Stories & Updates';
         const blogSubtitle =
@@ -3947,7 +4217,33 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
 
           {/* Dynamic Website Content: Public Blog Listing / Post Page OR Ordered Homepage Sections */}
           <main>
-            {effectiveBlogMode === 'listing' ? (
+            {(effectiveBlogMode === 'listing' || effectiveBlogMode === 'post') &&
+            !blogSubscriptionAccess.allowed ? (
+              <section
+                data-testid="storefront-blog-unavailable"
+                className="py-16 px-4 sm:px-6 max-w-2xl mx-auto min-h-[60vh] flex items-center justify-center"
+              >
+                <div className="w-full p-8 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/70 text-center space-y-4">
+                  <BookOpen className="w-9 h-9 text-slate-400 mx-auto" />
+                  <h2 className="text-xl font-extrabold text-slate-900 dark:text-white">
+                    {lang === 'bn' ? 'ব্লগ অনুপলব্ধ' : 'Blog Currently Unavailable'}
+                  </h2>
+                  <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                    {lang === 'bn'
+                      ? 'এই ওয়েবসাইটের সাবস্ক্রিপশন সক্রিয় না থাকায় ব্লগ সেকশনটি এখন বন্ধ রয়েছে।'
+                      : 'The storefront blog is unavailable while the website subscription is inactive.'}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={(e) => returnToStoreHome(e)}
+                    className={`px-5 py-2.5 ${buttonRadiusClass} text-white text-xs font-semibold cursor-pointer`}
+                    style={{ backgroundColor: brandColor }}
+                  >
+                    {lang === 'bn' ? 'হোমপেজে ফিরুন' : 'Return to Storefront'}
+                  </button>
+                </div>
+              </section>
+            ) : effectiveBlogMode === 'listing' ? (
               <section className="py-10 sm:py-14 px-4 sm:px-6 max-w-5xl mx-auto space-y-8 min-h-[60vh]">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <button

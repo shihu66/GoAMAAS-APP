@@ -160,6 +160,10 @@ export const MerchantOrderInvoice: React.FC<MerchantOrderInvoiceProps> = ({
     0,
     Number(order.discount ?? order.items?.[0]?.orderMeta?.discountTotal) || 0
   );
+  const paymentReference =
+    order.paymentReference || order.items?.[0]?.orderMeta?.paymentReference;
+  const paymentSenderNumber =
+    order.paymentSenderNumber || order.items?.[0]?.orderMeta?.paymentSenderNumber;
   const grandTotal = Math.max(0, Number(order.total) || itemsSubtotal + deliveryFee);
 
   useEffect(() => {
@@ -272,6 +276,8 @@ export const MerchantOrderInvoice: React.FC<MerchantOrderInvoiceProps> = ({
         <div style="text-align:right;">
           <div style="font-size:11px;font-weight:700;color:#64748b;text-transform:uppercase;">${escapeHtml(t.paymentMethod)}</div>
           <div style="font-weight:600;margin-top:4px;">${escapeHtml(order.paymentMethod)} (${escapeHtml(t.payStatuses[order.paymentStatus] || order.paymentStatus)})</div>
+          ${paymentReference ? `<div style="font-family:monospace;font-size:11px;color:#334155;margin-top:2px;">Ref: ${escapeHtml(paymentReference)}</div>` : ''}
+          ${paymentSenderNumber ? `<div style="font-family:monospace;font-size:11px;color:#475569;">From: ${escapeHtml(paymentSenderNumber)}</div>` : ''}
           ${order.deliveryMethod ? `<div style="color:#475569;margin-top:4px;">${escapeHtml(order.deliveryMethod)}</div>` : ''}
           ${order.courierName ? `<div style="color:#475569;">${escapeHtml(order.courierName)} ${order.trackingCode ? `· ${escapeHtml(order.trackingCode)}` : ''}</div>` : ''}
         </div>
@@ -507,6 +513,22 @@ export const MerchantOrderInvoice: React.FC<MerchantOrderInvoiceProps> = ({
                   {t.payStatuses[order.paymentStatus] || order.paymentStatus}
                 </span>
               </div>
+              {paymentReference && (
+                <div className="flex justify-between gap-2">
+                  <span className="text-slate-500">Payment Ref:</span>
+                  <span className="font-mono font-semibold text-slate-800 text-right">
+                    {paymentReference}
+                  </span>
+                </div>
+              )}
+              {paymentSenderNumber && (
+                <div className="flex justify-between gap-2">
+                  <span className="text-slate-500">Sender No:</span>
+                  <span className="font-mono text-slate-700 text-right">
+                    {paymentSenderNumber}
+                  </span>
+                </div>
+              )}
               {order.deliveryMethod && (
                 <div className="flex justify-between gap-2">
                   <span className="text-slate-500">{t.deliveryMethod}:</span>

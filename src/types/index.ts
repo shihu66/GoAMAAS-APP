@@ -103,6 +103,13 @@ export interface OrderItemMetadata {
   orderNotes?: string;
   customerAuthUserId?: string;
   discountTotal?: number;
+  merchantPaymentMethodId?: string;
+  paymentProvider?: MerchantPaymentProvider;
+  paymentMode?: MerchantPaymentMode;
+  paymentReference?: string;
+  paymentSenderNumber?: string;
+  paymentVerificationStatus?: 'not_required' | 'pending' | 'verified' | 'rejected';
+  freeDeliveryApplied?: boolean;
   statusHistory?: OrderStatusHistoryEntry[];
   merchantBrandingSnapshot?: MerchantBrandingSnapshot;
 }
@@ -122,6 +129,96 @@ export interface OrderItem {
 export type OrderStatus = 'pending' | 'confirmed' | 'processing' | 'shipped' | 'delivered' | 'cancelled';
 export type PaymentStatus = 'paid' | 'pending' | 'failed' | 'refunded';
 
+export type MerchantPaymentProvider =
+  | 'cod'
+  | 'bkash'
+  | 'nagad'
+  | 'rocket'
+  | 'bank_transfer'
+  | 'sslcommerz';
+
+export type MerchantPaymentMode = 'manual' | 'api';
+
+export interface MerchantPaymentMethodConfig {
+  id: string;
+  provider: MerchantPaymentProvider;
+  mode: MerchantPaymentMode;
+  label: string;
+  enabled: boolean;
+  receivingNumber?: string;
+  walletType?: 'personal' | 'agent' | 'merchant';
+  accountName?: string;
+  bankName?: string;
+  branchName?: string;
+  routingNumber?: string;
+  instructions?: string;
+  requiresTransactionId?: boolean;
+  apiConfigured?: boolean;
+  apiProviderVerified?: boolean;
+  apiMerchantAccount?: string;
+  apiNotice?: string;
+  sortOrder?: number;
+  updatedAt?: string;
+}
+
+export interface MerchantDeliveryZone {
+  id: string;
+  key: string;
+  label: string;
+  fee: number;
+  enabled: boolean;
+  matchCities?: string[];
+}
+
+export interface MerchantDeliverySettings {
+  enabled: boolean;
+  insideCityLabel: string;
+  insideCityCharge: number;
+  outsideCityLabel: string;
+  outsideCityCharge: number;
+  storePickupEnabled: boolean;
+  storePickupLabel: string;
+  freeDeliveryThreshold?: number | null;
+  extraZones?: MerchantDeliveryZone[];
+  deliveryInstructions?: string;
+  updatedAt?: string;
+}
+
+export interface MerchantCheckoutSettings {
+  configured?: boolean;
+  paymentMethods: MerchantPaymentMethodConfig[];
+  deliverySettings: MerchantDeliverySettings;
+  updatedAt?: string;
+}
+
+export interface MerchantGatewaySecretInput {
+  provider: Exclude<MerchantPaymentProvider, 'cod' | 'bank_transfer'>;
+  environment?: 'sandbox' | 'live';
+  merchantAccount?: string;
+  merchantId?: string;
+  storeId?: string;
+  appKey?: string;
+  appSecret?: string;
+  username?: string;
+  password?: string;
+  storePassword?: string;
+}
+
+export interface MerchantGatewaySecretStatus {
+  provider: Exclude<MerchantPaymentProvider, 'cod' | 'bank_transfer'>;
+  configured: boolean;
+  providerVerified: boolean;
+  environment?: 'sandbox' | 'live';
+  merchantAccount?: string;
+  hasAppKey?: boolean;
+  hasAppSecret?: boolean;
+  hasUsername?: boolean;
+  hasPassword?: boolean;
+  hasStoreId?: boolean;
+  hasStorePassword?: boolean;
+  updatedAt?: string;
+}
+
 export interface Order {
   id: string;
   storeId?: string;
@@ -138,7 +235,11 @@ export interface Order {
   status: OrderStatus;
   statusHistory?: OrderStatusHistoryEntry[];
   paymentStatus: PaymentStatus;
-  paymentMethod: 'Cash on Delivery (COD)' | 'bKash' | 'Nagad' | 'Card' | 'Bank Transfer';
+  paymentMethod: 'Cash on Delivery (COD)' | 'bKash' | 'Nagad' | 'Rocket' | 'Card' | 'Bank Transfer' | 'SSLCommerz';
+  paymentMode?: MerchantPaymentMode;
+  paymentReference?: string;
+  paymentSenderNumber?: string;
+  paymentVerificationStatus?: 'not_required' | 'pending' | 'verified' | 'rejected';
   shippingAddress: string;
   city: string;
   deliveryArea?: string;
@@ -508,6 +609,7 @@ export interface WebsiteEditableFields {
   customDomain?: string;
   blogConfig?: WebsiteBlogConfig;
   blogPosts?: WebsiteBlogPost[];
+  checkoutSettings?: MerchantCheckoutSettings;
 }
 
 export interface SubscribedWebsite {
@@ -556,6 +658,7 @@ export interface SubscribedWebsite {
   themeSettings?: WebsiteThemeSettings;
   blogConfig?: WebsiteBlogConfig;
   blogPosts?: WebsiteBlogPost[];
+  checkoutSettings?: MerchantCheckoutSettings;
   hasUnpublishedDraft?: boolean;
   draftConfig?: WebsiteEditableFields;
   planName: string; // 'GoAMAAS Website'
@@ -619,6 +722,7 @@ export interface CreateSubscribedWebsiteInput {
   themeSettings?: WebsiteThemeSettings;
   blogConfig?: WebsiteBlogConfig;
   blogPosts?: WebsiteBlogPost[];
+  checkoutSettings?: MerchantCheckoutSettings;
 }
 
 export interface WebsiteSubscriptionPlanConfig {

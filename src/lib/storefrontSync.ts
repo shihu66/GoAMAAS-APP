@@ -1,4 +1,5 @@
 import {
+  MerchantCheckoutSettings,
   OrderItem,
   OrderItemMetadata,
   Product,
@@ -10,6 +11,10 @@ import {
   WebsiteSectionConfig,
   WebsiteThemeSettings,
 } from '../types';
+import {
+  isValidCustomerPaymentReference,
+  sanitizeCheckoutSettingsForPublic,
+} from './checkoutSettings';
 
 export const STOREFRONT_META_SOCIAL_KEY = '__storefrontMeta';
 
@@ -219,6 +224,7 @@ export interface PublicStorefrontMetaEnvelope {
   nicheLabel?: string;
   blogConfig?: SubscribedWebsite['blogConfig'];
   blogPosts?: SubscribedWebsite['blogPosts'];
+  checkoutSettings?: MerchantCheckoutSettings;
 }
 
 export function sanitizeSocialLinksObject(raw: unknown): SubscribedWebsite['socialLinks'] {
@@ -264,6 +270,9 @@ export function embedPublicStorefrontMetaInConfig(
     ? rawBlogPostsSource.filter((p: any) => p && String(p.status || '').trim().toLowerCase() === 'published')
     : undefined;
 
+  const rawCheckoutSettings = rawConfig.checkoutSettings ?? existingMeta?.checkoutSettings;
+  const resolvedCheckoutSettings = sanitizeCheckoutSettingsForPublic(rawCheckoutSettings);
+
   const meta: PublicStorefrontMetaEnvelope = {
     heroImageUrl: typeof rawConfig.heroImageUrl === 'string' ? rawConfig.heroImageUrl.trim() : '',
     heroCtaText: typeof rawConfig.heroCtaText === 'string' ? rawConfig.heroCtaText.trim() : '',
@@ -293,6 +302,7 @@ export function embedPublicStorefrontMetaInConfig(
     nicheLabel: typeof rawConfig.nicheLabel === 'string' ? rawConfig.nicheLabel.trim() : '',
     ...(resolvedMetaBlogConfig ? { blogConfig: resolvedMetaBlogConfig } : {}),
     ...(resolvedMetaBlogPosts !== undefined ? { blogPosts: resolvedMetaBlogPosts } : {}),
+    ...(resolvedCheckoutSettings ? { checkoutSettings: resolvedCheckoutSettings } : {}),
   };
 
   return {
@@ -302,6 +312,9 @@ export function embedPublicStorefrontMetaInConfig(
       : {}),
     ...(rawConfig.blogPosts !== undefined && resolvedMetaBlogPosts !== undefined
       ? { blogPosts: resolvedMetaBlogPosts }
+      : {}),
+    ...(rawConfig.checkoutSettings !== undefined && resolvedCheckoutSettings
+      ? { checkoutSettings: resolvedCheckoutSettings }
       : {}),
     socialLinks: {
       ...cleanSocials,
@@ -329,6 +342,7 @@ export function extractPublicStorefrontMeta(raw: Record<string, any> | null | un
   nicheLabel?: string;
   blogConfig?: SubscribedWebsite['blogConfig'];
   blogPosts?: SubscribedWebsite['blogPosts'];
+  checkoutSettings?: MerchantCheckoutSettings;
 } {
   const src = raw && typeof raw === 'object' ? raw : {};
   const cfg = src.config && typeof src.config === 'object' ? src.config : {};
@@ -397,6 +411,10 @@ export function extractPublicStorefrontMeta(raw: Record<string, any> | null | un
     ? metaRaw.blogPosts
     : [];
 
+  const checkoutSettings = sanitizeCheckoutSettingsForPublic(
+    src.checkoutSettings || cfg.checkoutSettings || metaRaw.checkoutSettings
+  );
+
   return {
     socialLinks: sanitizeSocialLinksObject(rawSocials),
     heroImageUrl: pickStr('heroImageUrl'),
@@ -416,6 +434,7 @@ export function extractPublicStorefrontMeta(raw: Record<string, any> | null | un
     nicheLabel: pickStr('nicheLabel'),
     blogConfig,
     blogPosts: blogPosts.filter((p: any) => p && String(p.status || '').trim().toLowerCase() === 'published'),
+    ...(checkoutSettings ? { checkoutSettings } : {}),
   };
 }
 
@@ -694,7 +713,8 @@ export type PublicDeliveryMethod =
   | 'Store Pickup'
   | 'inside_dhaka'
   | 'outside_dhaka'
-  | 'store_pickup';
+  | 'store_pickup'
+  | string;
 
 export interface PublicCustomerOrderInput {
   subdomain: string;
@@ -719,7 +739,11 @@ export interface PublicCustomerOrderInput {
     orderNotes?: string;
   };
   deliveryMethod: PublicDeliveryMethod;
-  paymentMethod: 'Cash on Delivery (COD)' | 'bKash' | 'Nagad' | 'Bank Transfer';
+  deliveryZoneId?: string;
+  paymentMethod: 'Cash on Delivery (COD)' | 'bKash' | 'Nagad' | 'Rocket' | 'Bank Transfer' | 'SSLCommerz';
+  paymentMethodId?: string;
+  paymentReference?: string;
+  paymentSenderNumber?: string;
   items: Array<{
     productId: string;
     quantity: number;
@@ -803,6 +827,12 @@ export function validatePublicCustomerOrderInput(
     if (!Number.isInteger(qty) || qty < 1 || qty > 999) {
       return { valid: false, error: 'Item quantity must be a whole number of at least 1.' };
     }
+  }
+  if (input.paymentReference && !isValidCustomerPaymentReference(input.paymentReference)) {
+    return {
+      valid: false,
+      error: 'Payment Transaction ID / Reference must be 4–64 valid characters.',
+    };
   }
   return { valid: true };
 }

@@ -24,6 +24,9 @@ import {
   AdminWebsiteDeleteResult,
   AdminStorageCleanupRetryResult,
   WebsiteStorageCleanupJob,
+  MerchantCheckoutSettings,
+  MerchantGatewaySecretInput,
+  MerchantGatewaySecretStatus,
 } from '../types';
 import { validateImageFileBinaryAndExtension } from './security';
 import {
@@ -35,6 +38,8 @@ import {
   resolveAuthoritativeServicePrice,
 } from '../data/pricingConfig';
 import {
+  BLOG_SUBSCRIPTION_REQUIRED_MESSAGE,
+  evaluateWebsiteBlogSubscriptionAccess,
   validateClientWriteSessionOwnership,
   validateManualPaymentSubmissionInput,
 } from './paymentWorkflow';
@@ -48,6 +53,10 @@ import {
   normalizeWebsiteBlogConfig,
   resolveEffectiveStorefrontBlogConfig,
 } from './storefrontSync';
+import {
+  DEFAULT_MERCHANT_DELIVERY_SETTINGS,
+  sanitizeCheckoutSettingsForPublic,
+} from './checkoutSettings';
 
 export const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -3498,7 +3507,10 @@ export function sanitizeWebsiteConfigForInsert(rawConfig: Record<string, any> | 
   for (const [key, value] of Object.entries(rawConfig)) {
     if (restrictedSet.has(key)) continue;
     if (value !== undefined) {
-      cleaned[key] = value;
+      cleaned[key] =
+        key === 'checkoutSettings' && value && typeof value === 'object'
+          ? sanitizeCheckoutSettingsForPublic(value as MerchantCheckoutSettings)
+          : value;
     }
   }
   return embedPublicStorefrontMetaInConfig(cleaned);
@@ -3634,6 +3646,10 @@ export function mapDatabaseRowToSubscribedWebsite(row: any): SubscribedWebsite {
     blogPosts: Array.isArray(config.blogPosts)
       ? config.blogPosts
       : storefrontMeta.blogPosts || [],
+    checkoutSettings:
+      config.checkoutSettings && typeof config.checkoutSettings === 'object'
+        ? sanitizeCheckoutSettingsForPublic(config.checkoutSettings as MerchantCheckoutSettings)
+        : storefrontMeta.checkoutSettings,
     hasUnpublishedDraft: hasDraft,
     draftConfig: hasDraft ? draftRaw : undefined,
     planName: row.plan_tier || 'GoAMAAS Website',
@@ -3956,6 +3972,15 @@ export function normalizeResolvedPublicSitePayload(rawSite: Record<string, any>)
     [rawSite.blogConfig, rawSite.blog_config, storefrontMeta.blogConfig],
     publishedBlogPosts.length
   );
+  const rawCheckoutSettings =
+    rawSite.checkoutSettings ||
+    rawSite.checkout_settings ||
+    storefrontMeta.checkoutSettings;
+  const resolvedCheckoutSettings =
+    rawCheckoutSettings && typeof rawCheckoutSettings === 'object'
+      ? sanitizeCheckoutSettingsForPublic(rawCheckoutSettings as MerchantCheckoutSettings)
+      : undefined;
+
   return {
     ...rawSite,
     heroImageUrl: storefrontMeta.heroImageUrl || undefined,
@@ -3976,6 +4001,7 @@ export function normalizeResolvedPublicSitePayload(rawSite: Record<string, any>)
     themeSettings: storefrontMeta.themeSettings,
     blogConfig: normalizedBlogConfig,
     blogPosts: publishedBlogPosts,
+    ...(resolvedCheckoutSettings ? { checkoutSettings: resolvedCheckoutSettings } : {}),
     servicesOrProducts: visibleItems,
   };
 }
@@ -4222,7 +4248,7 @@ export async function updateClientWebsiteInDb(
 
     const { data: current, error: fetchErr } = await supabase
       .from('subscribed_websites')
-      .select('config, business_name, deployment_status')
+      .select('id, user_id, store_id, config, business_name, status, payment_status, deployment_status, current_period_end, next_billing_date')
       .eq('id', websiteId)
       .maybeSingle();
 
@@ -4232,6 +4258,25 @@ export async function updateClientWebsiteInDb(
     if (!current) {
       return { success: false, error: new Error('Website not found in database') };
     }
+
+    if (updates.blogConfig !== undefined || updates.blogPosts !== undefined) {
+      const blogGate = evaluateWebsiteBlogSubscriptionAccess({
+        id: (current as any).id || websiteId,
+        subscriptionStatus: (current as any).status,
+        paymentStatus: (current as any).payment_status,
+        deploymentStatus: (current as any).deployment_status,
+        currentPeriodEnd: (current as any).current_period_end,
+        nextBillingDate: (current as any).next_billing_date,
+      });
+      if (!blogGate.allowed) {
+        return { success: false, error: new Error(BLOG_SUBSCRIPTION_REQUIRED_MESSAGE) };
+      }
+    }
+
+    const sanitizedCheckoutSettings =
+      updates.checkoutSettings !== undefined && updates.checkoutSettings !== null
+        ? sanitizeCheckoutSettingsForPublic(updates.checkoutSettings)
+        : undefined;
 
     const currentConfig = (current?.config as Record<string, any>) || {};
     const configPatch: Record<string, any> = {
@@ -4268,6 +4313,7 @@ export async function updateClientWebsiteInDb(
       ...(updates.templateName !== undefined && { templateName: updates.templateName }),
       ...(updates.blogConfig !== undefined && { blogConfig: updates.blogConfig }),
       ...(updates.blogPosts !== undefined && { blogPosts: updates.blogPosts }),
+      ...(sanitizedCheckoutSettings !== undefined && { checkoutSettings: sanitizedCheckoutSettings }),
     };
 
     const isCurrentlyLive = current.deployment_status === 'live';
@@ -4473,6 +4519,158 @@ export async function fetchWebsiteBlogPostsFromDb(
   }
 }
 
+async function authorizeWebsiteBlogWrite(
+  websiteId: string
+): Promise<{
+  authorized: boolean;
+  ownerUserId?: string;
+  authUserId?: string;
+  error: Error | null;
+}> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { authorized: true, error: null };
+  }
+
+  const sessionRes = await ensureActiveSupabaseSession();
+  if (sessionRes.error || !sessionRes.user) {
+    return {
+      authorized: false,
+      error: new Error(sessionRes.error?.message || 'Authentication required to create or publish blog posts.'),
+    };
+  }
+  const authUser = sessionRes.user;
+  const cleanWebsiteId = (websiteId || '').trim();
+  if (!UUID_REGEX.test(cleanWebsiteId)) {
+    return { authorized: false, error: new Error('Invalid website ID format: expected UUID') };
+  }
+
+  const { data: siteRow, error: siteErr } = await supabase
+    .from('subscribed_websites')
+    .select('id, user_id, store_id, status, payment_status, deployment_status, current_period_end, next_billing_date')
+    .eq('id', cleanWebsiteId)
+    .maybeSingle();
+
+  if (siteErr || !siteRow) {
+    const diagReason = siteErr ? 'OWNERSHIP_QUERY_ERROR' : 'WEBSITE_NOT_FOUND';
+    console.warn('[GoAMAAS Blog Authorization Diagnostic]', {
+      reasonCode: diagReason,
+      websiteFound: false,
+      userIdMatch: false,
+      storeIdPresent: false,
+      storeOwnerMatch: false,
+      membershipMatch: false,
+      queryErrorCode: siteErr?.code || siteErr?.message || null,
+    });
+    return {
+      authorized: false,
+      error: new Error(siteErr?.message || 'Website not found or you do not have permission to post on this website.'),
+    };
+  }
+
+  const rawSiteUserId = siteRow.user_id ? String(siteRow.user_id).trim() : '';
+  const userIdMatch = Boolean(rawSiteUserId && rawSiteUserId === authUser.id);
+  const siteStoreId = (siteRow as any).store_id;
+  const storeIdPresent = Boolean(siteStoreId && UUID_REGEX.test(String(siteStoreId)));
+
+  let isAuthorized = false;
+  let ownerUserId = rawSiteUserId || authUser.id;
+  let storeOwnerMatch = false;
+  let membershipMatch = false;
+  let queryErrorCode: string | null = null;
+  let reasonCode = 'OWNER_MISMATCH';
+
+  if (userIdMatch) {
+    isAuthorized = true;
+  } else if (!storeIdPresent) {
+    reasonCode = rawSiteUserId ? 'OWNER_MISMATCH' : 'STORE_NOT_FOUND';
+  } else {
+    const { data: storeRow, error: storeErr } = await supabase
+      .from('stores')
+      .select('id, owner_id')
+      .eq('id', siteStoreId)
+      .maybeSingle();
+
+    if (storeErr) {
+      queryErrorCode = storeErr.code || storeErr.message || 'STORES_QUERY_ERROR';
+      reasonCode = 'OWNERSHIP_QUERY_ERROR';
+    } else if (!storeRow) {
+      reasonCode = 'STORE_NOT_FOUND';
+    } else if (storeRow.owner_id && String(storeRow.owner_id).trim() === authUser.id) {
+      storeOwnerMatch = true;
+      isAuthorized = true;
+      ownerUserId = rawSiteUserId || String(storeRow.owner_id).trim();
+    } else {
+      storeOwnerMatch = false;
+      reasonCode = 'STORE_OWNER_MISMATCH';
+    }
+
+    if (!isAuthorized) {
+      const { data: memRow, error: memErr } = await supabase
+        .from('store_members')
+        .select('id')
+        .eq('store_id', siteStoreId)
+        .eq('user_id', authUser.id)
+        .eq('status', 'active')
+        .maybeSingle();
+
+      if (memErr) {
+        queryErrorCode = queryErrorCode || memErr.code || memErr.message || 'MEMBERS_QUERY_ERROR';
+        reasonCode = 'OWNERSHIP_QUERY_ERROR';
+      } else if (memRow) {
+        membershipMatch = true;
+        isAuthorized = true;
+      } else {
+        membershipMatch = false;
+        if (reasonCode !== 'OWNERSHIP_QUERY_ERROR' && reasonCode !== 'STORE_NOT_FOUND') {
+          reasonCode = 'MEMBERSHIP_NOT_FOUND';
+        }
+      }
+    }
+  }
+
+  if (!isAuthorized) {
+    console.warn('[GoAMAAS Blog Authorization Diagnostic]', {
+      reasonCode,
+      websiteFound: true,
+      userIdMatch,
+      storeIdPresent,
+      storeOwnerMatch,
+      membershipMatch,
+      queryErrorCode,
+    });
+
+    return {
+      authorized: false,
+      error: new Error(
+        `Unauthorized: You do not have permission to create blog posts for this website. [${reasonCode}]`
+      ),
+    };
+  }
+
+  const subscriptionAccess = evaluateWebsiteBlogSubscriptionAccess({
+    id: (siteRow as any).id || cleanWebsiteId,
+    subscriptionStatus: (siteRow as any).status,
+    paymentStatus: (siteRow as any).payment_status,
+    deploymentStatus: (siteRow as any).deployment_status,
+    currentPeriodEnd: (siteRow as any).current_period_end,
+    nextBillingDate: (siteRow as any).next_billing_date,
+  });
+
+  if (!subscriptionAccess.allowed) {
+    return {
+      authorized: false,
+      error: new Error(BLOG_SUBSCRIPTION_REQUIRED_MESSAGE),
+    };
+  }
+
+  return {
+    authorized: true,
+    ownerUserId,
+    authUserId: authUser.id,
+    error: null,
+  };
+}
+
 export async function createWebsiteBlogPostInDb(
   input: WebsiteBlogPostDraftInput
 ): Promise<{ data: WebsiteBlogPost | null; error: Error | null }> {
@@ -4487,126 +4685,18 @@ export async function createWebsiteBlogPostInDb(
     return { data: localPost, error: null };
   }
   try {
-    const sessionRes = await ensureActiveSupabaseSession();
-    if (sessionRes.error || !sessionRes.user) {
-      return {
-        data: null,
-        error: new Error(sessionRes.error?.message || 'Authentication required to create or publish blog posts.'),
-      };
-    }
-    const authUser = sessionRes.user;
     const cleanWebsiteId = (input.websiteId || '').trim();
-    if (!UUID_REGEX.test(cleanWebsiteId)) {
-      return { data: null, error: new Error('Invalid website ID format: expected UUID') };
-    }
-
-    const { data: siteRow, error: siteErr } = await supabase
-      .from('subscribed_websites')
-      .select('id, user_id, store_id')
-      .eq('id', cleanWebsiteId)
-      .maybeSingle();
-
-    if (siteErr || !siteRow) {
-      const diagReason = siteErr ? 'OWNERSHIP_QUERY_ERROR' : 'WEBSITE_NOT_FOUND';
-      console.warn('[GoAMAAS Blog Authorization Diagnostic]', {
-        reasonCode: diagReason,
-        websiteFound: false,
-        userIdMatch: false,
-        storeIdPresent: false,
-        storeOwnerMatch: false,
-        membershipMatch: false,
-        queryErrorCode: siteErr?.code || siteErr?.message || null,
-      });
+    const authGate = await authorizeWebsiteBlogWrite(cleanWebsiteId);
+    if (!authGate.authorized || !authGate.ownerUserId) {
       return {
         data: null,
-        error: new Error(siteErr?.message || 'Website not found or you do not have permission to post on this website.'),
-      };
-    }
-    const rawSiteUserId = siteRow.user_id ? String(siteRow.user_id).trim() : '';
-    const userIdMatch = Boolean(rawSiteUserId && rawSiteUserId === authUser.id);
-    const siteStoreId = (siteRow as any).store_id;
-    const storeIdPresent = Boolean(siteStoreId && UUID_REGEX.test(String(siteStoreId)));
-
-    let isAuthorized = false;
-    let ownerUserId = rawSiteUserId || authUser.id;
-    let storeOwnerMatch = false;
-    let membershipMatch = false;
-    let queryErrorCode: string | null = null;
-    let reasonCode: string = 'OWNER_MISMATCH';
-
-    if (userIdMatch) {
-      isAuthorized = true;
-    } else if (!storeIdPresent) {
-      reasonCode = rawSiteUserId ? 'OWNER_MISMATCH' : 'STORE_NOT_FOUND';
-    } else {
-      // 1. Check if user is owner of the parent store in public.stores
-      const { data: storeRow, error: storeErr } = await supabase
-        .from('stores')
-        .select('id, owner_id')
-        .eq('id', siteStoreId)
-        .maybeSingle();
-
-      if (storeErr) {
-        queryErrorCode = storeErr.code || storeErr.message || 'STORES_QUERY_ERROR';
-        reasonCode = 'OWNERSHIP_QUERY_ERROR';
-      } else if (!storeRow) {
-        reasonCode = 'STORE_NOT_FOUND';
-      } else if (storeRow.owner_id && String(storeRow.owner_id).trim() === authUser.id) {
-        storeOwnerMatch = true;
-        isAuthorized = true;
-        ownerUserId = rawSiteUserId || String(storeRow.owner_id).trim();
-      } else {
-        storeOwnerMatch = false;
-        reasonCode = 'STORE_OWNER_MISMATCH';
-      }
-
-      // 2. Check if user has active store membership in public.store_members
-      if (!isAuthorized) {
-        const { data: memRow, error: memErr } = await supabase
-          .from('store_members')
-          .select('id')
-          .eq('store_id', siteStoreId)
-          .eq('user_id', authUser.id)
-          .eq('status', 'active')
-          .maybeSingle();
-
-        if (memErr) {
-          queryErrorCode = queryErrorCode || memErr.code || memErr.message || 'MEMBERS_QUERY_ERROR';
-          reasonCode = 'OWNERSHIP_QUERY_ERROR';
-        } else if (memRow) {
-          membershipMatch = true;
-          isAuthorized = true;
-        } else {
-          membershipMatch = false;
-          if (reasonCode !== 'OWNERSHIP_QUERY_ERROR' && reasonCode !== 'STORE_NOT_FOUND') {
-            reasonCode = 'MEMBERSHIP_NOT_FOUND';
-          }
-        }
-      }
-    }
-
-    if (!isAuthorized) {
-      console.warn('[GoAMAAS Blog Authorization Diagnostic]', {
-        reasonCode,
-        websiteFound: true,
-        userIdMatch,
-        storeIdPresent,
-        storeOwnerMatch,
-        membershipMatch,
-        queryErrorCode,
-      });
-
-      return {
-        data: null,
-        error: new Error(
-          `Unauthorized: You do not have permission to create blog posts for this website. [${reasonCode}]`
-        ),
+        error: authGate.error || new Error('Unauthorized: You do not have permission to create blog posts for this website.'),
       };
     }
 
     const payload: Record<string, any> = {
       website_id: cleanWebsiteId,
-      user_id: ownerUserId,
+      user_id: authGate.ownerUserId,
       title: input.title,
       slug: input.slug,
       content: input.content,
@@ -4643,6 +4733,28 @@ export async function updateWebsiteBlogPostInDb(
     return { data: null, error: null };
   }
   try {
+    const { data: existingPostRow, error: lookupErr } = await supabase
+      .from('website_blog_posts')
+      .select('id, website_id')
+      .eq('id', postId)
+      .maybeSingle();
+
+    if (lookupErr) {
+      return { data: null, error: new Error(lookupErr.message || 'Failed to verify blog post ownership') };
+    }
+    const targetWebsiteId = String(existingPostRow?.website_id || updates.websiteId || '').trim();
+    if (!targetWebsiteId) {
+      return { data: null, error: new Error('Blog post not found') };
+    }
+
+    const authGate = await authorizeWebsiteBlogWrite(targetWebsiteId);
+    if (!authGate.authorized) {
+      return {
+        data: null,
+        error: authGate.error || new Error(BLOG_SUBSCRIPTION_REQUIRED_MESSAGE),
+      };
+    }
+
     const payload: Record<string, any> = {
       updated_at: new Date().toISOString(),
     };
@@ -4684,6 +4796,27 @@ export async function deleteWebsiteBlogPostInDb(
     return { success: true, error: null };
   }
   try {
+    const { data: existingPostRow, error: lookupErr } = await supabase
+      .from('website_blog_posts')
+      .select('id, website_id')
+      .eq('id', postId)
+      .maybeSingle();
+
+    if (lookupErr) {
+      return { success: false, error: new Error(lookupErr.message || 'Failed to verify blog post ownership') };
+    }
+    if (!existingPostRow?.website_id) {
+      return { success: false, error: new Error('Blog post not found') };
+    }
+
+    const authGate = await authorizeWebsiteBlogWrite(String(existingPostRow.website_id));
+    if (!authGate.authorized) {
+      return {
+        success: false,
+        error: authGate.error || new Error(BLOG_SUBSCRIPTION_REQUIRED_MESSAGE),
+      };
+    }
+
     const { error } = await supabase
       .from('website_blog_posts')
       .delete()
@@ -4696,6 +4829,27 @@ export async function deleteWebsiteBlogPostInDb(
   } catch (err: unknown) {
     return { success: false, error: err instanceof Error ? err : new Error('Failed to delete blog post') };
   }
+}
+
+export async function updateWebsiteBlogConfigInDb(
+  websiteId: string,
+  config: WebsiteBlogConfig
+): Promise<{ success: boolean; error: Error | null }> {
+  if (!isSupabaseConfigured || !supabase) {
+    return { success: true, error: null };
+  }
+  const authGate = await authorizeWebsiteBlogWrite(websiteId);
+  if (!authGate.authorized) {
+    return {
+      success: false,
+      error: authGate.error || new Error(BLOG_SUBSCRIPTION_REQUIRED_MESSAGE),
+    };
+  }
+  return updateClientWebsiteInDb(
+    websiteId,
+    { blogConfig: config },
+    { saveAsDraftOnly: false, clearDraft: false }
+  );
 }
 
 interface AdminWebsiteActionApiResult {
@@ -6260,6 +6414,10 @@ interface RawOrderRow {
   status?: OrderStatus | null;
   payment_status?: 'paid' | 'pending' | 'failed' | null;
   payment_method?: string | null;
+  payment_mode?: 'manual' | 'api' | null;
+  payment_reference?: string | null;
+  payment_sender_number?: string | null;
+  payment_verification_status?: 'pending' | 'verified' | 'rejected' | 'not_required' | null;
   courier_name?: string | null;
   tracking_code?: string | null;
   source?: string | null;
@@ -6267,18 +6425,27 @@ interface RawOrderRow {
   created_at?: string;
 }
 
+function normalizeMappedOrderPaymentMethod(raw?: string | null): Order['paymentMethod'] {
+  if (
+    raw === 'bKash' ||
+    raw === 'Nagad' ||
+    raw === 'Rocket' ||
+    raw === 'Bank Transfer' ||
+    raw === 'Card' ||
+    raw === 'SSLCommerz' ||
+    raw === 'Cash on Delivery (COD)'
+  ) {
+    return raw;
+  }
+  return 'Cash on Delivery (COD)';
+}
+
 function mapRowToOrder(row: RawOrderRow): Order {
   const total = Number(row.total) || 0;
   const subtotal = Number(row.subtotal) || 0;
   const deliveryFee = Number(row.delivery_charge) || 0;
   const derivedDiscount = Math.max(0, subtotal + deliveryFee - total);
-  const allowedMethod =
-    row.payment_method === 'bKash' ||
-    row.payment_method === 'Nagad' ||
-    row.payment_method === 'Card' ||
-    row.payment_method === 'Bank Transfer'
-      ? row.payment_method
-      : 'Cash on Delivery (COD)';
+  const allowedMethod = normalizeMappedOrderPaymentMethod(row.payment_method);
 
   const rawItems = Array.isArray(row.items) ? row.items : [];
   const extractedMeta = extractOrderMetadataFromItems(rawItems);
@@ -6304,6 +6471,11 @@ function mapRowToOrder(row: RawOrderRow): Order {
       : undefined,
     paymentStatus: row.payment_status || 'pending',
     paymentMethod: allowedMethod,
+    paymentMode: row.payment_mode || extractedMeta?.paymentMode || undefined,
+    paymentReference: row.payment_reference || extractedMeta?.paymentReference || undefined,
+    paymentSenderNumber: row.payment_sender_number || extractedMeta?.paymentSenderNumber || undefined,
+    paymentVerificationStatus:
+      row.payment_verification_status || extractedMeta?.paymentVerificationStatus || undefined,
     shippingAddress: row.address || '',
     city: row.city || '',
     deliveryArea: extractedMeta?.deliveryArea || undefined,
@@ -6424,13 +6596,20 @@ export async function submitPublicWebsiteOrderInDb(
         ? (srv as any).statusHistory
         : srvMeta?.statusHistory,
       paymentStatus: (srv.paymentStatus as PaymentStatus) || srv.payment_status || 'pending',
-      paymentMethod:
-        srv.paymentMethod === 'bKash' ||
-        srv.paymentMethod === 'Nagad' ||
-        srv.paymentMethod === 'Card' ||
-        srv.paymentMethod === 'Bank Transfer'
-          ? srv.paymentMethod
-          : 'Cash on Delivery (COD)',
+      paymentMethod: normalizeMappedOrderPaymentMethod(
+        srv.paymentMethod || srv.payment_method
+      ),
+      paymentMode:
+        (srv as any).paymentMode || srv.payment_mode || srvMeta?.paymentMode || undefined,
+      paymentReference:
+        (srv as any).paymentReference || srv.payment_reference || srvMeta?.paymentReference || undefined,
+      paymentSenderNumber:
+        (srv as any).paymentSenderNumber || srv.payment_sender_number || srvMeta?.paymentSenderNumber || undefined,
+      paymentVerificationStatus:
+        (srv as any).paymentVerificationStatus ||
+        srv.payment_verification_status ||
+        srvMeta?.paymentVerificationStatus ||
+        undefined,
       shippingAddress: srv.shippingAddress || srv.address || '',
       city: srv.city || '',
       deliveryArea: srv.deliveryArea || undefined,
@@ -7267,4 +7446,186 @@ export async function updateSupportTicketInDb(
   }
 }
 
+// ==============================================================================
+// Merchant Payment & Delivery Checkout Settings API Helpers
+// ==============================================================================
 
+export async function fetchMerchantCheckoutSettingsFromApi(websiteId: string): Promise<{
+  checkoutSettings: MerchantCheckoutSettings | null;
+  apiSecretStatuses: Record<string, MerchantGatewaySecretStatus>;
+  error: Error | null;
+}> {
+  const cleanId = (websiteId || '').trim();
+  if (!UUID_REGEX.test(cleanId)) {
+    return {
+      checkoutSettings: null,
+      apiSecretStatuses: {},
+      error: new Error('Invalid website ID format'),
+    };
+  }
+  if (!isSupabaseConfigured || !supabase || typeof fetch !== 'function') {
+    return { checkoutSettings: null, apiSecretStatuses: {}, error: null };
+  }
+
+  try {
+    const sessionRes = await ensureActiveSupabaseSession();
+    const token = sessionRes.session?.access_token;
+    if (!token) {
+      return {
+        checkoutSettings: null,
+        apiSecretStatuses: {},
+        error: new Error('Authentication required to load merchant payment settings.'),
+      };
+    }
+
+    const res = await fetch(
+      `/api/merchant-payment-settings?websiteId=${encodeURIComponent(cleanId)}`,
+      {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: 'application/json',
+        },
+        cache: 'no-store',
+      }
+    );
+
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    if (!contentType.includes('application/json')) {
+      return {
+        checkoutSettings: null,
+        apiSecretStatuses: {},
+        error: new Error('Payment settings endpoint is unavailable.'),
+      };
+    }
+
+    const json = (await res.json()) as {
+      ok?: boolean;
+      error?: string;
+      checkoutSettings?: MerchantCheckoutSettings;
+      apiSecretStatuses?: Record<string, MerchantGatewaySecretStatus>;
+    };
+
+    if (!res.ok || json.ok === false) {
+      return {
+        checkoutSettings: null,
+        apiSecretStatuses: {},
+        error: new Error(json.error || 'Failed to load merchant payment settings'),
+      };
+    }
+
+    return {
+      checkoutSettings: json.checkoutSettings
+        ? sanitizeCheckoutSettingsForPublic(json.checkoutSettings) ?? null
+        : null,
+      apiSecretStatuses: json.apiSecretStatuses || {},
+      error: null,
+    };
+  } catch (err: unknown) {
+    return {
+      checkoutSettings: null,
+      apiSecretStatuses: {},
+      error: err instanceof Error ? err : new Error('Failed to load merchant payment settings'),
+    };
+  }
+}
+
+export async function saveMerchantCheckoutSettingsToApi(params: {
+  websiteId: string;
+  checkoutSettings: MerchantCheckoutSettings;
+  gatewaySecrets?: Record<string, MerchantGatewaySecretInput>;
+}): Promise<{
+  checkoutSettings: MerchantCheckoutSettings | null;
+  apiSecretStatuses: Record<string, MerchantGatewaySecretStatus>;
+  error: Error | null;
+}> {
+  const cleanId = (params.websiteId || '').trim();
+  if (!UUID_REGEX.test(cleanId)) {
+    return {
+      checkoutSettings: null,
+      apiSecretStatuses: {},
+      error: new Error('Invalid website ID format'),
+    };
+  }
+  const sanitizedSettings =
+    sanitizeCheckoutSettingsForPublic(params.checkoutSettings) ?? {
+      configured: true,
+      paymentMethods: [],
+      deliverySettings: { ...DEFAULT_MERCHANT_DELIVERY_SETTINGS },
+    };
+
+  if (!isSupabaseConfigured || !supabase || typeof fetch !== 'function') {
+    return {
+      checkoutSettings: sanitizedSettings,
+      apiSecretStatuses: {},
+      error: null,
+    };
+  }
+
+  try {
+    const sessionRes = await ensureActiveSupabaseSession();
+    const token = sessionRes.session?.access_token;
+    if (!token) {
+      return {
+        checkoutSettings: null,
+        apiSecretStatuses: {},
+        error: new Error('Authentication required to save merchant payment settings.'),
+      };
+    }
+
+    const res = await fetch('/api/merchant-payment-settings', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+        Accept: 'application/json',
+      },
+      cache: 'no-store',
+      body: JSON.stringify({
+        websiteId: cleanId,
+        checkoutSettings: sanitizedSettings,
+        ...(params.gatewaySecrets && Object.keys(params.gatewaySecrets).length > 0
+          ? { gatewaySecrets: params.gatewaySecrets }
+          : {}),
+      }),
+    });
+
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    if (!contentType.includes('application/json')) {
+      return {
+        checkoutSettings: null,
+        apiSecretStatuses: {},
+        error: new Error('Payment settings endpoint is unavailable.'),
+      };
+    }
+
+    const json = (await res.json()) as {
+      ok?: boolean;
+      error?: string;
+      checkoutSettings?: MerchantCheckoutSettings;
+      apiSecretStatuses?: Record<string, MerchantGatewaySecretStatus>;
+    };
+
+    if (!res.ok || json.ok === false) {
+      return {
+        checkoutSettings: null,
+        apiSecretStatuses: {},
+        error: new Error(json.error || 'Failed to save merchant payment settings'),
+      };
+    }
+
+    return {
+      checkoutSettings: json.checkoutSettings
+        ? sanitizeCheckoutSettingsForPublic(json.checkoutSettings) ?? sanitizedSettings
+        : sanitizedSettings,
+      apiSecretStatuses: json.apiSecretStatuses || {},
+      error: null,
+    };
+  } catch (err: unknown) {
+    return {
+      checkoutSettings: null,
+      apiSecretStatuses: {},
+      error: err instanceof Error ? err : new Error('Failed to save merchant payment settings'),
+    };
+  }
+}

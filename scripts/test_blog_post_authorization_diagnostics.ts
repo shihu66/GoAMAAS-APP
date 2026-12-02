@@ -22,7 +22,17 @@ function makeMockJwt(userId: string): string {
 
 interface DbState {
   currentAuthUser: { id: string; email: string } | null;
-  websites: Record<string, { id: string; user_id?: string | null; store_id?: string | null }>;
+  websites: Record<
+    string,
+    {
+      id: string;
+      user_id?: string | null;
+      store_id?: string | null;
+      status?: string;
+      payment_status?: string;
+      deployment_status?: string;
+    }
+  >;
   stores: Record<string, { id: string; owner_id?: string | null }>;
   storeMembers: Array<{ store_id: string; user_id: string; status: string }>;
   createdPosts: Array<any>;
@@ -185,7 +195,14 @@ async function runTests(): Promise<void> {
       const dbState: DbState = {
         currentAuthUser: { id: AUTH_USER_ID, email: 'owner@example.com' },
         websites: {
-          [WEBSITE_ID]: { id: WEBSITE_ID, user_id: AUTH_USER_ID, store_id: null },
+          [WEBSITE_ID]: {
+            id: WEBSITE_ID,
+            user_id: AUTH_USER_ID,
+            store_id: null,
+            status: 'active',
+            payment_status: 'paid',
+            deployment_status: 'live',
+          },
         },
         stores: {},
         storeMembers: [],
@@ -212,7 +229,14 @@ async function runTests(): Promise<void> {
       const dbState: DbState = {
         currentAuthUser: { id: AUTH_USER_ID, email: 'storeowner@example.com' },
         websites: {
-          [WEBSITE_ID]: { id: WEBSITE_ID, user_id: null, store_id: STORE_ID },
+          [WEBSITE_ID]: {
+            id: WEBSITE_ID,
+            user_id: null,
+            store_id: STORE_ID,
+            status: 'active',
+            payment_status: 'paid',
+            deployment_status: 'live',
+          },
         },
         stores: {
           [STORE_ID]: { id: STORE_ID, owner_id: AUTH_USER_ID },
@@ -241,7 +265,14 @@ async function runTests(): Promise<void> {
       const dbState: DbState = {
         currentAuthUser: { id: AUTH_USER_ID, email: 'staff@example.com' },
         websites: {
-          [WEBSITE_ID]: { id: WEBSITE_ID, user_id: OTHER_USER_ID, store_id: STORE_ID },
+          [WEBSITE_ID]: {
+            id: WEBSITE_ID,
+            user_id: OTHER_USER_ID,
+            store_id: STORE_ID,
+            status: 'active',
+            payment_status: 'paid',
+            deployment_status: 'live',
+          },
         },
         stores: {
           [STORE_ID]: { id: STORE_ID, owner_id: OTHER_USER_ID },
@@ -272,7 +303,14 @@ async function runTests(): Promise<void> {
       const dbState: DbState = {
         currentAuthUser: { id: AUTH_USER_ID, email: 'stranger@example.com' },
         websites: {
-          [WEBSITE_ID]: { id: WEBSITE_ID, user_id: null, store_id: STORE_ID },
+          [WEBSITE_ID]: {
+            id: WEBSITE_ID,
+            user_id: null,
+            store_id: STORE_ID,
+            status: 'active',
+            payment_status: 'paid',
+            deployment_status: 'live',
+          },
         },
         stores: {
           [STORE_ID]: { id: STORE_ID, owner_id: OTHER_USER_ID },
@@ -316,7 +354,14 @@ async function runTests(): Promise<void> {
       const dbState: DbState = {
         currentAuthUser: { id: AUTH_USER_ID, email: 'stranger@example.com' },
         websites: {
-          [WEBSITE_ID]: { id: WEBSITE_ID, user_id: OTHER_USER_ID, store_id: null },
+          [WEBSITE_ID]: {
+            id: WEBSITE_ID,
+            user_id: OTHER_USER_ID,
+            store_id: null,
+            status: 'active',
+            payment_status: 'paid',
+            deployment_status: 'live',
+          },
         },
         stores: {},
         storeMembers: [],
@@ -343,7 +388,14 @@ async function runTests(): Promise<void> {
       const dbState: DbState = {
         currentAuthUser: { id: AUTH_USER_ID, email: 'stranger@example.com' },
         websites: {
-          [WEBSITE_ID]: { id: WEBSITE_ID, user_id: null, store_id: STORE_ID },
+          [WEBSITE_ID]: {
+            id: WEBSITE_ID,
+            user_id: null,
+            store_id: STORE_ID,
+            status: 'active',
+            payment_status: 'paid',
+            deployment_status: 'live',
+          },
         },
         stores: {}, // store does not exist
         storeMembers: [],
@@ -369,7 +421,14 @@ async function runTests(): Promise<void> {
       const dbState: DbState = {
         currentAuthUser: { id: AUTH_USER_ID, email: 'stranger@example.com' },
         websites: {
-          [WEBSITE_ID]: { id: WEBSITE_ID, user_id: null, store_id: STORE_ID },
+          [WEBSITE_ID]: {
+            id: WEBSITE_ID,
+            user_id: null,
+            store_id: STORE_ID,
+            status: 'active',
+            payment_status: 'paid',
+            deployment_status: 'live',
+          },
         },
         stores: {},
         storeMembers: [],
@@ -420,7 +479,15 @@ async function runTests(): Promise<void> {
     {
       const dbState: DbState = {
         currentAuthUser: null, // no session
-        websites: { [WEBSITE_ID]: { id: WEBSITE_ID, user_id: AUTH_USER_ID } },
+        websites: {
+          [WEBSITE_ID]: {
+            id: WEBSITE_ID,
+            user_id: AUTH_USER_ID,
+            status: 'active',
+            payment_status: 'paid',
+            deployment_status: 'live',
+          },
+        },
         stores: {},
         storeMembers: [],
         createdPosts: [],

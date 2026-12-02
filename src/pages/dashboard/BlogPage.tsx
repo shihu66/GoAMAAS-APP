@@ -1,9 +1,14 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { Link } from 'react-router-dom';
 import { useApp } from '../../context/AppContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { WebsiteBlogPost, WebsiteBlogConfig, WebsiteBlogPostDraftInput } from '../../types';
 import { slugifyBlogTitle } from '../../lib/storefrontSync';
-import { isPlatformAdminAccountEmail } from '../../lib/paymentWorkflow';
+import {
+  BLOG_SUBSCRIPTION_REQUIRED_MESSAGE,
+  evaluateWebsiteBlogSubscriptionAccess,
+  isPlatformAdminAccountEmail,
+} from '../../lib/paymentWorkflow';
 import {
   BookOpen,
   Plus,
@@ -20,6 +25,7 @@ import {
   X,
   FileText,
   AlertCircle,
+  Lock,
 } from 'lucide-react';
 
 export const BlogPage: React.FC = () => {
@@ -59,6 +65,11 @@ export const BlogPage: React.FC = () => {
       user.id.trim().toLowerCase() !== activeWebsite.userId.trim().toLowerCase()
   );
   const hasSessionMismatch = Boolean(isAdminSession || isOwnerMismatch);
+  const blogAccess = useMemo(
+    () => evaluateWebsiteBlogSubscriptionAccess(activeWebsite),
+    [activeWebsite]
+  );
+  const canAuthorBlog = Boolean(blogAccess.allowed && !isAdminSession);
 
   useEffect(() => {
     if (activeWebsite?.id) {
@@ -171,6 +182,17 @@ export const BlogPage: React.FC = () => {
   }, [websitePosts]);
 
   const handleOpenCreateModal = () => {
+    if (!blogAccess.allowed) {
+      showToast(BLOG_SUBSCRIPTION_REQUIRED_MESSAGE, 'warning');
+      return;
+    }
+    if (isAdminSession) {
+      showToast(
+        'Platform administrators cannot author or publish blog posts on merchant websites.',
+        'error'
+      );
+      return;
+    }
     setEditingPostId(null);
     setSlugManuallyEdited(false);
     setFormError(null);
@@ -189,6 +211,17 @@ export const BlogPage: React.FC = () => {
   };
 
   const handleOpenEditModal = (post: WebsiteBlogPost) => {
+    if (!blogAccess.allowed) {
+      showToast(BLOG_SUBSCRIPTION_REQUIRED_MESSAGE, 'warning');
+      return;
+    }
+    if (isAdminSession) {
+      showToast(
+        'Platform administrators cannot edit or publish blog posts on merchant websites.',
+        'error'
+      );
+      return;
+    }
     setEditingPostId(post.id);
     setSlugManuallyEdited(true);
     setFormError(null);
@@ -240,6 +273,11 @@ export const BlogPage: React.FC = () => {
 
   const handleSavePost = async (forceStatus?: 'draft' | 'published') => {
     if (!activeWebsite) return;
+    if (!blogAccess.allowed) {
+      setFormError(BLOG_SUBSCRIPTION_REQUIRED_MESSAGE);
+      showToast(BLOG_SUBSCRIPTION_REQUIRED_MESSAGE, 'warning');
+      return;
+    }
     if (!formData.title.trim()) {
       const msg = lang === 'bn' ? 'অনুগ্রহ করে আর্টিকেলের শিরোনাম লিখুন।' : 'Please enter a post title.';
       setFormError(msg);
@@ -289,6 +327,10 @@ export const BlogPage: React.FC = () => {
 
   const handleDeletePost = async () => {
     if (!postToDelete) return;
+    if (!blogAccess.allowed) {
+      showToast(BLOG_SUBSCRIPTION_REQUIRED_MESSAGE, 'warning');
+      return;
+    }
     try {
       await deleteBlogPost(postToDelete.id);
       setIsDeleteModalOpen(false);
@@ -300,6 +342,10 @@ export const BlogPage: React.FC = () => {
 
   const handleSaveSettings = async () => {
     if (!activeWebsite) return;
+    if (!blogAccess.allowed) {
+      showToast(BLOG_SUBSCRIPTION_REQUIRED_MESSAGE, 'warning');
+      return;
+    }
     setIsSavingSettings(true);
     try {
       await updateBlogConfig(activeWebsite.id, {
@@ -372,22 +418,59 @@ export const BlogPage: React.FC = () => {
           )}
 
           <button
-            onClick={() => setIsSettingsOpen(true)}
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 text-sm font-medium transition-colors"
+            type="button"
+            disabled={!canAuthorBlog}
+            onClick={() => {
+              if (!blogAccess.allowed) {
+                showToast(BLOG_SUBSCRIPTION_REQUIRED_MESSAGE, 'warning');
+                return;
+              }
+              setIsSettingsOpen(true);
+            }}
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 text-sm font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <Settings className="w-4 h-4 text-slate-500" />
             Blog Settings
           </button>
 
           <button
+            type="button"
+            disabled={!canAuthorBlog}
             onClick={handleOpenCreateModal}
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium shadow-sm transition-colors"
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium shadow-sm transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
           >
-            <Plus className="w-4 h-4" />
+            {blogAccess.allowed ? <Plus className="w-4 h-4" /> : <Lock className="w-4 h-4" />}
             New Post
           </button>
         </div>
       </div>
+
+      {!blogAccess.allowed && activeWebsite && (
+        <div
+          data-testid="blog-subscription-gate-banner"
+          className="p-4 sm:p-5 rounded-xl bg-rose-50 dark:bg-rose-950/35 border border-rose-300 dark:border-rose-800 text-rose-950 dark:text-rose-100 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+        >
+          <div className="flex items-start gap-3">
+            <Lock className="w-5 h-5 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <div className="text-sm font-semibold">
+                {BLOG_SUBSCRIPTION_REQUIRED_MESSAGE}
+              </div>
+              <p className="text-xs text-rose-800 dark:text-rose-200/90 leading-relaxed">
+                {websitePosts.length > 0
+                  ? 'Your existing blog posts remain safely preserved in read-only mode. Creating, editing, deleting, and publishing are locked until your website subscription is active.'
+                  : 'Activate or renew your monthly website subscription to unlock blog writing and storefront publishing.'}
+              </p>
+            </div>
+          </div>
+          <Link
+            to="/dashboard/subscribed-website"
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold shrink-0 transition-colors"
+          >
+            Activate Subscription
+          </Link>
+        </div>
+      )}
 
       {hasSessionMismatch && activeWebsite && (
         <div className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-amber-950 dark:text-amber-200 text-xs flex items-start gap-3">
@@ -485,8 +568,9 @@ export const BlogPage: React.FC = () => {
           </div>
           <button
             type="button"
+            disabled={!canAuthorBlog}
             onClick={() => void updateBlogConfig(activeWebsite.id, { ...settingsData, enabled: true })}
-            className="px-3.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold shrink-0 cursor-pointer"
+            className="px-3.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
           >
             Enable on Storefront
           </button>
@@ -588,10 +672,12 @@ export const BlogPage: React.FC = () => {
               : 'Share company news, product styling guides, or customer stories to engage your storefront shoppers.'}
           </p>
           <button
+            type="button"
+            disabled={!canAuthorBlog}
             onClick={handleOpenCreateModal}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium transition-colors"
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
           >
-            <Plus className="w-4 h-4" />
+            {blogAccess.allowed ? <Plus className="w-4 h-4" /> : <Lock className="w-4 h-4" />}
             Write First Article
           </button>
         </div>
@@ -645,7 +731,16 @@ export const BlogPage: React.FC = () => {
 
                   {/* Body */}
                   <div className="p-4">
-                    <h3 className="text-base font-bold text-slate-900 dark:text-white line-clamp-2 hover:text-blue-600 cursor-pointer" onClick={() => handleOpenEditModal(post)}>
+                    <h3
+                      className={`text-base font-bold text-slate-900 dark:text-white line-clamp-2 ${canAuthorBlog ? 'hover:text-blue-600 cursor-pointer' : 'cursor-default'}`}
+                      onClick={() => {
+                        if (canAuthorBlog) {
+                          handleOpenEditModal(post);
+                        } else {
+                          setPreviewPost(post);
+                        }
+                      }}
+                    >
                       {post.title}
                     </h3>
                     <div className="text-xs text-slate-400 mt-1 flex items-center gap-2">
@@ -676,19 +771,27 @@ export const BlogPage: React.FC = () => {
                       <Eye className="w-4 h-4" />
                     </button>
                     <button
+                      type="button"
+                      disabled={!canAuthorBlog}
                       onClick={() => handleOpenEditModal(post)}
-                      title="Edit Article"
-                      className="p-1.5 rounded-lg text-slate-500 hover:text-blue-600 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                      title={blogAccess.allowed ? 'Edit Article' : BLOG_SUBSCRIPTION_REQUIRED_MESSAGE}
+                      className="p-1.5 rounded-lg text-slate-500 hover:text-blue-600 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
                     >
                       <Edit3 className="w-4 h-4" />
                     </button>
                     <button
+                      type="button"
+                      disabled={!canAuthorBlog}
                       onClick={() => {
+                        if (!blogAccess.allowed) {
+                          showToast(BLOG_SUBSCRIPTION_REQUIRED_MESSAGE, 'warning');
+                          return;
+                        }
                         setPostToDelete(post);
                         setIsDeleteModalOpen(true);
                       }}
-                      title="Delete Article"
-                      className="p-1.5 rounded-lg text-slate-500 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-900/30 transition-colors"
+                      title={blogAccess.allowed ? 'Delete Article' : BLOG_SUBSCRIPTION_REQUIRED_MESSAGE}
+                      className="p-1.5 rounded-lg text-slate-500 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-900/30 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
                     >
                       <Trash2 className="w-4 h-4" />
                     </button>

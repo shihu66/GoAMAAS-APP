@@ -109,7 +109,7 @@ export const OrdersPage: React.FC = () => {
   const [newOrderProduct, setNewOrderProduct] = useState('');
   const [newOrderQty, setNewOrderQty] = useState(1);
   const [newOrderPayment, setNewOrderPayment] = useState<
-    'Cash on Delivery (COD)' | 'bKash' | 'Nagad' | 'Bank Transfer'
+    'Cash on Delivery (COD)' | 'bKash' | 'Nagad' | 'Rocket' | 'Bank Transfer' | 'SSLCommerz'
   >('Cash on Delivery (COD)');
 
   const selectedManualProduct = useMemo(
@@ -980,6 +980,12 @@ export const OrdersPage: React.FC = () => {
               : 'Standard Delivery';
             const deliveryInstructions =
               selectedOrder.deliveryInstructions || meta.deliveryInstructions;
+            const paymentReference = selectedOrder.paymentReference || meta.paymentReference;
+            const paymentSenderNumber =
+              selectedOrder.paymentSenderNumber || meta.paymentSenderNumber;
+            const paymentMode = selectedOrder.paymentMode || meta.paymentMode;
+            const paymentVerificationStatus =
+              selectedOrder.paymentVerificationStatus || meta.paymentVerificationStatus;
             const siteSub = selectedOrder.websiteSubdomain || meta.websiteSubdomain;
             const computedSubtotal =
               selectedOrder.subtotal ??
@@ -1029,6 +1035,45 @@ export const OrdersPage: React.FC = () => {
                     </select>
                   </div>
                 </div>
+
+                {/* Manual / Customer Payment Reference & Verification Summary */}
+                {(paymentReference || paymentSenderNumber || paymentMode || paymentVerificationStatus) && (
+                  <div className="p-3.5 rounded-xl border border-blue-200 dark:border-blue-900/60 bg-blue-50/60 dark:bg-blue-950/30 space-y-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h4 className="font-bold text-slate-900 dark:text-white">
+                        Payment Reference &amp; Verification
+                      </h4>
+                      {paymentVerificationStatus && (
+                        <span className="px-2 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-semibold text-[11px] uppercase text-slate-700 dark:text-slate-200">
+                          {paymentVerificationStatus}
+                        </span>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-0.5 text-slate-700 dark:text-slate-300">
+                      {paymentMode && (
+                        <p>
+                          Mode:{' '}
+                          <strong className="uppercase">{paymentMode}</strong>
+                        </p>
+                      )}
+                      {paymentReference && (
+                        <p className="font-mono">
+                          TrxID / Ref: <strong>{paymentReference}</strong>
+                        </p>
+                      )}
+                      {paymentSenderNumber && (
+                        <p className="font-mono">
+                          Sender: <strong>{paymentSenderNumber}</strong>
+                        </p>
+                      )}
+                    </div>
+                    {selectedOrder.paymentStatus === 'pending' && paymentReference && (
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Verify this Transaction ID in your merchant account before updating Payment Status to Paid.
+                      </p>
+                    )}
+                  </div>
+                )}
 
                 {/* Customer & Shipping Summary */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 p-4 rounded-xl bg-slate-50 dark:bg-slate-800">
@@ -1368,7 +1413,9 @@ export const OrdersPage: React.FC = () => {
                   <option value="Cash on Delivery (COD)">Cash on Delivery (COD)</option>
                   <option value="bKash">bKash</option>
                   <option value="Nagad">Nagad</option>
+                  <option value="Rocket">Rocket</option>
                   <option value="Bank Transfer">Bank Transfer</option>
+                  <option value="SSLCommerz">SSLCommerz</option>
                 </select>
               </div>
             </div>

@@ -37,6 +37,9 @@ import {
   WebsiteBlogPost,
   WebsiteBlogPostDraftInput,
   WebsiteBlogConfig,
+  MerchantCheckoutSettings,
+  MerchantGatewaySecretInput,
+  MerchantGatewaySecretStatus,
 } from '../types';
 import {
   INITIAL_STORES,
@@ -69,10 +72,13 @@ import {
   NAGAD_DEFAULT_ADMIN_INSTRUCTIONS,
 } from '../data/paymentGatewaysConfig';
 import {
+  BLOG_SUBSCRIPTION_REQUIRED_MESSAGE,
   THIRTY_DAYS_MS,
+  evaluateWebsiteBlogSubscriptionAccess,
   executeApproveAndPublishWorkflow,
   getWebsiteSubscriptionExpiryMs,
   hasDuplicateActiveTransactionReference,
+  isPlatformAdminAccountEmail,
   isWebsitePaymentService,
   isWebsiteSubscriptionExpired,
   isWebsiteTrulyLive,
@@ -126,6 +132,9 @@ import {
   createWebsiteBlogPostInDb,
   updateWebsiteBlogPostInDb,
   deleteWebsiteBlogPostInDb,
+  updateWebsiteBlogConfigInDb,
+  fetchMerchantCheckoutSettingsFromApi,
+  saveMerchantCheckoutSettingsToApi,
   fetchUserStoresFromDb,
   createStoreInDb,
   updateStoreInDb,
@@ -210,6 +219,7 @@ import {
   StoreWorkspaceStatus,
   resolveTargetStoreIdForProduct,
 } from '../lib/storeWorkspace';
+import { sanitizeCheckoutSettingsForPublic } from '../lib/checkoutSettings';
 
 export interface ToastMessage {
   id: string;
@@ -365,6 +375,21 @@ interface AppContextType {
   deleteBlogPost: (postId: string) => Promise<void>;
   updateBlogConfig: (websiteId: string, config: WebsiteBlogConfig) => Promise<void>;
   refreshBlogPosts: (websiteId?: string) => Promise<void>;
+  fetchWebsiteCheckoutSettings: (websiteId: string) => Promise<{
+    checkoutSettings: MerchantCheckoutSettings | null;
+    apiSecretStatuses: Record<string, MerchantGatewaySecretStatus>;
+    error: Error | null;
+  }>;
+  saveWebsiteCheckoutSettings: (params: {
+    websiteId: string;
+    checkoutSettings: MerchantCheckoutSettings;
+    gatewaySecrets?: Record<string, MerchantGatewaySecretInput>;
+  }) => Promise<{
+    success: boolean;
+    checkoutSettings?: MerchantCheckoutSettings;
+    apiSecretStatuses?: Record<string, MerchantGatewaySecretStatus>;
+    error?: Error;
+  }>;
   renewSubscribedWebsite: (id: string, reason?: string) => Promise<{ success: boolean; message: string }>;
   suspendSubscribedWebsite: (id: string, reason?: string) => Promise<{ success: boolean; message: string }>;
   reactivateSubscribedWebsite: (id: string, reason?: string) => Promise<{ success: boolean; message: string }>;
@@ -3851,8 +3876,46 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [subscribedWebsites]);
 
+  const assertBlogSubscriptionAndMerchantOwner = useCallback(
+    (websiteId: string): SubscribedWebsite | undefined => {
+      const targetSite = subscribedWebsites.find((s) => s.id === websiteId);
+      if (role === 'admin' || isPlatformAdminAccountEmail(user?.email)) {
+        const msg =
+          'Unauthorized: Platform administrators cannot create, edit, or publish blog content on merchant websites.';
+        showToast(msg, 'error');
+        throw new Error(msg);
+      }
+      if (!targetSite) {
+        if (isSupabaseConfigured) {
+          return undefined;
+        }
+        showToast(BLOG_SUBSCRIPTION_REQUIRED_MESSAGE, 'error');
+        throw new Error(BLOG_SUBSCRIPTION_REQUIRED_MESSAGE);
+      }
+      if (
+        isSupabaseConfigured &&
+        user?.id &&
+        targetSite.userId &&
+        user.id.trim().toLowerCase() !== targetSite.userId.trim().toLowerCase() &&
+        !targetSite.storeId
+      ) {
+        const msg = 'Unauthorized: You do not have permission to create blog posts for this website.';
+        showToast(msg, 'error');
+        throw new Error(msg);
+      }
+      const access = evaluateWebsiteBlogSubscriptionAccess(targetSite);
+      if (!access.allowed) {
+        showToast(BLOG_SUBSCRIPTION_REQUIRED_MESSAGE, 'warning');
+        throw new Error(BLOG_SUBSCRIPTION_REQUIRED_MESSAGE);
+      }
+      return targetSite;
+    },
+    [subscribedWebsites, role, user?.email, user?.id, showToast]
+  );
+
   const createBlogPost = useCallback(
     async (input: WebsiteBlogPostDraftInput): Promise<WebsiteBlogPost> => {
+      assertBlogSubscriptionAndMerchantOwner(input.websiteId);
       setIsBlogLoading(true);
       try {
         const { data, error } = await createWebsiteBlogPostInDb(input);
@@ -3914,11 +3977,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setIsBlogLoading(false);
       }
     },
-    [blogPosts, subscribedWebsites, showToast, updateSubscribedWebsite]
+    [assertBlogSubscriptionAndMerchantOwner, blogPosts, subscribedWebsites, showToast, updateSubscribedWebsite]
   );
 
   const updateBlogPost = useCallback(
     async (postId: string, updates: Partial<WebsiteBlogPostDraftInput>): Promise<WebsiteBlogPost> => {
+      const existingPost = blogPosts.find((p) => p.id === postId);
+      const targetSiteIdForGate = updates.websiteId || existingPost?.websiteId || '';
+      if (targetSiteIdForGate) {
+        assertBlogSubscriptionAndMerchantOwner(targetSiteIdForGate);
+      }
       setIsBlogLoading(true);
       try {
         let updatedPost: WebsiteBlogPost;
@@ -3931,13 +3999,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
           updatedPost = data;
         } else {
-          const existing = blogPosts.find((p) => p.id === postId);
-          if (!existing) throw new Error('Blog post not found');
+          if (!existingPost) throw new Error('Blog post not found');
           updatedPost = {
-            ...existing,
+            ...existingPost,
             ...updates,
             updatedAt: new Date().toISOString(),
-            ...(updates.status === 'published' && !existing.publishedAt ? { publishedAt: new Date().toISOString() } : {}),
+            ...(updates.status === 'published' && !existingPost.publishedAt
+              ? { publishedAt: new Date().toISOString() }
+              : {}),
           };
         }
 
@@ -3995,14 +4064,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setIsBlogLoading(false);
       }
     },
-    [blogPosts, subscribedWebsites, showToast, updateSubscribedWebsite]
+    [assertBlogSubscriptionAndMerchantOwner, blogPosts, subscribedWebsites, showToast, updateSubscribedWebsite]
   );
 
   const deleteBlogPost = useCallback(
     async (postId: string): Promise<void> => {
+      const existing = blogPosts.find((p) => p.id === postId);
+      if (existing?.websiteId) {
+        assertBlogSubscriptionAndMerchantOwner(existing.websiteId);
+      }
       setIsBlogLoading(true);
       try {
-        const existing = blogPosts.find((p) => p.id === postId);
         if (isSupabaseConfigured && supabase) {
           const { error } = await deleteWebsiteBlogPostInDb(postId);
           if (error) {
@@ -4036,20 +4108,119 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setIsBlogLoading(false);
       }
     },
-    [blogPosts, showToast, updateSubscribedWebsite]
+    [assertBlogSubscriptionAndMerchantOwner, blogPosts, showToast, updateSubscribedWebsite]
   );
 
   const updateBlogConfig = useCallback(
     async (websiteId: string, config: WebsiteBlogConfig): Promise<void> => {
-      const res = await updateSubscribedWebsite(
-        websiteId,
-        { blogConfig: config },
-        { silentToast: true, clearDraft: false }
-      );
-      if (!res.success) {
-        throw res.error || new Error('Failed to update blog settings');
+      assertBlogSubscriptionAndMerchantOwner(websiteId);
+      if (isSupabaseConfigured && supabase) {
+        const dbRes = await updateWebsiteBlogConfigInDb(websiteId, config);
+        if (!dbRes.success) {
+          const msg = dbRes.error?.message || 'Failed to update blog settings';
+          showToast(msg, 'error');
+          throw dbRes.error || new Error(msg);
+        }
+        setSubscribedWebsites((prev) =>
+          prev.map((w) =>
+            w.id === websiteId ? { ...w, blogConfig: config } : w
+          )
+        );
+      } else {
+        const res = await updateSubscribedWebsite(
+          websiteId,
+          { blogConfig: config },
+          { silentToast: true, clearDraft: false }
+        );
+        if (!res.success) {
+          throw res.error || new Error('Failed to update blog settings');
+        }
       }
       showToast('Blog settings updated successfully!', 'success');
+    },
+    [assertBlogSubscriptionAndMerchantOwner, updateSubscribedWebsite, showToast]
+  );
+
+  const fetchWebsiteCheckoutSettings = useCallback(
+    async (websiteId: string) => {
+      const localSite = subscribedWebsites.find((w) => w.id === websiteId);
+      if (!isSupabaseConfigured || !supabase) {
+        return {
+          checkoutSettings: localSite?.checkoutSettings
+            ? sanitizeCheckoutSettingsForPublic(localSite.checkoutSettings) ?? null
+            : null,
+          apiSecretStatuses: {} as Record<string, MerchantGatewaySecretStatus>,
+          error: null,
+        };
+      }
+      const res = await fetchMerchantCheckoutSettingsFromApi(websiteId);
+      if (res.checkoutSettings) {
+        setSubscribedWebsites((prev) =>
+          prev.map((w) =>
+            w.id === websiteId ? { ...w, checkoutSettings: res.checkoutSettings! } : w
+          )
+        );
+      }
+      return res;
+    },
+    [subscribedWebsites]
+  );
+
+  const saveWebsiteCheckoutSettings = useCallback(
+    async (params: {
+      websiteId: string;
+      checkoutSettings: MerchantCheckoutSettings;
+      gatewaySecrets?: Record<string, MerchantGatewaySecretInput>;
+    }) => {
+      const sanitized =
+        sanitizeCheckoutSettingsForPublic(params.checkoutSettings) ?? params.checkoutSettings;
+      if (!isSupabaseConfigured || !supabase) {
+        await updateSubscribedWebsite(
+          params.websiteId,
+          { checkoutSettings: sanitized },
+          { silentToast: true, clearDraft: false }
+        );
+        showToast('Payment & delivery settings saved successfully!', 'success');
+        return {
+          success: true,
+          checkoutSettings: sanitized,
+          apiSecretStatuses: {},
+        };
+      }
+
+      const apiRes = await saveMerchantCheckoutSettingsToApi({
+        websiteId: params.websiteId,
+        checkoutSettings: sanitized,
+        gatewaySecrets: params.gatewaySecrets,
+      });
+
+      if (apiRes.error) {
+        showToast(apiRes.error.message || 'Failed to save payment & delivery settings', 'error');
+        return {
+          success: false,
+          error: apiRes.error,
+        };
+      }
+
+      const savedSettings = apiRes.checkoutSettings || sanitized;
+      const today = new Date().toISOString().split('T')[0];
+      setSubscribedWebsites((prev) =>
+        prev.map((w) =>
+          w.id === params.websiteId
+            ? {
+                ...w,
+                checkoutSettings: savedSettings,
+                lastUpdatedAt: today,
+              }
+            : w
+        )
+      );
+      showToast('Payment & delivery settings saved successfully!', 'success');
+      return {
+        success: true,
+        checkoutSettings: savedSettings,
+        apiSecretStatuses: apiRes.apiSecretStatuses,
+      };
     },
     [updateSubscribedWebsite, showToast]
   );
@@ -6980,6 +7151,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         deleteBlogPost,
         updateBlogConfig,
         refreshBlogPosts,
+        fetchWebsiteCheckoutSettings,
+        saveWebsiteCheckoutSettings,
         renewSubscribedWebsite,
         suspendSubscribedWebsite,
         reactivateSubscribedWebsite,

@@ -1,11 +1,10 @@
 import React, { useState, useEffect } from 'react';
+import { Link } from 'react-router-dom';
 import { useApp } from '../../context/AppContext';
-import { TeamMember, Store } from '../../types';
+import { TeamMember } from '../../types';
 import {
-  Settings,
   Users,
   Store as StoreIcon,
-  Shield,
   Bell,
   Lock,
   Plus,
@@ -16,6 +15,8 @@ import {
   Truck,
   CreditCard,
   AlertTriangle,
+  Wallet,
+  ArrowRight,
 } from 'lucide-react';
 import { Modal } from '../../components/ui/Modal';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
@@ -43,40 +44,10 @@ interface CourierIntegrationSettings {
   };
 }
 
-interface MerchantPaymentGatewaySettings {
-  cod: {
-    enabled: boolean;
-    deliveryNote: string;
-  };
-  bkashMerchant: {
-    enabled: boolean;
-    merchantAccount: string;
-    appKey: string;
-    appSecret: string;
-  };
-  nagadMerchant: {
-    enabled: boolean;
-    merchantNumber: string;
-    merchantId: string;
-  };
-  sslcommerzBank: {
-    enabled: boolean;
-    storeIdOrAccount: string;
-    storePasswordOrBankName: string;
-  };
-}
-
 const DEFAULT_COURIER_SETTINGS: CourierIntegrationSettings = {
   steadfast: { enabled: false, apiKey: '', secretKey: '', pickupPhone: '' },
   pathao: { enabled: false, clientId: '', clientSecret: '', storeId: '' },
   redx: { enabled: false, accessToken: '', pickupArea: '' },
-};
-
-const DEFAULT_MERCHANT_GATEWAY_SETTINGS: MerchantPaymentGatewaySettings = {
-  cod: { enabled: true, deliveryNote: 'Pay cash upon parcel inspection at delivery.' },
-  bkashMerchant: { enabled: false, merchantAccount: '', appKey: '', appSecret: '' },
-  nagadMerchant: { enabled: false, merchantNumber: '', merchantId: '' },
-  sslcommerzBank: { enabled: false, storeIdOrAccount: '', storePasswordOrBankName: '' },
 };
 
 export function evaluateIntegrationStatus(
@@ -142,12 +113,9 @@ export const TeamSettingsPage: React.FC = () => {
   const [notifyDailySummary, setNotifyDailySummary] = useState(true);
   const [notifyWhatsAppAlerts, setNotifyWhatsAppAlerts] = useState(true);
 
-  // Per-store Courier & Merchant Payment Gateway settings (persisted safely without Production DB schema changes)
+  // Per-store Courier settings
   const storeKey = activeStore?.id || 'default';
   const [courierSettings, setCourierSettings] = useState<CourierIntegrationSettings>(DEFAULT_COURIER_SETTINGS);
-  const [gatewaySettings, setGatewaySettings] = useState<MerchantPaymentGatewaySettings>(
-    DEFAULT_MERCHANT_GATEWAY_SETTINGS
-  );
 
   useEffect(() => {
     try {
@@ -167,20 +135,10 @@ export const TeamSettingsPage: React.FC = () => {
     }
 
     try {
-      const savedGateways = localStorage.getItem(`goamaas_store_gateways_${storeKey}`);
-      if (savedGateways) {
-        const parsed = JSON.parse(savedGateways);
-        setGatewaySettings({
-          cod: { ...DEFAULT_MERCHANT_GATEWAY_SETTINGS.cod, ...(parsed?.cod || {}) },
-          bkashMerchant: { ...DEFAULT_MERCHANT_GATEWAY_SETTINGS.bkashMerchant, ...(parsed?.bkashMerchant || {}) },
-          nagadMerchant: { ...DEFAULT_MERCHANT_GATEWAY_SETTINGS.nagadMerchant, ...(parsed?.nagadMerchant || {}) },
-          sslcommerzBank: { ...DEFAULT_MERCHANT_GATEWAY_SETTINGS.sslcommerzBank, ...(parsed?.sslcommerzBank || {}) },
-        });
-      } else {
-        setGatewaySettings(DEFAULT_MERCHANT_GATEWAY_SETTINGS);
-      }
+      // Remove any legacy client-side gateway credential storage
+      localStorage.removeItem(`goamaas_store_gateways_${storeKey}`);
     } catch {
-      setGatewaySettings(DEFAULT_MERCHANT_GATEWAY_SETTINGS);
+      // Ignore storage access issues
     }
   }, [storeKey]);
 
@@ -217,42 +175,6 @@ export const TeamSettingsPage: React.FC = () => {
       // Ignore storage quota issues
     }
     showToast('Courier integration settings saved. Providers require valid merchant credentials.', 'success');
-  };
-
-  const handleSaveGatewaySettings = (e: React.FormEvent) => {
-    e.preventDefault();
-    const normalized: MerchantPaymentGatewaySettings = {
-      cod: gatewaySettings.cod,
-      bkashMerchant: {
-        ...gatewaySettings.bkashMerchant,
-        enabled:
-          gatewaySettings.bkashMerchant.enabled &&
-          Boolean(gatewaySettings.bkashMerchant.merchantAccount.trim()) &&
-          Boolean(gatewaySettings.bkashMerchant.appKey.trim()) &&
-          Boolean(gatewaySettings.bkashMerchant.appSecret.trim()),
-      },
-      nagadMerchant: {
-        ...gatewaySettings.nagadMerchant,
-        enabled:
-          gatewaySettings.nagadMerchant.enabled &&
-          Boolean(gatewaySettings.nagadMerchant.merchantNumber.trim()) &&
-          Boolean(gatewaySettings.nagadMerchant.merchantId.trim()),
-      },
-      sslcommerzBank: {
-        ...gatewaySettings.sslcommerzBank,
-        enabled:
-          gatewaySettings.sslcommerzBank.enabled &&
-          Boolean(gatewaySettings.sslcommerzBank.storeIdOrAccount.trim()) &&
-          Boolean(gatewaySettings.sslcommerzBank.storePasswordOrBankName.trim()),
-      },
-    };
-    setGatewaySettings(normalized);
-    try {
-      localStorage.setItem(`goamaas_store_gateways_${storeKey}`, JSON.stringify(normalized));
-    } catch {
-      // Ignore storage quota issues
-    }
-    showToast('Merchant payment gateway settings saved.', 'success');
   };
 
   const handleSaveStore = (e: React.FormEvent) => {
@@ -795,315 +717,39 @@ export const TeamSettingsPage: React.FC = () => {
         </form>
       )}
 
-      {/* TAB: Merchant Payment Gateway Settings */}
+      {/* TAB: Unified Merchant Payment & Delivery Settings Link */}
       {activeTab === 'payments' && (
-        <form onSubmit={handleSaveGatewaySettings} className="space-y-6 max-w-4xl text-xs">
-          <div className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/60 text-amber-900 dark:text-amber-200 space-y-1">
-            <div className="font-bold flex items-center gap-1.5">
-              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-              <span>External Payment Processing Fee &amp; Verification Disclosure</span>
+        <div className="max-w-3xl bg-white dark:bg-[#111827] rounded-2xl border border-slate-200/90 dark:border-slate-800 p-6 shadow-xs space-y-5 text-xs">
+          <div className="flex items-start gap-3.5">
+            <div className="w-10 h-10 rounded-xl bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-900 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
+              <Wallet className="w-5 h-5" />
             </div>
-            <p className="leading-relaxed">
-              GoAMAAS charges ৳0 platform commission on your store orders. External payment gateway MDR/transaction fees (bKash, Nagad, SSLCommerz, or bank transfer charges) are billed directly by your payment provider. Digital gateways remain marked Not Configured until complete merchant credentials are saved.
-            </p>
+            <div className="space-y-1.5">
+              <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                Payment Methods &amp; Delivery Settings
+              </h3>
+              <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
+                Store payment options (bKash, Nagad, Rocket, Bank Transfer, Cash on Delivery, SSLCommerz) and customer delivery fees now live in a dedicated Payment &amp; Delivery workspace synced securely to your storefront checkout.
+              </p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                Merchant API credentials are isolated strictly server-side and never saved in browser local storage or exposed in public website payloads.
+              </p>
+            </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-            {/* Cash on Delivery */}
-            <div className="p-5 rounded-2xl bg-white dark:bg-[#111827] border border-slate-200/90 dark:border-slate-800 space-y-3">
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">Cash on Delivery (COD)</h3>
-                  <p className="text-[11px] text-slate-500 mt-0.5">
-                    {gatewaySettings.cod.enabled ? 'Enabled for Customer Checkout' : 'Disabled'}
-                  </p>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={gatewaySettings.cod.enabled}
-                  onChange={(e) =>
-                    setGatewaySettings((prev) => ({
-                      ...prev,
-                      cod: { ...prev.cod, enabled: e.target.checked },
-                    }))
-                  }
-                  className="w-4 h-4 text-blue-600 rounded mt-1"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Checkout Instruction</label>
-                <input
-                  type="text"
-                  value={gatewaySettings.cod.deliveryNote}
-                  onChange={(e) =>
-                    setGatewaySettings((prev) => ({
-                      ...prev,
-                      cod: { ...prev.cod, deliveryNote: e.target.value },
-                    }))
-                  }
-                  className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white"
-                />
-              </div>
-            </div>
-
-            {/* bKash Merchant */}
-            {(() => {
-              const status = evaluateIntegrationStatus(
-                [
-                  gatewaySettings.bkashMerchant.merchantAccount,
-                  gatewaySettings.bkashMerchant.appKey,
-                  gatewaySettings.bkashMerchant.appSecret,
-                ],
-                gatewaySettings.bkashMerchant.enabled
-              );
-              return (
-                <div className="p-5 rounded-2xl bg-white dark:bg-[#111827] border border-slate-200/90 dark:border-slate-800 space-y-3">
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <h3 className="text-sm font-bold text-slate-900 dark:text-white">bKash Merchant Gateway</h3>
-                      <p className="text-[11px] text-slate-500 mt-0.5">
-                        {status === 'credentials_saved'
-                          ? 'Credentials Saved · Subject to Provider Verification'
-                          : status === 'incomplete'
-                          ? 'Incomplete Credentials — Not Connected'
-                          : 'Not Configured'}
-                      </p>
-                    </div>
-                    <input
-                      type="checkbox"
-                      checked={status === 'credentials_saved'}
-                      onChange={(e) => {
-                        const nextEnabled = e.target.checked;
-                        if (
-                          nextEnabled &&
-                          (!gatewaySettings.bkashMerchant.merchantAccount.trim() ||
-                            !gatewaySettings.bkashMerchant.appKey.trim() ||
-                            !gatewaySettings.bkashMerchant.appSecret.trim())
-                        ) {
-                          showToast('Enter bKash Merchant Account, App Key, and App Secret before enabling.', 'warning');
-                          return;
-                        }
-                        setGatewaySettings((prev) => ({
-                          ...prev,
-                          bkashMerchant: { ...prev.bkashMerchant, enabled: nextEnabled },
-                        }));
-                      }}
-                      className="w-4 h-4 text-blue-600 rounded mt-1"
-                    />
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Merchant Number *</label>
-                      <input
-                        type="text"
-                        value={gatewaySettings.bkashMerchant.merchantAccount}
-                        onChange={(e) =>
-                          setGatewaySettings((prev) => ({
-                            ...prev,
-                            bkashMerchant: { ...prev.bkashMerchant, merchantAccount: e.target.value },
-                          }))
-                        }
-                        placeholder="01XXXXXXXXX"
-                        className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white font-mono"
-                      />
-                    </div>
-                    <div>
-                      <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Tokenized App Key *</label>
-                      <input
-                        type="text"
-                        value={gatewaySettings.bkashMerchant.appKey}
-                        onChange={(e) =>
-                          setGatewaySettings((prev) => ({
-                            ...prev,
-                            bkashMerchant: { ...prev.bkashMerchant, appKey: e.target.value },
-                          }))
-                        }
-                        placeholder="bKash App Key"
-                        className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white font-mono"
-                      />
-                    </div>
-                  </div>
-                  <div>
-                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">App Secret *</label>
-                    <input
-                      type="password"
-                      value={gatewaySettings.bkashMerchant.appSecret}
-                      onChange={(e) =>
-                        setGatewaySettings((prev) => ({
-                          ...prev,
-                          bkashMerchant: { ...prev.bkashMerchant, appSecret: e.target.value },
-                        }))
-                      }
-                      placeholder="bKash App Secret"
-                      className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white font-mono"
-                    />
-                  </div>
-                </div>
-              );
-            })()}
-
-            {/* Nagad Merchant */}
-            {(() => {
-              const status = evaluateIntegrationStatus(
-                [gatewaySettings.nagadMerchant.merchantNumber, gatewaySettings.nagadMerchant.merchantId],
-                gatewaySettings.nagadMerchant.enabled
-              );
-              return (
-                <div className="p-5 rounded-2xl bg-white dark:bg-[#111827] border border-slate-200/90 dark:border-slate-800 space-y-3">
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <h3 className="text-sm font-bold text-slate-900 dark:text-white">Nagad Merchant Gateway</h3>
-                      <p className="text-[11px] text-slate-500 mt-0.5">
-                        {status === 'credentials_saved'
-                          ? 'Credentials Saved · Subject to Provider Verification'
-                          : status === 'incomplete'
-                          ? 'Incomplete Credentials — Not Connected'
-                          : 'Not Configured'}
-                      </p>
-                    </div>
-                    <input
-                      type="checkbox"
-                      checked={status === 'credentials_saved'}
-                      onChange={(e) => {
-                        const nextEnabled = e.target.checked;
-                        if (
-                          nextEnabled &&
-                          (!gatewaySettings.nagadMerchant.merchantNumber.trim() ||
-                            !gatewaySettings.nagadMerchant.merchantId.trim())
-                        ) {
-                          showToast('Enter both Nagad Merchant Number and Merchant ID before enabling.', 'warning');
-                          return;
-                        }
-                        setGatewaySettings((prev) => ({
-                          ...prev,
-                          nagadMerchant: { ...prev.nagadMerchant, enabled: nextEnabled },
-                        }));
-                      }}
-                      className="w-4 h-4 text-blue-600 rounded mt-1"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Nagad Account Number *</label>
-                    <input
-                      type="text"
-                      value={gatewaySettings.nagadMerchant.merchantNumber}
-                      onChange={(e) =>
-                        setGatewaySettings((prev) => ({
-                          ...prev,
-                          nagadMerchant: { ...prev.nagadMerchant, merchantNumber: e.target.value },
-                        }))
-                      }
-                      placeholder="01XXXXXXXXX"
-                      className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Merchant ID *</label>
-                    <input
-                      type="text"
-                      value={gatewaySettings.nagadMerchant.merchantId}
-                      onChange={(e) =>
-                        setGatewaySettings((prev) => ({
-                          ...prev,
-                          nagadMerchant: { ...prev.nagadMerchant, merchantId: e.target.value },
-                        }))
-                      }
-                      placeholder="Nagad Merchant ID"
-                      className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white font-mono"
-                    />
-                  </div>
-                </div>
-              );
-            })()}
-
-            {/* SSLCommerz / Bank Settlement */}
-            {(() => {
-              const status = evaluateIntegrationStatus(
-                [
-                  gatewaySettings.sslcommerzBank.storeIdOrAccount,
-                  gatewaySettings.sslcommerzBank.storePasswordOrBankName,
-                ],
-                gatewaySettings.sslcommerzBank.enabled
-              );
-              return (
-                <div className="p-5 rounded-2xl bg-white dark:bg-[#111827] border border-slate-200/90 dark:border-slate-800 space-y-3">
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <h3 className="text-sm font-bold text-slate-900 dark:text-white">SSLCommerz / Bank Transfer</h3>
-                      <p className="text-[11px] text-slate-500 mt-0.5">
-                        {status === 'credentials_saved'
-                          ? 'Credentials Saved · Subject to Provider Verification'
-                          : status === 'incomplete'
-                          ? 'Incomplete Credentials — Not Connected'
-                          : 'Not Configured'}
-                      </p>
-                    </div>
-                    <input
-                      type="checkbox"
-                      checked={status === 'credentials_saved'}
-                      onChange={(e) => {
-                        const nextEnabled = e.target.checked;
-                        if (
-                          nextEnabled &&
-                          (!gatewaySettings.sslcommerzBank.storeIdOrAccount.trim() ||
-                            !gatewaySettings.sslcommerzBank.storePasswordOrBankName.trim())
-                        ) {
-                          showToast('Enter Store ID / Bank Account and Password / Bank Name before enabling.', 'warning');
-                          return;
-                        }
-                        setGatewaySettings((prev) => ({
-                          ...prev,
-                          sslcommerzBank: { ...prev.sslcommerzBank, enabled: nextEnabled },
-                        }));
-                      }}
-                      className="w-4 h-4 text-blue-600 rounded mt-1"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">SSLCommerz Store ID / Bank A/C *</label>
-                    <input
-                      type="text"
-                      value={gatewaySettings.sslcommerzBank.storeIdOrAccount}
-                      onChange={(e) =>
-                        setGatewaySettings((prev) => ({
-                          ...prev,
-                          sslcommerzBank: { ...prev.sslcommerzBank, storeIdOrAccount: e.target.value },
-                        }))
-                      }
-                      placeholder="Store ID or Bank Account Number"
-                      className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Store Password / Bank &amp; Branch *</label>
-                    <input
-                      type="password"
-                      value={gatewaySettings.sslcommerzBank.storePasswordOrBankName}
-                      onChange={(e) =>
-                        setGatewaySettings((prev) => ({
-                          ...prev,
-                          sslcommerzBank: { ...prev.sslcommerzBank, storePasswordOrBankName: e.target.value },
-                        }))
-                      }
-                      placeholder="API Secret or Bank Branch Details"
-                      className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white font-mono"
-                    />
-                  </div>
-                </div>
-              );
-            })()}
-          </div>
-
-          <div className="flex justify-end">
-            <button
-              type="submit"
-              className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold transition-colors shadow-xs cursor-pointer"
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
+            <span className="text-[11px] text-slate-500 dark:text-slate-400">
+              Configure manual wallet instructions, COD rules, delivery zones, and free-shipping thresholds.
+            </span>
+            <Link
+              to="/dashboard/payment-delivery"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold transition-colors shadow-xs"
             >
-              <Save className="w-3.5 h-3.5" />
-              <span>Save Payment Gateway Settings</span>
-            </button>
+              <span>Open Payment &amp; Delivery Settings</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </Link>
           </div>
-        </form>
+        </div>
       )}
 
       {/* TAB 2: Team Members & Roles */}

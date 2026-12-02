@@ -22,17 +22,113 @@ const ALLOWED_PAYMENT_METHODS = new Set([
   'Cash on Delivery (COD)',
   'bKash',
   'Nagad',
+  'Rocket',
   'Bank Transfer',
+  'SSLCommerz',
 ]);
 
 const DELIVERY_FEES: Record<string, { label: string; fee: number }> = {
   inside_dhaka: { label: 'Inside Dhaka', fee: 60 },
   'inside dhaka': { label: 'Inside Dhaka', fee: 60 },
+  inside_city: { label: 'Inside City', fee: 60 },
+  'inside city': { label: 'Inside City', fee: 60 },
   outside_dhaka: { label: 'Outside Dhaka', fee: 120 },
   'outside dhaka': { label: 'Outside Dhaka', fee: 120 },
+  outside_city: { label: 'Outside City', fee: 120 },
+  'outside city': { label: 'Outside City', fee: 120 },
   store_pickup: { label: 'Store Pickup', fee: 0 },
   'store pickup': { label: 'Store Pickup', fee: 0 },
 };
+
+const ORDER_PROVIDER_TO_CANONICAL_METHOD: Record<string, string> = {
+  bkash: 'bKash',
+  nagad: 'Nagad',
+  rocket: 'Rocket',
+  bank_transfer: 'Bank Transfer',
+  cod: 'Cash on Delivery (COD)',
+  sslcommerz: 'SSLCommerz',
+};
+
+function normalizeOrderCheckoutSettingsApi(raw: any): {
+  paymentMethods: Array<{
+    id: string;
+    provider: string;
+    label: string;
+    mode: 'manual' | 'api';
+    enabled: boolean;
+    apiIntegrationLive?: boolean;
+  }>;
+  deliverySettings: {
+    enabled: boolean;
+    insideCityLabel: string;
+    insideCityCharge: number;
+    outsideCityLabel: string;
+    outsideCityCharge: number;
+    storePickupEnabled: boolean;
+    storePickupLabel: string;
+    freeDeliveryThreshold: number;
+    extraZones: Array<{ id: string; key: string; label: string; charge: number; enabled: boolean }>;
+  };
+} | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const rawMethods = Array.isArray(raw.paymentMethods)
+    ? raw.paymentMethods
+    : Array.isArray(raw.payment_methods)
+    ? raw.payment_methods
+    : [];
+  const paymentMethods = rawMethods
+    .filter((m: any) => m && typeof m === 'object' && m.provider)
+    .map((m: any, idx: number) => ({
+      id: String(m.id || `pm-${m.provider}-${idx + 1}`).trim(),
+      provider: String(m.provider).trim().toLowerCase(),
+      label: String(m.label || ORDER_PROVIDER_TO_CANONICAL_METHOD[String(m.provider).toLowerCase()] || m.provider).trim(),
+      mode: (m.mode === 'api' ? 'api' : 'manual') as 'manual' | 'api',
+      enabled: m.enabled === true,
+      apiIntegrationLive: false,
+    }));
+
+  const rawDelivery =
+    raw.deliverySettings && typeof raw.deliverySettings === 'object'
+      ? raw.deliverySettings
+      : raw.delivery_settings && typeof raw.delivery_settings === 'object'
+      ? raw.delivery_settings
+      : {};
+  const extraZones = Array.isArray(rawDelivery.extraZones)
+    ? rawDelivery.extraZones
+        .filter((z: any) => z && typeof z === 'object' && String(z.label || '').trim())
+        .map((z: any, i: number) => ({
+          id: String(z.id || `zone-${i + 1}`).trim(),
+          key: String(z.key || z.label || `zone_${i + 1}`)
+            .trim()
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, '_'),
+          label: String(z.label).trim(),
+          charge: Math.max(0, Number(z.fee ?? z.charge) || 0),
+          enabled: z.enabled !== false,
+        }))
+    : [];
+
+  return {
+    paymentMethods,
+    deliverySettings: {
+      enabled: rawDelivery.enabled !== false,
+      insideCityLabel: String(rawDelivery.insideCityLabel || 'Inside Dhaka').trim() || 'Inside Dhaka',
+      insideCityCharge: Math.max(0, Number(rawDelivery.insideCityCharge ?? 60) || 0),
+      outsideCityLabel: String(rawDelivery.outsideCityLabel || 'Outside Dhaka').trim() || 'Outside Dhaka',
+      outsideCityCharge: Math.max(0, Number(rawDelivery.outsideCityCharge ?? 120) || 0),
+      storePickupEnabled: rawDelivery.storePickupEnabled === true,
+      storePickupLabel: String(rawDelivery.storePickupLabel || 'Store Pickup').trim() || 'Store Pickup',
+      freeDeliveryThreshold: Math.max(0, Number(rawDelivery.freeDeliveryThreshold ?? 0) || 0),
+      extraZones,
+    },
+  };
+}
+
+function isValidCustomerPaymentRefApi(raw?: string | null): boolean {
+  const normalized = String(raw || '').trim().replace(/\s+/g, ' ').toUpperCase();
+  if (normalized.length < 4 || normalized.length > 64) return false;
+  return /^[A-Z0-9][A-Z0-9\-_/.# ]*[A-Z0-9]$/.test(normalized);
+}
 
 function sendJson(res: ServerResponse, statusCode: number, payload: Record<string, unknown>) {
   const isOk = payload.ok === true || payload.success === true;
@@ -371,10 +467,23 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
     const deliveryMethodKey = String(body.deliveryMethod || 'Inside Dhaka')
       .trim()
       .toLowerCase();
-    const deliverySpec = DELIVERY_FEES[deliveryMethodKey] || DELIVERY_FEES.inside_dhaka;
+    const deliveryZoneId = String(body.deliveryZoneId || '').trim();
+    const legacyDeliverySpec = DELIVERY_FEES[deliveryMethodKey] || DELIVERY_FEES.inside_dhaka;
 
+    const paymentMethodExplicitlySent = typeof body.paymentMethod === 'string' && body.paymentMethod.trim().length > 0;
+    const paymentMethodIdExplicitlySent =
+      typeof body.paymentMethodId === 'string' && body.paymentMethodId.trim().length > 0;
     const paymentMethodRaw = String(body.paymentMethod || 'Cash on Delivery (COD)').trim();
-    const paymentMethod = ALLOWED_PAYMENT_METHODS.has(paymentMethodRaw)
+    const paymentMethodIdRaw = String(body.paymentMethodId || '').trim();
+    const paymentReferenceNormalized = String(body.paymentReference || body.transactionId || '')
+      .trim()
+      .replace(/\s+/g, ' ')
+      .toUpperCase()
+      .slice(0, 64);
+    const paymentSenderNumber = String(body.paymentSenderNumber || body.senderNumber || '')
+      .trim()
+      .slice(0, 32);
+    let paymentMethod = ALLOWED_PAYMENT_METHODS.has(paymentMethodRaw)
       ? paymentMethodRaw
       : 'Cash on Delivery (COD)';
 
@@ -807,6 +916,164 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
       return;
     }
 
+    // Resolve authoritative merchant checkout settings (from merchant_checkout_settings or site config)
+    let rawCheckoutSettingsObj: any =
+      authoritativeSiteConfig?.checkoutSettings ||
+      authoritativeSiteConfig?.socialLinks?.__storefrontMeta?.checkoutSettings ||
+      site?.checkoutSettings;
+    try {
+      const csResp = await fetch(
+        `${supabaseUrl}/rest/v1/merchant_checkout_settings?website_id=eq.${encodeURIComponent(websiteId)}&select=website_id,payment_methods,delivery_settings&limit=1`,
+        { method: 'GET', headers: adminHeaders }
+      );
+      if (csResp.ok) {
+        const csRows = (await csResp.json()) as any[];
+        if (Array.isArray(csRows) && csRows[0]) {
+          rawCheckoutSettingsObj = {
+            paymentMethods: csRows[0].payment_methods,
+            deliverySettings: csRows[0].delivery_settings,
+          };
+        }
+      }
+    } catch {
+      // Optional table fallback to site config
+    }
+
+    const authoritativeCheckoutSettings = normalizeOrderCheckoutSettingsApi(rawCheckoutSettingsObj);
+    let matchedCheckoutMethod: {
+      id: string;
+      provider: string;
+      label: string;
+      mode: 'manual' | 'api';
+      enabled: boolean;
+      apiIntegrationLive?: boolean;
+    } | null = null;
+    let paymentModeToSave: 'manual' | 'api' = 'manual';
+    let paymentVerificationStatusToSave: 'pending' | 'not_required' = 'not_required';
+
+    if (authoritativeCheckoutSettings) {
+      const enabledMethods = authoritativeCheckoutSettings.paymentMethods.filter((m) => m.enabled === true);
+      if (enabledMethods.length === 0) {
+        sendJson(res, 422, {
+          ok: false,
+          code: 'PAYMENT_METHODS_NOT_CONFIGURED',
+          error:
+            'Online checkout is currently unavailable because this store has not enabled any payment methods.',
+        });
+        return;
+      }
+
+      if (!paymentMethodExplicitlySent && !paymentMethodIdExplicitlySent) {
+        sendJson(res, 400, {
+          ok: false,
+          code: 'PAYMENT_METHOD_REQUIRED',
+          error: 'Please choose an active payment method enabled by this store.',
+        });
+        return;
+      }
+
+      const normInput = paymentMethodRaw.toLowerCase();
+      matchedCheckoutMethod =
+        enabledMethods.find((m) => {
+          if (paymentMethodIdRaw && m.id === paymentMethodIdRaw) return true;
+          const canon = (ORDER_PROVIDER_TO_CANONICAL_METHOD[m.provider] || m.label).toLowerCase();
+          return (
+            m.id.toLowerCase() === normInput ||
+            m.label.toLowerCase() === normInput ||
+            m.provider.toLowerCase() === normInput ||
+            canon === normInput
+          );
+        }) || null;
+
+      if (!matchedCheckoutMethod) {
+        sendJson(res, 400, {
+          ok: false,
+          code: 'PAYMENT_METHOD_NOT_ENABLED',
+          error: `"${paymentMethodRaw}" is not enabled by this merchant storefront.`,
+        });
+        return;
+      }
+
+      paymentMethod =
+        ORDER_PROVIDER_TO_CANONICAL_METHOD[matchedCheckoutMethod.provider] || paymentMethodRaw;
+      paymentModeToSave = matchedCheckoutMethod.mode;
+
+      if (matchedCheckoutMethod.mode === 'api') {
+        sendJson(res, 422, {
+          ok: false,
+          code: 'GATEWAY_VERIFICATION_UNAVAILABLE',
+          error: `${matchedCheckoutMethod.label} automated API gateway verification is not connected for this store yet. Please choose an enabled manual payment method.`,
+        });
+        return;
+      }
+
+      if (matchedCheckoutMethod.provider !== 'cod') {
+        if (!isValidCustomerPaymentRefApi(paymentReferenceNormalized)) {
+          sendJson(res, 400, {
+            ok: false,
+            code: 'INVALID_PAYMENT_REFERENCE',
+            error: `Please enter a valid Transaction ID / Reference (4-64 alphanumeric characters) for ${matchedCheckoutMethod.label}.`,
+          });
+          return;
+        }
+        paymentVerificationStatusToSave = 'pending';
+      } else {
+        paymentVerificationStatusToSave = 'not_required';
+      }
+    }
+
+    let deliverySpec = legacyDeliverySpec;
+    if (authoritativeCheckoutSettings) {
+      const ds = authoritativeCheckoutSettings.deliverySettings;
+      if (ds.enabled === false) {
+        deliverySpec = { label: 'Standard Delivery', fee: 0 };
+      } else if (
+        deliveryMethodKey === 'store_pickup' ||
+        deliveryMethodKey === 'store pickup' ||
+        deliveryMethodKey === ds.storePickupLabel.toLowerCase()
+      ) {
+        if (!ds.storePickupEnabled) {
+          sendJson(res, 400, {
+            ok: false,
+            code: 'DELIVERY_METHOD_DISABLED',
+            error: 'Store Pickup is not enabled for this storefront.',
+          });
+          return;
+        }
+        deliverySpec = { label: ds.storePickupLabel, fee: 0 };
+      } else if (
+        deliveryMethodKey === 'inside_dhaka' ||
+        deliveryMethodKey === 'inside dhaka' ||
+        deliveryMethodKey === 'inside_city' ||
+        deliveryMethodKey === 'inside city' ||
+        deliveryMethodKey === ds.insideCityLabel.toLowerCase()
+      ) {
+        deliverySpec = { label: ds.insideCityLabel, fee: ds.insideCityCharge };
+      } else if (
+        deliveryMethodKey === 'outside_dhaka' ||
+        deliveryMethodKey === 'outside dhaka' ||
+        deliveryMethodKey === 'outside_city' ||
+        deliveryMethodKey === 'outside city' ||
+        deliveryMethodKey === ds.outsideCityLabel.toLowerCase()
+      ) {
+        deliverySpec = { label: ds.outsideCityLabel, fee: ds.outsideCityCharge };
+      } else {
+        const matchedZone = ds.extraZones.find(
+          (z) =>
+            z.enabled &&
+            ((deliveryZoneId && z.id === deliveryZoneId) ||
+              z.key.toLowerCase() === deliveryMethodKey ||
+              z.label.toLowerCase() === deliveryMethodKey ||
+              z.id.toLowerCase() === deliveryMethodKey)
+        );
+        if (matchedZone) {
+          deliverySpec = { label: matchedZone.label, fee: matchedZone.charge };
+        } else {
+          deliverySpec = { label: ds.insideCityLabel, fee: ds.insideCityCharge };
+        }
+      }
+    }
+
     // Step 3: Idempotency check — prevent duplicate orders on double click or network retry
     const orderNumber = buildDeterministicOrderNumber(subdomain, checkoutAttemptId);
     const existingOrderResp = await fetch(
@@ -844,6 +1111,11 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
             statusHistory: Array.isArray(firstMeta.statusHistory) ? firstMeta.statusHistory : undefined,
             paymentStatus: row.payment_status || 'pending',
             paymentMethod: row.payment_method || paymentMethod,
+            paymentMode: row.payment_mode || firstMeta.paymentMode || undefined,
+            paymentReference: row.payment_reference || firstMeta.paymentReference || undefined,
+            paymentSenderNumber: row.payment_sender_number || firstMeta.paymentSenderNumber || undefined,
+            paymentVerificationStatus:
+              row.payment_verification_status || firstMeta.paymentVerificationStatus || undefined,
             source: row.source || `Website (${subdomain}.amaas.xyz)`,
             websiteId,
             websiteSubdomain: subdomain,
@@ -989,8 +1261,12 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
       });
     }
 
-    const deliveryCharge = deliverySpec.fee;
-    const grandTotal = subtotal + deliveryCharge;
+    const freeThreshold = authoritativeCheckoutSettings?.deliverySettings.freeDeliveryThreshold ?? 0;
+    const deliveryEnabled = authoritativeCheckoutSettings?.deliverySettings.enabled !== false;
+    const freeDeliveryApplied =
+      deliveryEnabled && freeThreshold > 0 && subtotal >= freeThreshold && deliverySpec.fee > 0;
+    const deliveryCharge = freeDeliveryApplied ? 0 : deliverySpec.fee;
+    const grandTotal = Math.max(0, subtotal + deliveryCharge);
 
     // Step 5: Guarded stock decrement (stock >= qty) with automatic rollback on contention
     const decrementedLines: Array<{
@@ -1123,7 +1399,7 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
       quantity: line.quantity,
       ...(line.imageUrl ? { imageUrl: line.imageUrl } : {}),
       ...(line.category ? { category: line.category } : {}),
-      ...(index === 0
+              ...(index === 0
         ? {
             orderMeta: {
               orderSource: 'public_website',
@@ -1134,6 +1410,12 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
               deliveryMethod: deliverySpec.label,
               deliveryInstructions: deliveryInstructions || undefined,
               orderNotes: orderNotes || undefined,
+              ...(matchedCheckoutMethod ? { merchantPaymentMethodId: matchedCheckoutMethod.id, paymentProvider: matchedCheckoutMethod.provider } : {}),
+              paymentMode: paymentModeToSave,
+              ...(paymentReferenceNormalized ? { paymentReference: paymentReferenceNormalized } : {}),
+              ...(paymentSenderNumber ? { paymentSenderNumber } : {}),
+              paymentVerificationStatus: paymentVerificationStatusToSave,
+              ...(freeDeliveryApplied ? { freeDeliveryApplied: true } : {}),
               ...(verifiedCustomerAuthUserId ? { customerAuthUserId: verifiedCustomerAuthUserId } : {}),
               ...(verifiedCustomerEmail ? { customerVerifiedEmail: verifiedCustomerEmail } : {}),
               ...(discountTotal > 0 ? { discountTotal } : {}),
@@ -1146,27 +1428,54 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
 
     const effectiveCustomerEmail = customerEmail || verifiedCustomerEmail || '';
 
-    const orderInsertResp = await fetch(`${supabaseUrl}/rest/v1/orders`, {
+    const baseOrderInsertPayload: Record<string, any> = {
+      store_id: storeId,
+      order_number: orderNumber,
+      customer_name: customerName,
+      customer_phone: customerPhone,
+      customer_email: effectiveCustomerEmail || null,
+      address: formattedShippingAddress,
+      city,
+      subtotal,
+      delivery_charge: deliveryCharge,
+      total: grandTotal,
+      status: 'pending',
+      payment_status: 'pending',
+      payment_method: paymentMethod,
+      source: `Website (${subdomain}.amaas.xyz)`,
+      items: orderItemsSnapshot,
+    };
+
+    const extendedOrderInsertPayload: Record<string, any> = {
+      ...baseOrderInsertPayload,
+      website_id: websiteId,
+      payment_mode: paymentModeToSave,
+      payment_reference: paymentReferenceNormalized || null,
+      payment_sender_number: paymentSenderNumber || null,
+      payment_verification_status: paymentVerificationStatusToSave,
+      discount_amount: discountTotal,
+    };
+
+    let orderInsertResp = await fetch(`${supabaseUrl}/rest/v1/orders`, {
       method: 'POST',
       headers: { ...adminHeaders, Prefer: 'return=representation' },
-      body: JSON.stringify({
-        store_id: storeId,
-        order_number: orderNumber,
-        customer_name: customerName,
-        customer_phone: customerPhone,
-        customer_email: effectiveCustomerEmail || null,
-        address: formattedShippingAddress,
-        city,
-        subtotal,
-        delivery_charge: deliveryCharge,
-        total: grandTotal,
-        status: 'pending',
-        payment_status: 'pending',
-        payment_method: paymentMethod,
-        source: `Website (${subdomain}.amaas.xyz)`,
-        items: orderItemsSnapshot,
-      }),
+      body: JSON.stringify(extendedOrderInsertPayload),
     });
+
+    if (!orderInsertResp.ok && orderInsertResp.status === 400) {
+      const errText = await orderInsertResp.text().catch(() => '');
+      if (
+        /column|PGRST204|42703|website_id|payment_mode|payment_reference|payment_sender_number|payment_verification_status|discount_amount/i.test(
+          errText
+        )
+      ) {
+        orderInsertResp = await fetch(`${supabaseUrl}/rest/v1/orders`, {
+          method: 'POST',
+          headers: { ...adminHeaders, Prefer: 'return=representation' },
+          body: JSON.stringify(baseOrderInsertPayload),
+        });
+      }
+    }
 
     if (!orderInsertResp.ok) {
       await rollbackDecrements();
@@ -1356,6 +1665,15 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
         statusHistory: initialStatusHistory,
         paymentStatus: savedOrder.payment_status || 'pending',
         paymentMethod: savedOrder.payment_method || paymentMethod,
+        paymentMode: savedOrder.payment_mode || paymentModeToSave,
+        ...(savedOrder.payment_reference || paymentReferenceNormalized
+          ? { paymentReference: savedOrder.payment_reference || paymentReferenceNormalized }
+          : {}),
+        ...(savedOrder.payment_sender_number || paymentSenderNumber
+          ? { paymentSenderNumber: savedOrder.payment_sender_number || paymentSenderNumber }
+          : {}),
+        paymentVerificationStatus:
+          savedOrder.payment_verification_status || paymentVerificationStatusToSave,
         source: savedOrder.source || `Website (${subdomain}.amaas.xyz)`,
         websiteId,
         websiteSubdomain: subdomain,

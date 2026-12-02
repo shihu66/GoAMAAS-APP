@@ -153,6 +153,119 @@ function resolveEffectiveBlogConfigApi(
   };
 }
 
+const TENANT_FORBIDDEN_SECRET_KEYS = new Set([
+  'appsecret',
+  'apisecret',
+  'secretkey',
+  'secret',
+  'password',
+  'storepassword',
+  'merchantsecret',
+  'privatekey',
+  'webhooksecret',
+  'apikey',
+  'appkey',
+  'token',
+  'accesstoken',
+  'refreshtoken',
+  'gatewaysecrets',
+  'credentials',
+]);
+
+function sanitizeCheckoutSettingsPublicApi(raw: any): Record<string, any> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const rawMethods = Array.isArray(raw.paymentMethods)
+    ? raw.paymentMethods
+    : Array.isArray(raw.payment_methods)
+    ? raw.payment_methods
+    : [];
+  const paymentMethods = rawMethods
+    .filter((m: any) => m && typeof m === 'object' && !Array.isArray(m) && m.provider)
+    .map((m: any, idx: number) => {
+      const cleaned: Record<string, any> = {};
+      for (const [k, v] of Object.entries(m)) {
+        if (TENANT_FORBIDDEN_SECRET_KEYS.has(k.toLowerCase())) continue;
+        cleaned[k] = v;
+      }
+      const provider = String(cleaned.provider).trim().toLowerCase();
+      const mode = cleaned.mode === 'api' ? 'api' : 'manual';
+      const receivingNum = String(cleaned.receivingNumber || cleaned.accountNumber || '').trim();
+      const wType = String(cleaned.walletType || cleaned.accountType || '').trim();
+      return {
+        id: String(cleaned.id || `pm-${provider}-${idx + 1}`),
+        provider,
+        label: String(cleaned.label || cleaned.provider),
+        mode,
+        enabled: cleaned.enabled === true,
+        ...(receivingNum ? { receivingNumber: receivingNum } : {}),
+        ...(wType ? { walletType: wType } : {}),
+        ...(cleaned.accountName ? { accountName: String(cleaned.accountName) } : {}),
+        ...(cleaned.bankName ? { bankName: String(cleaned.bankName) } : {}),
+        ...(cleaned.branchName ? { branchName: String(cleaned.branchName) } : {}),
+        ...(cleaned.routingNumber ? { routingNumber: String(cleaned.routingNumber) } : {}),
+        ...(cleaned.instructions ? { instructions: String(cleaned.instructions) } : {}),
+        requiresTransactionId:
+          provider === 'cod' ? false : mode === 'manual' ? cleaned.requiresTransactionId !== false : false,
+        ...(mode === 'api'
+          ? {
+              apiConfigured: Boolean(cleaned.apiConfigured),
+              apiProviderVerified: false,
+              ...(cleaned.apiMerchantAccount ? { apiMerchantAccount: String(cleaned.apiMerchantAccount) } : {}),
+              ...(cleaned.apiEnvironment ? { apiEnvironment: cleaned.apiEnvironment } : {}),
+            }
+          : {}),
+        ...(typeof cleaned.sortOrder === 'number' ? { sortOrder: cleaned.sortOrder } : {}),
+        apiIntegrationLive: false,
+      };
+    });
+
+  const rawDelivery =
+    raw.deliverySettings && typeof raw.deliverySettings === 'object'
+      ? raw.deliverySettings
+      : raw.delivery_settings && typeof raw.delivery_settings === 'object'
+      ? raw.delivery_settings
+      : {};
+  const extraZones = Array.isArray(rawDelivery.extraZones)
+    ? rawDelivery.extraZones
+        .filter((z: any) => z && typeof z === 'object' && String(z.label || '').trim())
+        .map((z: any, i: number) => {
+          const feeVal = Math.max(0, Number(z.fee ?? z.charge) || 0);
+          return {
+            id: String(z.id || `zone-${i + 1}`),
+            key: String(z.key || z.label || `zone_${i + 1}`)
+              .trim()
+              .toLowerCase()
+              .replace(/[^a-z0-9]+/g, '_'),
+            label: String(z.label).trim(),
+            fee: feeVal,
+            charge: feeVal,
+            enabled: z.enabled !== false,
+            ...(Array.isArray(z.matchCities) ? { matchCities: z.matchCities } : {}),
+          };
+        })
+    : [];
+
+  return {
+    configured: raw.configured !== false,
+    paymentMethods,
+    deliverySettings: {
+      enabled: rawDelivery.enabled !== false,
+      insideCityLabel: String(rawDelivery.insideCityLabel || 'Inside Dhaka'),
+      insideCityCharge: Math.max(0, Number(rawDelivery.insideCityCharge ?? 60) || 0),
+      outsideCityLabel: String(rawDelivery.outsideCityLabel || 'Outside Dhaka'),
+      outsideCityCharge: Math.max(0, Number(rawDelivery.outsideCityCharge ?? 120) || 0),
+      storePickupEnabled: rawDelivery.storePickupEnabled === true,
+      storePickupLabel: String(rawDelivery.storePickupLabel || 'Store Pickup'),
+      freeDeliveryThreshold: Math.max(0, Number(rawDelivery.freeDeliveryThreshold ?? 0) || 0),
+      ...(rawDelivery.deliveryInstructions
+        ? { deliveryInstructions: String(rawDelivery.deliveryInstructions) }
+        : {}),
+      ...(extraZones.length > 0 ? { extraZones } : {}),
+    },
+    ...(raw.updatedAt ? { updatedAt: String(raw.updatedAt) } : {}),
+  };
+}
+
 export default async function handler(req: RequestWithQuery, res: ServerResponse) {
   const originHeader = String(req.headers.origin || '').trim();
   const originAllowed = originHeader ? isAllowedCorsOrigin(originHeader) : false;
@@ -473,6 +586,10 @@ export default async function handler(req: RequestWithQuery, res: ServerResponse
           initialBlogPosts.length
         );
 
+        const initialCheckoutSettings = sanitizeCheckoutSettingsPublicApi(
+          site.checkoutSettings || site.checkout_settings || meta.checkoutSettings
+        );
+
         let hydratedSite: Record<string, any> = {
           ...site,
           heroImageUrl: pickText('heroImageUrl'),
@@ -509,6 +626,7 @@ export default async function handler(req: RequestWithQuery, res: ServerResponse
           socialLinks: cleanSocialLinks,
           blogConfig: initialBlogConfig,
           blogPosts: initialBlogPosts,
+          ...(initialCheckoutSettings ? { checkoutSettings: initialCheckoutSettings } : {}),
         };
 
         // Optional read-only server enrichment using SUPABASE_SERVICE_ROLE_KEY (for 20261029 slim RPC + live stock)
@@ -859,6 +977,36 @@ export default async function handler(req: RequestWithQuery, res: ServerResponse
                   liveBlogPosts.length
                 );
 
+                let tableCheckoutSettings: Record<string, any> | undefined;
+                if (uuidRe.test(resolvedWebsiteId)) {
+                  try {
+                    const csResp = await fetch(
+                      `${supabaseUrl}/rest/v1/merchant_checkout_settings?website_id=eq.${encodeURIComponent(resolvedWebsiteId)}&select=payment_methods,delivery_settings,updated_at&limit=1`,
+                      { method: 'GET', headers: adminHeaders }
+                    );
+                    if (csResp.ok) {
+                      const csRows = (await csResp.json()) as any[];
+                      if (Array.isArray(csRows) && csRows[0]) {
+                        tableCheckoutSettings = sanitizeCheckoutSettingsPublicApi({
+                          paymentMethods: csRows[0].payment_methods,
+                          deliverySettings: csRows[0].delivery_settings,
+                          updatedAt: csRows[0].updated_at,
+                        });
+                      }
+                    }
+                  } catch {
+                    // Optional additive table; fall back cleanly to rowConfig
+                  }
+                }
+
+                const resolvedCheckoutSettings =
+                  tableCheckoutSettings ||
+                  sanitizeCheckoutSettingsPublicApi(
+                    rowConfig.checkoutSettings ||
+                      rowConfig.socialLinks?.__storefrontMeta?.checkoutSettings ||
+                      initialCheckoutSettings
+                  );
+
                 const { store_id: _droppedStoreId, storeId: _droppedCamelStoreId, ...cleanHydrated } = hydratedSite;
                 hydratedSite = {
                   ...cleanHydrated,
@@ -867,6 +1015,7 @@ export default async function handler(req: RequestWithQuery, res: ServerResponse
                   servicesOrProducts: enrichedItems,
                   blogConfig: effectiveBlogConfig,
                   blogPosts: liveBlogPosts,
+                  ...(resolvedCheckoutSettings ? { checkoutSettings: resolvedCheckoutSettings } : {}),
                 };
               }
             }
