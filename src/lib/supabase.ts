@@ -4507,50 +4507,100 @@ export async function createWebsiteBlogPostInDb(
       .maybeSingle();
 
     if (siteErr || !siteRow) {
+      const diagReason = siteErr ? 'OWNERSHIP_QUERY_ERROR' : 'WEBSITE_NOT_FOUND';
+      console.warn('[GoAMAAS Blog Authorization Diagnostic]', {
+        reasonCode: diagReason,
+        websiteFound: false,
+        userIdMatch: false,
+        storeIdPresent: false,
+        storeOwnerMatch: false,
+        membershipMatch: false,
+        queryErrorCode: siteErr?.code || siteErr?.message || null,
+      });
       return {
         data: null,
         error: new Error(siteErr?.message || 'Website not found or you do not have permission to post on this website.'),
       };
     }
     const rawSiteUserId = siteRow.user_id ? String(siteRow.user_id).trim() : '';
+    const userIdMatch = Boolean(rawSiteUserId && rawSiteUserId === authUser.id);
+    const siteStoreId = (siteRow as any).store_id;
+    const storeIdPresent = Boolean(siteStoreId && UUID_REGEX.test(String(siteStoreId)));
+
     let isAuthorized = false;
     let ownerUserId = rawSiteUserId || authUser.id;
+    let storeOwnerMatch = false;
+    let membershipMatch = false;
+    let queryErrorCode: string | null = null;
+    let reasonCode: string = 'OWNER_MISMATCH';
 
-    if (rawSiteUserId && rawSiteUserId === authUser.id) {
+    if (userIdMatch) {
       isAuthorized = true;
+    } else if (!storeIdPresent) {
+      reasonCode = rawSiteUserId ? 'OWNER_MISMATCH' : 'STORE_NOT_FOUND';
     } else {
-      const siteStoreId = (siteRow as any).store_id;
-      if (siteStoreId && UUID_REGEX.test(String(siteStoreId))) {
-        // 1. Check if user is owner of the parent store in public.stores
-        const { data: storeRow } = await supabase
-          .from('stores')
-          .select('id, owner_id')
-          .eq('id', siteStoreId)
+      // 1. Check if user is owner of the parent store in public.stores
+      const { data: storeRow, error: storeErr } = await supabase
+        .from('stores')
+        .select('id, owner_id')
+        .eq('id', siteStoreId)
+        .maybeSingle();
+
+      if (storeErr) {
+        queryErrorCode = storeErr.code || storeErr.message || 'STORES_QUERY_ERROR';
+        reasonCode = 'OWNERSHIP_QUERY_ERROR';
+      } else if (!storeRow) {
+        reasonCode = 'STORE_NOT_FOUND';
+      } else if (storeRow.owner_id && String(storeRow.owner_id).trim() === authUser.id) {
+        storeOwnerMatch = true;
+        isAuthorized = true;
+        ownerUserId = rawSiteUserId || String(storeRow.owner_id).trim();
+      } else {
+        storeOwnerMatch = false;
+        reasonCode = 'STORE_OWNER_MISMATCH';
+      }
+
+      // 2. Check if user has active store membership in public.store_members
+      if (!isAuthorized) {
+        const { data: memRow, error: memErr } = await supabase
+          .from('store_members')
+          .select('id')
+          .eq('store_id', siteStoreId)
+          .eq('user_id', authUser.id)
+          .eq('status', 'active')
           .maybeSingle();
 
-        if (storeRow && storeRow.owner_id && String(storeRow.owner_id).trim() === authUser.id) {
+        if (memErr) {
+          queryErrorCode = queryErrorCode || memErr.code || memErr.message || 'MEMBERS_QUERY_ERROR';
+          reasonCode = 'OWNERSHIP_QUERY_ERROR';
+        } else if (memRow) {
+          membershipMatch = true;
           isAuthorized = true;
-          ownerUserId = rawSiteUserId || String(storeRow.owner_id).trim();
         } else {
-          // 2. Check if user has active store membership in public.store_members
-          const { data: memRow } = await supabase
-            .from('store_members')
-            .select('id')
-            .eq('store_id', siteStoreId)
-            .eq('user_id', authUser.id)
-            .eq('status', 'active')
-            .maybeSingle();
-          if (memRow) {
-            isAuthorized = true;
+          membershipMatch = false;
+          if (reasonCode !== 'OWNERSHIP_QUERY_ERROR' && reasonCode !== 'STORE_NOT_FOUND') {
+            reasonCode = 'MEMBERSHIP_NOT_FOUND';
           }
         }
       }
     }
 
     if (!isAuthorized) {
+      console.warn('[GoAMAAS Blog Authorization Diagnostic]', {
+        reasonCode,
+        websiteFound: true,
+        userIdMatch,
+        storeIdPresent,
+        storeOwnerMatch,
+        membershipMatch,
+        queryErrorCode,
+      });
+
       return {
         data: null,
-        error: new Error('Unauthorized: You do not have permission to create blog posts for this website.'),
+        error: new Error(
+          `Unauthorized: You do not have permission to create blog posts for this website. [${reasonCode}]`
+        ),
       };
     }
 
