@@ -4502,7 +4502,7 @@ export async function createWebsiteBlogPostInDb(
 
     const { data: siteRow, error: siteErr } = await supabase
       .from('subscribed_websites')
-      .select('id, user_id')
+      .select('id, user_id, store_id')
       .eq('id', cleanWebsiteId)
       .maybeSingle();
 
@@ -4512,11 +4512,34 @@ export async function createWebsiteBlogPostInDb(
         error: new Error(siteErr?.message || 'Website not found or you do not have permission to post on this website.'),
       };
     }
-    const ownerUserId = siteRow.user_id || authUser.id;
-    if (siteRow.user_id && siteRow.user_id !== authUser.id) {
+    const rawSiteUserId = siteRow.user_id ? String(siteRow.user_id).trim() : '';
+    let isAuthorized = false;
+    let ownerUserId = authUser.id;
+
+    if (rawSiteUserId && rawSiteUserId === authUser.id) {
+      isAuthorized = true;
+      ownerUserId = rawSiteUserId;
+    } else {
+      const siteStoreId = (siteRow as any).store_id;
+      if (siteStoreId && UUID_REGEX.test(String(siteStoreId))) {
+        const { data: memRow } = await supabase
+          .from('store_members')
+          .select('id')
+          .eq('store_id', siteStoreId)
+          .eq('user_id', authUser.id)
+          .eq('status', 'active')
+          .maybeSingle();
+        if (memRow) {
+          isAuthorized = true;
+          ownerUserId = rawSiteUserId || authUser.id;
+        }
+      }
+    }
+
+    if (!isAuthorized) {
       return {
         data: null,
-        error: new Error('Unauthorized: You can only create blog posts for your own website.'),
+        error: new Error('Unauthorized: You do not have permission to create blog posts for this website.'),
       };
     }
 
