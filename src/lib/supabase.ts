@@ -4514,24 +4514,35 @@ export async function createWebsiteBlogPostInDb(
     }
     const rawSiteUserId = siteRow.user_id ? String(siteRow.user_id).trim() : '';
     let isAuthorized = false;
-    let ownerUserId = authUser.id;
+    let ownerUserId = rawSiteUserId || authUser.id;
 
     if (rawSiteUserId && rawSiteUserId === authUser.id) {
       isAuthorized = true;
-      ownerUserId = rawSiteUserId;
     } else {
       const siteStoreId = (siteRow as any).store_id;
       if (siteStoreId && UUID_REGEX.test(String(siteStoreId))) {
-        const { data: memRow } = await supabase
-          .from('store_members')
-          .select('id')
-          .eq('store_id', siteStoreId)
-          .eq('user_id', authUser.id)
-          .eq('status', 'active')
+        // 1. Check if user is owner of the parent store in public.stores
+        const { data: storeRow } = await supabase
+          .from('stores')
+          .select('id, owner_id')
+          .eq('id', siteStoreId)
           .maybeSingle();
-        if (memRow) {
+
+        if (storeRow && storeRow.owner_id && String(storeRow.owner_id).trim() === authUser.id) {
           isAuthorized = true;
-          ownerUserId = rawSiteUserId || authUser.id;
+          ownerUserId = rawSiteUserId || String(storeRow.owner_id).trim();
+        } else {
+          // 2. Check if user has active store membership in public.store_members
+          const { data: memRow } = await supabase
+            .from('store_members')
+            .select('id')
+            .eq('store_id', siteStoreId)
+            .eq('user_id', authUser.id)
+            .eq('status', 'active')
+            .maybeSingle();
+          if (memRow) {
+            isAuthorized = true;
+          }
         }
       }
     }
