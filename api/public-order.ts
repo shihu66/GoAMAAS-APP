@@ -917,27 +917,50 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
     }
 
     // Resolve authoritative merchant checkout settings (from merchant_checkout_settings or site config)
-    let rawCheckoutSettingsObj: any =
+    const configCheckoutSettingsObj: any =
       authoritativeSiteConfig?.checkoutSettings ||
       authoritativeSiteConfig?.socialLinks?.__storefrontMeta?.checkoutSettings ||
       site?.checkoutSettings;
+    let tableCheckoutSettingsObj: any = null;
     try {
       const csResp = await fetch(
-        `${supabaseUrl}/rest/v1/merchant_checkout_settings?website_id=eq.${encodeURIComponent(websiteId)}&select=website_id,payment_methods,delivery_settings&limit=1`,
+        `${supabaseUrl}/rest/v1/merchant_checkout_settings?website_id=eq.${encodeURIComponent(websiteId)}&select=website_id,payment_methods,delivery_settings,updated_at&limit=1`,
         { method: 'GET', headers: adminHeaders }
       );
       if (csResp.ok) {
         const csRows = (await csResp.json()) as any[];
         if (Array.isArray(csRows) && csRows[0]) {
-          rawCheckoutSettingsObj = {
+          tableCheckoutSettingsObj = {
             paymentMethods: csRows[0].payment_methods,
             deliverySettings: csRows[0].delivery_settings,
+            ...(csRows[0].updated_at ? { updatedAt: csRows[0].updated_at } : {}),
           };
         }
       }
     } catch {
       // Optional table fallback to site config
     }
+
+    const rawCheckoutSettingsObj = (() => {
+      if (tableCheckoutSettingsObj && configCheckoutSettingsObj) {
+        const tableTs = Date.parse(String(tableCheckoutSettingsObj.updatedAt || ''));
+        const configTs = Date.parse(String(configCheckoutSettingsObj.updatedAt || ''));
+        if (Number.isFinite(configTs) && Number.isFinite(tableTs)) {
+          return configTs > tableTs ? configCheckoutSettingsObj : tableCheckoutSettingsObj;
+        }
+        const tableLen = Array.isArray(tableCheckoutSettingsObj.paymentMethods)
+          ? tableCheckoutSettingsObj.paymentMethods.length
+          : 0;
+        const configLen = Array.isArray(configCheckoutSettingsObj.paymentMethods)
+          ? configCheckoutSettingsObj.paymentMethods.length
+          : 0;
+        if (tableLen === 0 && configLen > 0) {
+          return configCheckoutSettingsObj;
+        }
+        return tableCheckoutSettingsObj;
+      }
+      return tableCheckoutSettingsObj || configCheckoutSettingsObj;
+    })();
 
     const authoritativeCheckoutSettings = normalizeOrderCheckoutSettingsApi(rawCheckoutSettingsObj);
     let matchedCheckoutMethod: {

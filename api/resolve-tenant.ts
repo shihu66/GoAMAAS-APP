@@ -999,13 +999,31 @@ export default async function handler(req: RequestWithQuery, res: ServerResponse
                   }
                 }
 
-                const resolvedCheckoutSettings =
-                  tableCheckoutSettings ||
-                  sanitizeCheckoutSettingsPublicApi(
-                    rowConfig.checkoutSettings ||
-                      rowConfig.socialLinks?.__storefrontMeta?.checkoutSettings ||
-                      initialCheckoutSettings
-                  );
+                const configCheckoutSettings = sanitizeCheckoutSettingsPublicApi(
+                  rowConfig.checkoutSettings ||
+                    rowConfig.socialLinks?.__storefrontMeta?.checkoutSettings ||
+                    initialCheckoutSettings
+                );
+                const resolvedCheckoutSettings = (() => {
+                  if (tableCheckoutSettings && configCheckoutSettings) {
+                    const tableTs = Date.parse(String(tableCheckoutSettings.updatedAt || ''));
+                    const configTs = Date.parse(String(configCheckoutSettings.updatedAt || ''));
+                    if (Number.isFinite(configTs) && Number.isFinite(tableTs)) {
+                      return configTs > tableTs ? configCheckoutSettings : tableCheckoutSettings;
+                    }
+                    const tableCount = Array.isArray(tableCheckoutSettings.paymentMethods)
+                      ? tableCheckoutSettings.paymentMethods.length
+                      : 0;
+                    const configCount = Array.isArray(configCheckoutSettings.paymentMethods)
+                      ? configCheckoutSettings.paymentMethods.length
+                      : 0;
+                    if (tableCount === 0 && configCount > 0) {
+                      return configCheckoutSettings;
+                    }
+                    return tableCheckoutSettings;
+                  }
+                  return tableCheckoutSettings || configCheckoutSettings;
+                })();
 
                 const { store_id: _droppedStoreId, storeId: _droppedCamelStoreId, ...cleanHydrated } = hydratedSite;
                 hydratedSite = {

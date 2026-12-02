@@ -255,9 +255,10 @@ export function sanitizePaymentMethodForPublic(raw: any, index = 0): MerchantPay
     ? requestedMode
     : descriptor.defaultMode;
 
+  const rawWalletType = String(raw.walletType || raw.accountType || '').trim().toLowerCase();
   const walletType =
-    raw.walletType === 'agent' || raw.walletType === 'merchant' || raw.walletType === 'personal'
-      ? raw.walletType
+    rawWalletType === 'agent' || rawWalletType === 'merchant' || rawWalletType === 'personal'
+      ? rawWalletType
       : 'personal';
 
   const requiresTransactionId =
@@ -276,7 +277,7 @@ export function sanitizePaymentMethodForPublic(raw: any, index = 0): MerchantPay
     mode,
     label: String(raw.label || descriptor.label).trim().slice(0, 64) || descriptor.label,
     enabled: raw.enabled === true,
-    receivingNumber: String(raw.receivingNumber || '').trim().slice(0, 64) || undefined,
+    receivingNumber: String(raw.receivingNumber || raw.accountNumber || '').trim().slice(0, 64) || undefined,
     walletType: provider === 'bkash' || provider === 'nagad' || provider === 'rocket' ? walletType : undefined,
     accountName: String(raw.accountName || '').trim().slice(0, 120) || undefined,
     bankName: provider === 'bank_transfer' ? String(raw.bankName || '').trim().slice(0, 120) || undefined : undefined,

@@ -187,6 +187,7 @@ import {
   extractPublicStorefrontMeta,
   getEffectiveProductUnitPrice,
   isUntouchedDisabledBlogConfig,
+  mapResolvedPublicWebsitePayload,
   mergeStoreProductsWithWebsites,
   normalizeCustomerPhone,
   normalizeWebsiteBlogConfig,
@@ -4963,96 +4964,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ? await fetchPublishedWebsiteByDomain(cleanDomain)
         : { data: null };
       if (data) {
-        const storefrontMeta = extractPublicStorefrontMeta(
-          data.config && typeof data.config === 'object'
-            ? { ...data.config, ...data }
-            : data
-        );
-        const resolvedBlogPosts: WebsiteBlogPost[] = Array.isArray(data.blogPosts)
-          ? data.blogPosts.filter(
-              (p: any) => p && String(p.status || '').trim().toLowerCase() === 'published'
-            )
-          : Array.isArray(storefrontMeta.blogPosts)
-          ? storefrontMeta.blogPosts.filter(
-              (p: any) => p && String(p.status || '').trim().toLowerCase() === 'published'
-            )
-          : [];
-        const resolvedBlogConfig = resolveEffectiveStorefrontBlogConfig(
-          [
-            data.blogConfig,
-            data.blog_config,
-            storefrontMeta.blogConfig,
-            data.config?.blogConfig,
-          ],
-          resolvedBlogPosts.length,
-          `${data.businessName || data.business_name || 'Our'} Blog`
-        );
-
-        const mapped: SubscribedWebsite = {
-          id: data.id || `site-${data.subdomain}`,
-          storeId: data.storeId || data.store_id || '',
-          businessName: data.businessName || data.business_name || 'Business',
-          ownerName: data.ownerName || 'Merchant',
-          email: data.email ?? data.config?.email ?? '',
-          phone: data.phone ?? data.config?.phone ?? '',
-          niche: data.niche || 'ecommerce',
-          nicheLabel: storefrontMeta.nicheLabel || data.template_name || 'Business Storefront',
-          templateId: data.templateId || data.template_id || data.config?.templateId || 'tpl-modern-business',
-          templateName: data.templateName || data.template_name || 'Modern Executive',
-          subdomain: data.subdomain,
-          fullDomainUrl: data.fullDomainUrl || data.full_domain || `${data.subdomain}.amaas.xyz`,
-          customDomain: storefrontMeta.customDomain,
-          brandColor: data.brandColor || data.config?.brandColor || '#2563EB',
-          logoUrl: data.logoUrl || data.config?.logoUrl || undefined,
-          heroImageUrl: storefrontMeta.heroImageUrl,
-          heroCtaText: storefrontMeta.heroCtaText,
-          heroCtaLink: storefrontMeta.heroCtaLink,
-          secondaryCtaText: storefrontMeta.secondaryCtaText,
-          secondaryCtaLink: storefrontMeta.secondaryCtaLink,
-          bannerImageUrl: storefrontMeta.bannerImageUrl,
-          bannerTitle: storefrontMeta.bannerTitle,
-          bannerSubtitle: storefrontMeta.bannerSubtitle,
-          bannerCtaText: storefrontMeta.bannerCtaText,
-          bannerCtaLink: storefrontMeta.bannerCtaLink,
-          address: data.address ?? data.config?.address ?? '',
-          headline: data.headline || data.config?.headline || 'Welcome to our official website',
-          subheadline: data.subheadline ?? data.config?.subheadline ?? '',
-          aboutText: data.aboutText ?? data.config?.aboutText ?? '',
-          servicesOrProducts: (
-            data.servicesOrProducts ||
-            data.config?.servicesOrProducts ||
-            data.config?.items ||
-            []
-          ).filter((item: any) => item && item.isVisible !== false),
-          whatsappNumber: data.whatsappNumber ?? data.config?.whatsappNumber ?? data.phone ?? '',
-          socialLinks: storefrontMeta.socialLinks,
-          customLinks: storefrontMeta.customLinks || [],
-          sections: storefrontMeta.sections,
-          themeSettings: storefrontMeta.themeSettings,
-          blogConfig: resolvedBlogConfig,
-          blogPosts: resolvedBlogPosts,
-          planName: data.planName || data.plan_tier || 'GoAMAAS Website',
-          monthlyFee: Number(data.monthlyFee || data.monthly_fee || 600),
-          subscriptionStatus: data.subscriptionStatus || data.status || 'active',
-          paymentStatus: data.paymentStatus || data.payment_status || 'paid',
-          deploymentStatus: data.deploymentStatus || data.deployment_status || 'live',
-          sslStatus: 'active',
-          subscribedAt: data.subscribedAt || data.subscribed_at || undefined,
-          currentPeriodEnd: data.currentPeriodEnd || data.current_period_end || undefined,
-          nextBillingDate: data.nextBillingDate || data.next_billing_date || '',
-          createdAt: data.createdAt || data.created_at || new Date().toISOString(),
-          lastUpdatedAt: data.lastUpdatedAt || data.updated_at || new Date().toISOString(),
-          resourceUsage: data.resourceUsage || data.resource_usage || {
-            pagesCount: 1,
-            pagesLimit: 10,
-            storageUsedMb: 12,
-            storageLimitMb: 1024,
-            bandwidthUsedGb: 1.2,
-            bandwidthLimitGb: 25,
-            monthlyUpdatesUsed: 0,
-            monthlyUpdatesLimit: 999,
-          },
-        };
+        const mapped = mapResolvedPublicWebsitePayload(data);
         if (!isWebsiteTrulyLive(mapped)) {
           return { site: null, notFound: true };
         }
@@ -5094,6 +5006,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         resolvedLocalPosts.length,
         `${local.businessName || 'Our'} Blog`
       );
+      const sanitizedLocalCheckout = sanitizeCheckoutSettingsForPublic(local.checkoutSettings);
 
       return {
         site: {
@@ -5101,6 +5014,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           servicesOrProducts: resolvedProducts,
           blogConfig: resolvedLocalBlogConfig,
           blogPosts: resolvedLocalPosts,
+          ...(sanitizedLocalCheckout ? { checkoutSettings: sanitizedLocalCheckout } : {}),
           hasUnpublishedDraft: false,
           draftConfig: undefined,
         },

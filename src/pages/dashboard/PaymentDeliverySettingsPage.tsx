@@ -76,6 +76,7 @@ export const PaymentDeliverySettingsPage: React.FC = () => {
   >({});
   const [isLoadingSettings, setIsLoadingSettings] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
 
   // Payment method add/edit modal state
   const [isMethodModalOpen, setIsMethodModalOpen] = useState(false);
@@ -153,6 +154,7 @@ export const PaymentDeliverySettingsPage: React.FC = () => {
       configured: true,
     });
     setPendingSecrets({});
+    setHasUnsavedChanges(false);
 
     const hydrateFromServer = async () => {
       setIsLoadingSettings(true);
@@ -164,6 +166,7 @@ export const PaymentDeliverySettingsPage: React.FC = () => {
             ...res.checkoutSettings,
             configured: true,
           });
+          setHasUnsavedChanges(false);
         }
         setSecretStatuses(res.apiSecretStatuses || {});
       } finally {
@@ -378,6 +381,7 @@ export const PaymentDeliverySettingsPage: React.FC = () => {
       };
     });
 
+    setHasUnsavedChanges(true);
     setIsMethodModalOpen(false);
   };
 
@@ -389,6 +393,7 @@ export const PaymentDeliverySettingsPage: React.FC = () => {
         m.id === methodId ? { ...m, enabled: !m.enabled } : m
       ),
     }));
+    setHasUnsavedChanges(true);
   };
 
   const handleConfirmDeleteMethod = () => {
@@ -398,6 +403,7 @@ export const PaymentDeliverySettingsPage: React.FC = () => {
       configured: true,
       paymentMethods: prev.paymentMethods.filter((m) => m.id !== methodToDelete.id),
     }));
+    setHasUnsavedChanges(true);
     setMethodToDelete(null);
   };
 
@@ -410,6 +416,7 @@ export const PaymentDeliverySettingsPage: React.FC = () => {
         ...patch,
       },
     }));
+    setHasUnsavedChanges(true);
   };
 
   const openAddZoneModal = () => {
@@ -492,6 +499,7 @@ export const PaymentDeliverySettingsPage: React.FC = () => {
         setSettingsState(res.checkoutSettings);
         setSecretStatuses(res.apiSecretStatuses || {});
         setPendingSecrets({});
+        setHasUnsavedChanges(false);
       }
     } finally {
       setIsSaving(false);
@@ -611,6 +619,28 @@ export const PaymentDeliverySettingsPage: React.FC = () => {
               </p>
             </div>
           </div>
+
+          {hasUnsavedChanges && (
+            <div
+              data-testid="unsaved-payment-settings-banner"
+              className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 flex flex-wrap items-center justify-between gap-3 text-xs"
+            >
+              <div className="flex items-center gap-2 text-amber-900 dark:text-amber-200">
+                <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                <span>
+                  You have unsaved payment or delivery changes. Click <strong>Save Settings</strong> to publish them to your live storefront checkout.
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleSaveAllSettings()}
+                disabled={isSaving || isLoadingSettings}
+                className="px-3.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white font-semibold cursor-pointer"
+              >
+                {isSaving ? 'Saving...' : 'Save Settings Now'}
+              </button>
+            </div>
+          )}
 
           {/* Honest Platform Disclosure */}
           <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 flex items-start gap-3 text-xs">

@@ -88,7 +88,9 @@ async function runTests(): Promise<void> {
     deleteWebsiteBlogPostInDb,
     updateWebsiteBlogConfigInDb,
     fetchWebsiteBlogPostsFromDb,
+    normalizeResolvedPublicSitePayload,
   } = await import('../src/lib/supabase');
+  const { mapResolvedPublicWebsitePayload } = await import('../src/lib/storefrontSync');
   const { WebsitePreviewRenderer } = await import(
     '../src/components/website/WebsitePreviewRenderer'
   );
@@ -763,43 +765,36 @@ async function runTests(): Promise<void> {
     );
     assert.equal(sslStoredMethod.apiProviderVerified, false, 'Client-spoofed apiProviderVerified must be forced false');
 
-    // Verify Store B has 0 enabled payment methods -> storefront checkout renders unavailable message without fake COD!
+    // Verify SQL schema column alignment on merchant_payment_gateway_secrets
+    const savedSecretRecord = dbState.secretRows[`${WEBSITE_A_ID}:sslcommerz`];
+    assert.ok(savedSecretRecord, 'Gateway secret record should be persisted');
+    assert.equal(savedSecretRecord.merchant_id, 'secret_store_id_abc');
+    assert.equal(savedSecretRecord.store_password_encrypted, 'super_secret_password_xyz');
+    assert.equal(savedSecretRecord.updated_by, OWNER_A_ID);
+
+    // Verify Store B has 0 enabled payment methods -> resolve-tenant + full storefront mapper renders unavailable notice without fake COD!
+    const resolveStoreBInit = await invokeApiHandler(resolveTenantHandler, {
+      method: 'GET',
+      url: '/api/resolve-tenant?subdomain=storeb',
+    });
+    assert.equal(resolveStoreBInit.statusCode, 200);
+    const mappedStoreBInit = mapResolvedPublicWebsitePayload(
+      normalizeResolvedPublicSitePayload(resolveStoreBInit.body.site)
+    );
     const zeroMethodsHtml = renderToStaticMarkup(
       React.createElement(WebsitePreviewRenderer, {
-        site: {
-          ...activeSite,
-          id: WEBSITE_B_ID,
-          subdomain: 'storeb',
-          businessName: 'Store B',
-          servicesOrProducts: [
-            {
-              id: PRODUCT_B_ID,
-              productId: PRODUCT_B_ID,
-              name: 'Wireless Earbuds',
-              description: 'Audio',
-              price: '৳1,000',
-              priceNumeric: 1000,
-              stock: 10,
-              inStock: true,
-              isVisible: true,
-            },
-          ],
-          checkoutSettings: {
-            configured: true,
-            paymentMethods: [],
-            deliverySettings: storeACheckoutSettings.deliverySettings,
-          },
-        },
+        site: mappedStoreBInit,
         isPublicView: true,
       })
     );
     assert.ok(
       zeroMethodsHtml.includes('storefront-checkout-unavailable') &&
-        !zeroMethodsHtml.includes('value="Cash on Delivery (COD)"'),
-      'Storefront with zero enabled payment methods must display unavailable notice and no fake COD option'
+        !zeroMethodsHtml.includes('value="Cash on Delivery (COD)"') &&
+        !zeroMethodsHtml.includes('01700000111'),
+      'Storefront with zero enabled payment methods must display unavailable notice and isolate tenants'
     );
 
-    // Verify resolve-tenant strips any secrets cleanly and hydrates sanitized checkoutSettings
+    // Verify resolve-tenant strips secrets and full client storefront mapper preserves checkoutSettings into WebsitePreviewRenderer!
     const resolveRes = await invokeApiHandler(resolveTenantHandler, {
       method: 'GET',
       url: '/api/resolve-tenant?subdomain=storea',
@@ -808,7 +803,62 @@ async function runTests(): Promise<void> {
     assert.ok(resolveRes.body.site?.checkoutSettings);
     assert.equal(resolveRes.body.site.checkoutSettings.paymentMethods.length, 3);
     assert.ok(!JSON.stringify(resolveRes.body).includes('super_secret_password_xyz'));
-    console.log('✓ Test 4 Passed: Merchant payment-delivery API authorization, strict secret isolation, and storefront display verified');
+
+    const normalizedPublicPayload = normalizeResolvedPublicSitePayload(resolveRes.body.site);
+    const mappedPublicSite = mapResolvedPublicWebsitePayload(normalizedPublicPayload);
+    assert.ok(
+      mappedPublicSite.checkoutSettings,
+      'mapResolvedPublicWebsitePayload / resolvePublicWebsite must preserve checkoutSettings on live SubscribedWebsite'
+    );
+    assert.equal(mappedPublicSite.checkoutSettings!.paymentMethods.length, 3);
+    assert.ok(!JSON.stringify(mappedPublicSite).includes('super_secret_password_xyz'));
+
+    const liveStorefrontHtml = renderToStaticMarkup(
+      React.createElement(WebsitePreviewRenderer, {
+        site: mappedPublicSite,
+        isPublicView: true,
+      })
+    );
+    assert.ok(
+      liveStorefrontHtml.includes('checkout-payment-method-select') &&
+        liveStorefrontHtml.includes('bKash Personal') &&
+        liveStorefrontHtml.includes('01700000111') &&
+        liveStorefrontHtml.includes('checkout-payment-reference-input') &&
+        !liveStorefrontHtml.includes('storefront-checkout-unavailable') &&
+        !liveStorefrontHtml.includes('Cash on Delivery (COD)') &&
+        !liveStorefrontHtml.includes('super_secret_password_xyz'),
+      'Live public storefront must render enabled manual bKash payment method, receiving number & TrxID field, and hide disabled COD & secrets'
+    );
+
+    // Verify fresher config.checkoutSettings is NOT shadowed by an older/empty merchant_checkout_settings row
+    dbState.merchantCheckoutRows[WEBSITE_A_ID] = {
+      website_id: WEBSITE_A_ID,
+      store_id: STORE_A_ID,
+      payment_methods: [],
+      delivery_settings: storeACheckoutSettings.deliverySettings,
+      updated_at: '2020-01-01T00:00:00.000Z',
+    };
+    const resolveNewerConfigRes = await invokeApiHandler(resolveTenantHandler, {
+      method: 'GET',
+      url: '/api/resolve-tenant?subdomain=storea',
+    });
+    assert.equal(resolveNewerConfigRes.statusCode, 200);
+    assert.equal(
+      resolveNewerConfigRes.body.site?.checkoutSettings?.paymentMethods?.length,
+      3,
+      'Older/empty merchant_checkout_settings row must not shadow newer saved config.checkoutSettings'
+    );
+
+    // Restore valid merchant_checkout_settings row for downstream order tests
+    dbState.merchantCheckoutRows[WEBSITE_A_ID] = {
+      website_id: WEBSITE_A_ID,
+      store_id: STORE_A_ID,
+      payment_methods: ownerSaveRes.body.checkoutSettings.paymentMethods,
+      delivery_settings: ownerSaveRes.body.checkoutSettings.deliverySettings,
+      updated_at: ownerSaveRes.body.checkoutSettings.updatedAt,
+    };
+
+    console.log('✓ Test 4 Passed: Merchant payment-delivery API authorization, strict secret isolation, and end-to-end storefront hydration verified');
 
     // -------------------------------------------------------------------------
     // 5. Public Order Checkout Server Validation, Cross-Tenant Enforcement & Dynamic Pricing

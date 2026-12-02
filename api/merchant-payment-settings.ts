@@ -272,14 +272,38 @@ function sanitizeCheckoutSettingsForStorage(raw: any): Record<string, any> {
   };
 }
 
+function pickPreferNewerCheckoutSettings(
+  tableSettings?: Record<string, any>,
+  configSettings?: Record<string, any>
+): Record<string, any> {
+  if (tableSettings && !configSettings) return tableSettings;
+  if (!tableSettings && configSettings) return configSettings;
+  if (!tableSettings && !configSettings) {
+    return sanitizeCheckoutSettingsForStorage({ paymentMethods: [], deliverySettings: {} });
+  }
+  const tableTs = Date.parse(String(tableSettings!.updatedAt || ''));
+  const configTs = Date.parse(String(configSettings!.updatedAt || ''));
+  if (Number.isFinite(configTs) && Number.isFinite(tableTs)) {
+    return configTs > tableTs ? configSettings! : tableSettings!;
+  }
+  const tableCount = Array.isArray(tableSettings!.paymentMethods) ? tableSettings!.paymentMethods.length : 0;
+  const configCount = Array.isArray(configSettings!.paymentMethods) ? configSettings!.paymentMethods.length : 0;
+  if (tableCount === 0 && configCount > 0) {
+    return configSettings!;
+  }
+  return tableSettings!;
+}
+
 function maskSecretRowToStatus(row: any): Record<string, any> {
   const provider = String(row?.provider || '').trim().toLowerCase();
-  const hasAppKey = Boolean(String(row?.app_key || '').trim());
-  const hasAppSecret = Boolean(String(row?.app_secret || '').trim());
-  const hasUsername = Boolean(String(row?.username || '').trim());
-  const hasPassword = Boolean(String(row?.password || '').trim());
-  const hasStoreId = Boolean(String(row?.store_id_gateway || '').trim());
-  const hasStorePassword = Boolean(String(row?.store_password || '').trim());
+  const hasAppKey = Boolean(String(row?.app_key_encrypted ?? row?.app_key ?? '').trim());
+  const hasAppSecret = Boolean(String(row?.app_secret_encrypted ?? row?.app_secret ?? '').trim());
+  const hasUsername = Boolean(String(row?.username_encrypted ?? row?.username ?? '').trim());
+  const hasPassword = Boolean(String(row?.password_encrypted ?? row?.password ?? '').trim());
+  const hasStoreId = Boolean(String(row?.merchant_id ?? row?.store_id_gateway ?? '').trim());
+  const hasStorePassword = Boolean(
+    String(row?.store_password_encrypted ?? row?.store_password ?? '').trim()
+  );
   return {
     provider,
     configured: Boolean(
@@ -287,6 +311,7 @@ function maskSecretRowToStatus(row: any): Record<string, any> {
     ),
     providerVerified: false,
     environment: row?.environment === 'live' ? 'live' : 'sandbox',
+    ...(row?.merchant_account ? { merchantAccount: String(row.merchant_account) } : {}),
     hasAppKey,
     hasAppSecret,
     hasUsername,
@@ -442,11 +467,15 @@ export default async function handler(req: RequestWithQuery, res: ServerResponse
         authCheck.siteRow.config && typeof authCheck.siteRow.config === 'object'
           ? (authCheck.siteRow.config as Record<string, any>)
           : {};
-      let resolvedSettings = siteCfg.checkoutSettings
-        ? sanitizeCheckoutSettingsForStorage(siteCfg.checkoutSettings)
-        : siteCfg.socialLinks?.__storefrontMeta?.checkoutSettings
-        ? sanitizeCheckoutSettingsForStorage(siteCfg.socialLinks.__storefrontMeta.checkoutSettings)
-        : sanitizeCheckoutSettingsForStorage({ paymentMethods: [], deliverySettings: {} });
+      const rawConfigCheckout =
+        siteCfg.checkoutSettings || siteCfg.socialLinks?.__storefrontMeta?.checkoutSettings;
+      const configCheckoutSettings = rawConfigCheckout
+        ? sanitizeCheckoutSettingsForStorage(rawConfigCheckout)
+        : undefined;
+      if (configCheckoutSettings && rawConfigCheckout?.updatedAt) {
+        configCheckoutSettings.updatedAt = String(rawConfigCheckout.updatedAt);
+      }
+      let tableCheckoutSettings: Record<string, any> | undefined;
 
       try {
         const tableResp = await fetch(
@@ -456,21 +485,28 @@ export default async function handler(req: RequestWithQuery, res: ServerResponse
         if (tableResp.ok) {
           const rows = (await tableResp.json()) as any[];
           if (Array.isArray(rows) && rows[0]) {
-            resolvedSettings = sanitizeCheckoutSettingsForStorage({
+            tableCheckoutSettings = sanitizeCheckoutSettingsForStorage({
               paymentMethods: rows[0].payment_methods,
               deliverySettings: rows[0].delivery_settings,
             });
+            if (rows[0].updated_at) {
+              tableCheckoutSettings.updatedAt = String(rows[0].updated_at);
+            }
           }
         }
       } catch {
         // Optional additive table fallback to config.checkoutSettings
       }
+      const resolvedSettings = pickPreferNewerCheckoutSettings(
+        tableCheckoutSettings,
+        configCheckoutSettings
+      );
 
       const apiSecretStatuses: Record<string, any> = {};
       if (serviceRoleKey) {
         try {
           const secretResp = await fetch(
-            `${supabaseUrl}/rest/v1/merchant_payment_gateway_secrets?website_id=eq.${encodeURIComponent(websiteId)}&select=provider,environment,app_key,app_secret,username,password,store_id_gateway,store_password,updated_at`,
+            `${supabaseUrl}/rest/v1/merchant_payment_gateway_secrets?website_id=eq.${encodeURIComponent(websiteId)}&select=provider,merchant_account,merchant_id,app_key_encrypted,app_secret_encrypted,username_encrypted,password_encrypted,store_password_encrypted,provider_verified,updated_at`,
             {
               method: 'GET',
               headers: {
@@ -584,18 +620,30 @@ export default async function handler(req: RequestWithQuery, res: ServerResponse
           website_id: websiteId,
           store_id: storeIdValue,
           provider: cleanProvider,
-          environment: entry.environment === 'live' ? 'live' : 'sandbox',
-          updated_at: new Date().toISOString(),
+          provider_verified: false,
+          updated_by: authUserId,
+          updated_at: sanitizedSettings.updatedAt,
         };
-        if (String(entry.appKey || '').trim()) secretPayload.app_key = String(entry.appKey).trim();
-        if (String(entry.appSecret || '').trim()) secretPayload.app_secret = String(entry.appSecret).trim();
-        if (String(entry.username || '').trim()) secretPayload.username = String(entry.username).trim();
-        if (String(entry.password || '').trim()) secretPayload.password = String(entry.password).trim();
+        if (String(entry.merchantAccount || '').trim()) {
+          secretPayload.merchant_account = String(entry.merchantAccount).trim();
+        }
+        if (String(entry.appKey || '').trim()) {
+          secretPayload.app_key_encrypted = String(entry.appKey).trim();
+        }
+        if (String(entry.appSecret || '').trim()) {
+          secretPayload.app_secret_encrypted = String(entry.appSecret).trim();
+        }
+        if (String(entry.username || '').trim()) {
+          secretPayload.username_encrypted = String(entry.username).trim();
+        }
+        if (String(entry.password || '').trim()) {
+          secretPayload.password_encrypted = String(entry.password).trim();
+        }
         if (String(entry.storeId || '').trim()) {
-          secretPayload.store_id_gateway = String(entry.storeId).trim();
+          secretPayload.merchant_id = String(entry.storeId).trim();
         }
         if (String(entry.storePassword || '').trim()) {
-          secretPayload.store_password = String(entry.storePassword).trim();
+          secretPayload.store_password_encrypted = String(entry.storePassword).trim();
         }
 
         const upsertSecretResp = await fetch(
@@ -628,20 +676,30 @@ export default async function handler(req: RequestWithQuery, res: ServerResponse
       const storeIdValue = UUID_REGEX.test(String(authCheck.siteRow.store_id || '').trim())
         ? String(authCheck.siteRow.store_id).trim()
         : null;
-      await fetch(`${supabaseUrl}/rest/v1/merchant_checkout_settings?on_conflict=website_id`, {
-        method: 'POST',
-        headers: {
-          ...dbHeaders,
-          Prefer: 'resolution=merge-duplicates,return=minimal',
-        },
-        body: JSON.stringify({
-          website_id: websiteId,
-          store_id: storeIdValue,
-          payment_methods: sanitizedSettings.paymentMethods,
-          delivery_settings: sanitizedSettings.deliverySettings,
-          updated_at: new Date().toISOString(),
-        }),
-      });
+      const csUpsertResp = await fetch(
+        `${supabaseUrl}/rest/v1/merchant_checkout_settings?on_conflict=website_id`,
+        {
+          method: 'POST',
+          headers: {
+            ...dbHeaders,
+            Prefer: 'resolution=merge-duplicates,return=minimal',
+          },
+          body: JSON.stringify({
+            website_id: websiteId,
+            store_id: storeIdValue,
+            payment_methods: sanitizedSettings.paymentMethods,
+            delivery_settings: sanitizedSettings.deliverySettings,
+            updated_by: authUserId,
+            updated_at: sanitizedSettings.updatedAt,
+          }),
+        }
+      );
+      if (!csUpsertResp.ok) {
+        console.warn(
+          '[merchant-payment-settings] merchant_checkout_settings upsert returned HTTP',
+          csUpsertResp.status
+        );
+      }
     } catch {
       // Optional table fallback below updates subscribed_websites.config
     }
