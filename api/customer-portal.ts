@@ -32,6 +32,36 @@ function sendJson(res: ServerResponse, statusCode: number, payload: Record<strin
   res.end(JSON.stringify(normalized));
 }
 
+async function extractSafeDbDiag(resp: Response): Promise<{
+  httpStatus: number;
+  dbErrorCode: string | null;
+  dbMessage: string | null;
+}> {
+  let dbErrorCode: string | null = null;
+  let dbMessage: string | null = null;
+  try {
+    const raw = await resp.text();
+    if (raw) {
+      const parsed = JSON.parse(raw) as { code?: unknown; message?: unknown };
+      if (parsed && typeof parsed === 'object') {
+        if (typeof parsed.code === 'string' && parsed.code.trim()) {
+          dbErrorCode = parsed.code.trim().slice(0, 64);
+        }
+        if (typeof parsed.message === 'string' && parsed.message.trim()) {
+          dbMessage = parsed.message.trim().slice(0, 180);
+        }
+      }
+    }
+  } catch {
+    // Ignore non-JSON payloads
+  }
+  return {
+    httpStatus: resp.status,
+    dbErrorCode,
+    dbMessage,
+  };
+}
+
 function isAllowedPortalOrigin(originRaw: string): boolean {
   const origin = String(originRaw || '').trim();
   if (!origin) return false;
@@ -419,6 +449,15 @@ function mapDbOrderToCustomerDto(
       : [{ status: 'pending', at: row.created_at }],
     paymentStatus: row.payment_status || 'pending',
     paymentMethod: row.payment_method || 'Cash on Delivery (COD)',
+    ...(row.payment_mode || firstMeta.paymentMode
+      ? { paymentMode: row.payment_mode || firstMeta.paymentMode }
+      : {}),
+    ...(row.payment_reference || firstMeta.paymentReference
+      ? { paymentReference: row.payment_reference || firstMeta.paymentReference }
+      : {}),
+    ...(row.payment_verification_status || firstMeta.paymentVerificationStatus
+      ? { paymentVerificationStatus: row.payment_verification_status || firstMeta.paymentVerificationStatus }
+      : {}),
     shippingAddress: row.address || '',
     city: row.city || '',
     deliveryArea: firstMeta.deliveryArea || undefined,
@@ -428,7 +467,7 @@ function mapDbOrderToCustomerDto(
     courierName: row.courier_name || undefined,
     trackingCode: row.tracking_code || undefined,
     source: row.source || undefined,
-    websiteId: firstMeta.websiteId || undefined,
+    websiteId: row.website_id || firstMeta.websiteId || undefined,
     websiteSubdomain: firstMeta.websiteSubdomain || firstMeta.subdomain || undefined,
     merchantBrandingSnapshot: firstMeta.merchantBrandingSnapshot || fallbackBranding,
     createdAt: row.created_at || new Date().toISOString(),
@@ -582,6 +621,14 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
       { method: 'GET', headers: adminHeaders }
     );
     if (!siteLookupResp.ok) {
+      const diag = await extractSafeDbDiag(siteLookupResp);
+      console.error('[customer-portal] Storefront lookup failed:', {
+        code: 'STOREFRONT_LOOKUP_FAILED',
+        operation: 'subscribed_websites_lookup',
+        websiteFound: false,
+        storeFound: false,
+        ...diag,
+      });
       sendJson(res, 502, { ok: false, code: 'STOREFRONT_LOOKUP_FAILED', error: 'Unable to resolve storefront.' });
       return;
     }
@@ -607,21 +654,40 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
       return;
     }
 
+    const websiteId = String(siteRow.id || '').trim();
     let storeId = String(siteRow.store_id || '').trim();
     const siteOwnerUserId = String(siteRow.user_id || '').trim();
     let storeRow: any = null;
     if (UUID_REGEX.test(storeId)) {
       const storeResp = await fetch(
-        `${supabaseUrl}/rest/v1/stores?id=eq.${encodeURIComponent(storeId)}&select=id,owner_id,name,phone,address,logo_url&limit=1`,
+        `${supabaseUrl}/rest/v1/stores?id=eq.${encodeURIComponent(storeId)}&select=id,owner_id,name,phone,address&limit=1`,
         { method: 'GET', headers: adminHeaders }
       );
       if (!storeResp.ok) {
+        const diag = await extractSafeDbDiag(storeResp);
+        console.error('[customer-portal] Store verification lookup failed:', {
+          code: 'STORE_LOOKUP_FAILED',
+          operation: 'stores_lookup_by_id',
+          websiteFound: true,
+          storeFound: false,
+          websiteId: UUID_REGEX.test(websiteId) ? websiteId : null,
+          candidateStoreId: storeId,
+          ...diag,
+        });
         sendJson(res, 502, { ok: false, code: 'STORE_LOOKUP_FAILED', error: 'Unable to verify merchant store linkage.' });
         return;
       }
       const sRows = (await storeResp.json()) as any[];
       storeRow = Array.isArray(sRows) ? sRows[0] : null;
       if (!storeRow) {
+        console.warn('[customer-portal] Linked store record missing:', {
+          code: 'STORE_NOT_LINKED',
+          operation: 'stores_lookup_by_id',
+          websiteFound: true,
+          storeFound: false,
+          websiteId: UUID_REGEX.test(websiteId) ? websiteId : null,
+          candidateStoreId: storeId,
+        });
         sendJson(res, 422, { ok: false, code: 'STORE_NOT_LINKED', error: 'Storefront inventory store not linked.' });
         return;
       }
@@ -632,11 +698,29 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
           { method: 'GET', headers: adminHeaders }
         );
         if (!memberResp.ok) {
+          const diag = await extractSafeDbDiag(memberResp);
+          console.error('[customer-portal] Store membership verification failed:', {
+            code: 'STORE_LOOKUP_FAILED',
+            operation: 'store_members_verify_link',
+            websiteFound: true,
+            storeFound: true,
+            websiteId: UUID_REGEX.test(websiteId) ? websiteId : null,
+            candidateStoreId: storeId,
+            ...diag,
+          });
           sendJson(res, 502, { ok: false, code: 'STORE_LOOKUP_FAILED', error: 'Unable to verify merchant store linkage.' });
           return;
         }
         const members = (await memberResp.json()) as any[];
         if (!Array.isArray(members) || members.length === 0) {
+          console.warn('[customer-portal] Store ownership mismatch rejected:', {
+            code: 'STORE_OWNERSHIP_MISMATCH',
+            operation: 'store_ownership_check',
+            websiteFound: true,
+            storeFound: true,
+            websiteId: UUID_REGEX.test(websiteId) ? websiteId : null,
+            candidateStoreId: storeId,
+          });
           sendJson(res, 403, {
             ok: false,
             code: 'STORE_OWNERSHIP_MISMATCH',
@@ -647,19 +731,79 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
       }
     } else if (UUID_REGEX.test(siteOwnerUserId)) {
       const ownerStoresResp = await fetch(
-        `${supabaseUrl}/rest/v1/stores?owner_id=eq.${encodeURIComponent(siteOwnerUserId)}&order=created_at.asc&limit=2&select=id,owner_id,name,phone,address,logo_url`,
+        `${supabaseUrl}/rest/v1/stores?owner_id=eq.${encodeURIComponent(siteOwnerUserId)}&order=created_at.asc&limit=2&select=id,owner_id,name,phone,address`,
         { method: 'GET', headers: adminHeaders }
       );
-      if (ownerStoresResp.ok) {
-        const rawStores = (await ownerStoresResp.json()) as any[];
-        if (Array.isArray(rawStores) && rawStores.length === 1) {
-          storeRow = rawStores[0];
-          storeId = String(storeRow.id || '').trim();
+      if (!ownerStoresResp.ok) {
+        const diag = await extractSafeDbDiag(ownerStoresResp);
+        console.error('[customer-portal] Owner store fallback lookup failed:', {
+          code: 'STORE_LOOKUP_FAILED',
+          operation: 'stores_lookup_by_owner',
+          websiteFound: true,
+          storeFound: false,
+          websiteId: UUID_REGEX.test(websiteId) ? websiteId : null,
+          ...diag,
+        });
+        sendJson(res, 502, { ok: false, code: 'STORE_LOOKUP_FAILED', error: 'Unable to verify merchant store linkage.' });
+        return;
+      }
+      const rawStores = (await ownerStoresResp.json()) as any[];
+      const eligibleStores = (Array.isArray(rawStores) ? rawStores : []).filter((s) => {
+        const sid = String(s?.id || '').trim();
+        const oid = String(s?.owner_id || '').trim();
+        return UUID_REGEX.test(sid) && (!UUID_REGEX.test(oid) || oid === siteOwnerUserId);
+      });
+      if (eligibleStores.length === 1) {
+        storeRow = eligibleStores[0];
+        storeId = String(storeRow.id || '').trim();
+      } else if (eligibleStores.length === 0) {
+        const memberStoresResp = await fetch(
+          `${supabaseUrl}/rest/v1/store_members?user_id=eq.${encodeURIComponent(siteOwnerUserId)}&status=eq.active&select=store_id&limit=2`,
+          { method: 'GET', headers: adminHeaders }
+        );
+        if (!memberStoresResp.ok) {
+          const diag = await extractSafeDbDiag(memberStoresResp);
+          console.error('[customer-portal] Member store fallback lookup failed:', {
+            code: 'STORE_LOOKUP_FAILED',
+            operation: 'store_members_lookup_by_user',
+            websiteFound: true,
+            storeFound: false,
+            websiteId: UUID_REGEX.test(websiteId) ? websiteId : null,
+            ...diag,
+          });
+          sendJson(res, 502, { ok: false, code: 'STORE_LOOKUP_FAILED', error: 'Unable to verify merchant store linkage.' });
+          return;
+        }
+        const memberships = (await memberStoresResp.json()) as any[];
+        const uniqueMemberStores = Array.from(
+          new Set(
+            (Array.isArray(memberships) ? memberships : [])
+              .map((m) => String(m?.store_id || '').trim())
+              .filter((id) => UUID_REGEX.test(id))
+          )
+        );
+        if (uniqueMemberStores.length === 1) {
+          storeId = uniqueMemberStores[0];
+          const memberStoreResp = await fetch(
+            `${supabaseUrl}/rest/v1/stores?id=eq.${encodeURIComponent(storeId)}&select=id,owner_id,name,phone,address&limit=1`,
+            { method: 'GET', headers: adminHeaders }
+          );
+          if (memberStoreResp.ok) {
+            const msRows = (await memberStoreResp.json()) as any[];
+            if (Array.isArray(msRows) && msRows[0]) storeRow = msRows[0];
+          }
         }
       }
     }
 
     if (!UUID_REGEX.test(storeId)) {
+      console.warn('[customer-portal] Storefront missing verified store linkage:', {
+        code: 'STORE_NOT_LINKED',
+        operation: 'store_linkage_validation',
+        websiteFound: true,
+        storeFound: false,
+        websiteId: UUID_REGEX.test(websiteId) ? websiteId : null,
+      });
       sendJson(res, 422, { ok: false, code: 'STORE_NOT_LINKED', error: 'Storefront inventory store not linked.' });
       return;
     }
@@ -672,7 +816,7 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
       businessName:
         String(cfg.businessName || siteRow.business_name || storeRow?.name || '').trim() ||
         `${subdomain.toUpperCase()} Store`,
-      logoUrl: String(cfg.logoUrl || storeRow?.logo_url || '').trim() || undefined,
+      logoUrl: String(cfg.logoUrl || '').trim() || undefined,
       brandColor: String(cfgTheme.primaryColor || cfg.brandColor || '#2563EB').trim() || '#2563EB',
       phone: String(cfg.phone || storeRow?.phone || '').trim() || undefined,
       email: String(cfg.email || '').trim() || undefined,
@@ -691,12 +835,23 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
         { method: 'GET', headers: adminHeaders }
       );
       if (!ordersResp.ok) {
+        const diag = await extractSafeDbDiag(ordersResp);
+        console.error('[customer-portal] Customer orders query failed:', {
+          code: 'ORDERS_FETCH_FAILED',
+          operation: 'orders_list_by_customer',
+          websiteFound: true,
+          storeFound: true,
+          websiteId: UUID_REGEX.test(websiteId) ? websiteId : null,
+          ...diag,
+        });
         sendJson(res, 502, { ok: false, code: 'ORDERS_FETCH_FAILED', error: 'Unable to load customer orders.' });
         return;
       }
       const allStoreOrders = (await ordersResp.json()) as any[];
       const customerOrders = (Array.isArray(allStoreOrders) ? allStoreOrders : [])
         .filter((row) => {
+          const rowStoreId = String(row?.store_id || '').trim();
+          if (rowStoreId && rowStoreId !== storeId) return false;
           const items = Array.isArray(row?.items) ? row.items : [];
           const metaUid = String(items[0]?.orderMeta?.customerAuthUserId || '').trim();
           return metaUid === verifiedUserId;
@@ -722,12 +877,21 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
         { method: 'GET', headers: adminHeaders }
       );
       if (!orderResp.ok) {
+        const diag = await extractSafeDbDiag(orderResp);
+        console.error('[customer-portal] Customer order detail query failed:', {
+          code: 'ORDER_FETCH_FAILED',
+          operation: 'order_detail_lookup',
+          websiteFound: true,
+          storeFound: true,
+          websiteId: UUID_REGEX.test(websiteId) ? websiteId : null,
+          ...diag,
+        });
         sendJson(res, 502, { ok: false, code: 'ORDER_FETCH_FAILED', error: 'Unable to load order details.' });
         return;
       }
       const rows = (await orderResp.json()) as any[];
       const row = Array.isArray(rows) ? rows[0] : null;
-      if (!row) {
+      if (!row || (String(row.store_id || '').trim() && String(row.store_id || '').trim() !== storeId)) {
         sendJson(res, 404, { ok: false, code: 'ORDER_NOT_FOUND', error: 'Order not found in this store.' });
         return;
       }

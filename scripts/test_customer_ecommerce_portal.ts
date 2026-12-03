@@ -3,7 +3,11 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import customerPortalHandler from '../api/customer-portal';
+import publicOrderHandler from '../api/public-order';
+import { CustomerOrderTracker } from '../src/components/website/CustomerOrderTracker';
 import {
   appendStatusHistoryEntry,
   buildMerchantBrandingFromSite,
@@ -230,7 +234,8 @@ function testTruthfulOrderStatusHistory(): void {
   console.log('PASS [3/6]: Truthful chronological order status history without invented timestamps');
 }
 
-async function invokePortal(
+async function invokeEndpoint(
+  handlerFn: (req: IncomingMessage, res: ServerResponse) => Promise<void>,
   method: string,
   url: string,
   headers: Record<string, string>,
@@ -257,8 +262,17 @@ async function invokePortal(
     },
   } as unknown as ServerResponse;
 
-  await customerPortalHandler(req, res);
+  await handlerFn(req, res);
   return { status: statusCode, json: rawOut ? JSON.parse(rawOut) : {} };
+}
+
+async function invokePortal(
+  method: string,
+  url: string,
+  headers: Record<string, string>,
+  body?: unknown
+): Promise<{ status: number; json: any }> {
+  return invokeEndpoint(customerPortalHandler, method, url, headers, body);
 }
 
 async function testLiveCustomerPortalApiSecurityAndCrossDeviceSync(): Promise<void> {
@@ -377,6 +391,33 @@ async function testLiveCustomerPortalApiSecurityAndCrossDeviceSync(): Promise<vo
     }
 
     if (u.pathname === '/rest/v1/stores') {
+      const validStoreColumns = new Set([
+        'id',
+        'owner_id',
+        'name',
+        'slug',
+        'category',
+        'currency',
+        'phone',
+        'address',
+        'created_at',
+      ]);
+      const selectParam = u.searchParams.get('select');
+      const requestedCols =
+        selectParam && selectParam !== '*'
+          ? selectParam.split(',').map((c) => c.trim()).filter(Boolean)
+          : Array.from(validStoreColumns);
+      for (const col of requestedCols) {
+        if (!validStoreColumns.has(col)) {
+          return new Response(
+            JSON.stringify({
+              code: '42703',
+              message: `column stores.${col} does not exist`,
+            }),
+            { status: 400, headers: { 'content-type': 'application/json' } }
+          );
+        }
+      }
       const sid = (u.searchParams.get('id') || '').replace(/^eq\./, '');
       return new Response(JSON.stringify([{ id: sid, name: sid === storeBId ? 'Shop B' : 'Shop A' }]), { status: 200 });
     }
@@ -536,7 +577,410 @@ function testNoServiceRoleInClient(): void {
     );
   }
 
-  console.log('PASS [6/6]: Zero service_role key exposure across src/** client files');
+  console.log('PASS [6/7]: Zero service_role key exposure across src/** client files');
+}
+
+async function testCustomerOrderTrackingAndStoreSchemaValidation(): Promise<void> {
+  const merchantAId = '11111111-1111-4111-8111-1111111111a1';
+  const merchantBId = '22222222-2222-4222-8222-2222222222b2';
+  const storeAId = '33333333-3333-4333-8333-3333333333a1';
+  const storeBId = '44444444-4444-4444-8444-4444444444b2';
+  const websiteAId = '55555555-5555-4555-8555-5555555555a1';
+  const websiteBId = '66666666-6666-4666-8666-6666666666b2';
+  const missingStoreId = '77777777-7777-4777-8777-777777777799';
+  const customerAId = '88888888-8888-4888-8888-8888888888c1';
+  const prodAId = '99999999-9999-4999-8999-999999999901';
+  const prodBId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa02';
+
+  const prevEnv = {
+    url: process.env.VITE_SUPABASE_URL,
+    anon: process.env.VITE_SUPABASE_ANON_KEY,
+    srk: process.env.SUPABASE_SERVICE_ROLE_KEY,
+  };
+  const origFetch = globalThis.fetch;
+
+  process.env.VITE_SUPABASE_URL = 'https://mockproj.supabase.co';
+  process.env.VITE_SUPABASE_ANON_KEY = 'anon-key-placeholder';
+  process.env.SUPABASE_SERVICE_ROLE_KEY = 'sb_secret_mock_service_role_key';
+
+  const validStoreColumns = new Set([
+    'id',
+    'owner_id',
+    'name',
+    'slug',
+    'category',
+    'currency',
+    'phone',
+    'address',
+    'created_at',
+  ]);
+
+  const dbSites: Record<string, any> = {
+    trackshopa: {
+      id: websiteAId,
+      user_id: merchantAId,
+      store_id: storeAId,
+      business_name: 'Track Shop A',
+      subdomain: 'trackshopa',
+      status: 'active',
+      payment_status: 'paid',
+      deployment_status: 'live',
+      current_period_end: '2099-01-01T00:00:00.000Z',
+      config: {
+        businessName: 'Track Shop A',
+        logoUrl: 'https://cdn.example.com/trackshopa.png',
+        servicesOrProducts: [
+          {
+            id: prodAId,
+            productId: prodAId,
+            name: 'Linen Panjabi',
+            sku: 'LP-01',
+            price: '৳1,800',
+            priceNumeric: 1800,
+            stock: 10,
+            inStock: true,
+            isVisible: true,
+          },
+        ],
+      },
+    },
+    trackshopb: {
+      id: websiteBId,
+      user_id: merchantBId,
+      store_id: storeBId,
+      business_name: 'Track Shop B',
+      subdomain: 'trackshopb',
+      status: 'active',
+      payment_status: 'paid',
+      deployment_status: 'live',
+      current_period_end: '2099-01-01T00:00:00.000Z',
+      config: {
+        businessName: 'Track Shop B',
+        servicesOrProducts: [
+          {
+            id: prodBId,
+            productId: prodBId,
+            name: 'Leather Sandal',
+            sku: 'LS-01',
+            price: '৳1,200',
+            priceNumeric: 1200,
+            stock: 8,
+            inStock: true,
+            isVisible: true,
+          },
+        ],
+      },
+    },
+  };
+
+  const dbStores: Record<string, any> = {
+    [storeAId]: {
+      id: storeAId,
+      owner_id: merchantAId,
+      name: 'Track Shop A',
+      slug: 'track-shop-a',
+      category: 'Fashion',
+      currency: '৳',
+      phone: '01711000111',
+      address: 'Banani, Dhaka',
+      created_at: '2026-01-01T00:00:00.000Z',
+    },
+    [storeBId]: {
+      id: storeBId,
+      owner_id: merchantBId,
+      name: 'Track Shop B',
+      slug: 'track-shop-b',
+      category: 'Footwear',
+      currency: '৳',
+      phone: '01811000222',
+      address: 'Agrabad, Chattogram',
+      created_at: '2026-01-02T00:00:00.000Z',
+    },
+  };
+
+  const dbProducts: Record<string, any> = {
+    [prodAId]: {
+      id: prodAId,
+      store_id: storeAId,
+      name: 'Linen Panjabi',
+      sku: 'LP-01',
+      price: 1800,
+      stock: 10,
+      status: 'active',
+      category: 'Fashion',
+      is_visible: true,
+    },
+  };
+
+  const dbOrders: any[] = [];
+  let orderSeq = 1;
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const u = new URL(typeof input === 'string' ? input : input.toString());
+    const authHdr = String((init?.headers as any)?.Authorization || '');
+    const method = (init?.method || 'GET').toUpperCase();
+
+    if (u.pathname === '/auth/v1/user') {
+      if (authHdr === 'Bearer valid-jwt-token-track-customer-a') {
+        return new Response(
+          JSON.stringify({
+            id: customerAId,
+            email: 'customera@example.com',
+            user_metadata: { full_name: 'Customer A' },
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response(JSON.stringify({ error: 'unauthorized' }), { status: 401 });
+    }
+
+    if (u.pathname === '/rest/v1/rpc/get_published_website_by_subdomain') {
+      const bodyObj = init?.body ? JSON.parse(String(init.body)) : {};
+      const sub = String(bodyObj?.p_subdomain || '').trim().toLowerCase();
+      const s = dbSites[sub];
+      if (!s) {
+        return new Response(JSON.stringify({ found: false }), { status: 200 });
+      }
+      return new Response(
+        JSON.stringify({
+          found: true,
+          site: {
+            id: s.id,
+            storeId: s.store_id,
+            businessName: s.business_name,
+            subdomain: s.subdomain,
+            subscriptionStatus: s.status,
+            paymentStatus: s.payment_status,
+            deploymentStatus: s.deployment_status,
+            currentPeriodEnd: s.current_period_end,
+            servicesOrProducts: s.config?.servicesOrProducts || [],
+          },
+        }),
+        { status: 200 }
+      );
+    }
+
+    if (u.pathname === '/rest/v1/subscribed_websites') {
+      const subParam = (u.searchParams.get('subdomain') || '').replace(/^(eq|ilike)\./i, '').toLowerCase();
+      const idParam = (u.searchParams.get('id') || '').replace(/^eq\./, '');
+      const matched = Object.values(dbSites).filter(
+        (s) => (!subParam || s.subdomain === subParam) && (!idParam || s.id === idParam)
+      );
+      return new Response(JSON.stringify(matched), { status: 200 });
+    }
+
+    if (u.pathname === '/rest/v1/stores') {
+      const selectParam = u.searchParams.get('select');
+      const requestedCols =
+        selectParam && selectParam !== '*'
+          ? selectParam.split(',').map((c) => c.trim()).filter(Boolean)
+          : Array.from(validStoreColumns);
+      for (const col of requestedCols) {
+        if (!validStoreColumns.has(col)) {
+          return new Response(
+            JSON.stringify({
+              code: '42703',
+              message: `column stores.${col} does not exist`,
+            }),
+            { status: 400, headers: { 'content-type': 'application/json' } }
+          );
+        }
+      }
+
+      const idEq = u.searchParams.get('id')?.replace(/^eq\./, '');
+      const ownerEq = u.searchParams.get('owner_id')?.replace(/^eq\./, '');
+      const matched = Object.values(dbStores).filter(
+        (s) => (!idEq || s.id === idEq) && (!ownerEq || s.owner_id === ownerEq)
+      );
+      const projected = matched.map((row) => {
+        const out: Record<string, any> = {};
+        for (const col of requestedCols) {
+          if (col in row) out[col] = row[col];
+        }
+        return out;
+      });
+      return new Response(JSON.stringify(projected), { status: 200 });
+    }
+
+    if (u.pathname === '/rest/v1/store_members') {
+      return new Response(JSON.stringify([]), { status: 200 });
+    }
+
+    if (u.pathname === '/rest/v1/products') {
+      if (method === 'PATCH') {
+        const idEq = u.searchParams.get('id')?.replace(/^eq\./, '') || '';
+        const bodyObj = init?.body ? JSON.parse(String(init.body)) : {};
+        if (dbProducts[idEq]) {
+          Object.assign(dbProducts[idEq], bodyObj);
+          return new Response(JSON.stringify([dbProducts[idEq]]), { status: 200 });
+        }
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      const sid = u.searchParams.get('store_id')?.replace(/^eq\./, '');
+      const matched = Object.values(dbProducts).filter((p) => !sid || p.store_id === sid);
+      return new Response(JSON.stringify(matched), { status: 200 });
+    }
+
+    if (u.pathname === '/rest/v1/orders') {
+      if (method === 'POST') {
+        const payload = JSON.parse(String(init?.body || '{}'));
+        const newRow = {
+          id: `bbbbbbbb-bbbb-4bbb-8bbb-00000000000${orderSeq++}`,
+          ...payload,
+          created_at: '2026-12-03T02:30:00.000Z',
+        };
+        dbOrders.push(newRow);
+        return new Response(JSON.stringify([newRow]), { status: 201 });
+      }
+      const sid = u.searchParams.get('store_id')?.replace(/^eq\./, '');
+      const idParam = u.searchParams.get('id')?.replace(/^eq\./, '');
+      const orderNumParam = u.searchParams.get('order_number')?.replace(/^eq\./, '');
+      const metaUid = u.searchParams.get('items->0->orderMeta->>customerAuthUserId')?.replace(/^eq\./, '');
+      const matched = dbOrders.filter(
+        (o) =>
+          (!sid || o.store_id === sid) &&
+          (!idParam || o.id === idParam) &&
+          (!orderNumParam || o.order_number === orderNumParam) &&
+          (!metaUid || o.items?.[0]?.orderMeta?.customerAuthUserId === metaUid)
+      );
+      return new Response(JSON.stringify(matched), { status: 200 });
+    }
+
+    return new Response(JSON.stringify([]), { status: 200 });
+  }) as typeof fetch;
+
+  try {
+    const custHdr = { authorization: 'Bearer valid-jwt-token-track-customer-a' };
+
+    // 1. Customer places an order via /api/public-order
+    const placeRes = await invokeEndpoint(
+      publicOrderHandler,
+      'POST',
+      '/api/public-order',
+      custHdr,
+      {
+        subdomain: 'trackshopa',
+        websiteId: websiteAId,
+        checkoutAttemptId: 'chk-track-e2e-1',
+        customerName: 'Nadia Rahman',
+        customerPhone: '01711000999',
+        shippingAddress: 'House 10, Banani',
+        city: 'Dhaka',
+        deliveryMethod: 'Inside Dhaka',
+        paymentMethod: 'Cash on Delivery (COD)',
+        items: [{ productId: prodAId, quantity: 1 }],
+      }
+    );
+    assert.equal(placeRes.status, 201, `Order placement failed: ${JSON.stringify(placeRes.json)}`);
+    const placedOrderNumber = String(placeRes.json.order.orderNumber);
+    const placedOrderId = String(placeRes.json.order.id);
+    assert.equal(placeRes.json.order.status, 'pending');
+
+    // 2. Customer opens their order list + tracking page on Track Shop A (valid linked store)
+    const listRes = await invokePortal(
+      'GET',
+      '/api/customer-portal?action=orders&subdomain=trackshopa',
+      custHdr
+    );
+    assert.equal(listRes.status, 200);
+    assert.equal(listRes.json.orders.length, 1);
+    assert.equal(listRes.json.orders[0].orderNumber, placedOrderNumber);
+    assert.equal(listRes.json.orders[0].status, 'pending');
+
+    const trackByNumber = await invokePortal(
+      'GET',
+      `/api/customer-portal?action=order&subdomain=trackshopa&orderId=${encodeURIComponent(placedOrderNumber)}`,
+      custHdr
+    );
+    assert.equal(trackByNumber.status, 200);
+    assert.equal(trackByNumber.json.order.id, placedOrderId);
+    assert.equal(trackByNumber.json.order.status, 'pending');
+
+    // 3. Merchant progresses order to shipped -> customer tracking reflects shipped + courier info cleanly
+    dbOrders[0].status = 'shipped';
+    dbOrders[0].courier_name = 'Steadfast Courier';
+    dbOrders[0].tracking_code = 'SF-998877';
+    dbOrders[0].items[0].orderMeta.statusHistory = [
+      { status: 'pending', at: '2026-12-03T02:30:00.000Z' },
+      { status: 'confirmed', at: '2026-12-03T02:35:00.000Z' },
+      { status: 'shipped', at: '2026-12-03T02:40:00.000Z' },
+    ];
+
+    const trackUpdated = await invokePortal(
+      'GET',
+      `/api/customer-portal?action=order&subdomain=trackshopa&orderId=${encodeURIComponent(placedOrderId)}`,
+      custHdr
+    );
+    assert.equal(trackUpdated.status, 200);
+    assert.equal(trackUpdated.json.order.status, 'shipped');
+    assert.equal(trackUpdated.json.order.courierName, 'Steadfast Courier');
+    assert.equal(trackUpdated.json.order.trackingCode, 'SF-998877');
+
+    const trackerHtml = renderToStaticMarkup(
+      React.createElement(CustomerOrderTracker, {
+        order: trackUpdated.json.order,
+        subdomain: 'trackshopa',
+        accessToken: 'valid-jwt-token-track-customer-a',
+        site: {
+          id: websiteAId,
+          storeId: storeAId,
+          subdomain: 'trackshopa',
+          businessName: 'Track Shop A',
+        },
+        lang: 'en',
+      })
+    );
+    assert.ok(trackerHtml.includes(placedOrderNumber));
+    assert.ok(trackerHtml.includes('Steadfast Courier'));
+    assert.ok(trackerHtml.includes('SF-998877'));
+    assert.ok(!trackerHtml.includes('Unable to verify merchant store linkage'));
+
+    // 4. Cross-merchant order tracking rejection: tracking Store A's order on Store B must fail with 404 ORDER_NOT_FOUND
+    const crossMerchantTrack = await invokePortal(
+      'GET',
+      `/api/customer-portal?action=order&subdomain=trackshopb&orderId=${encodeURIComponent(placedOrderId)}`,
+      custHdr
+    );
+    assert.equal(crossMerchantTrack.status, 404);
+    assert.equal(crossMerchantTrack.json.code, 'ORDER_NOT_FOUND');
+
+    // 5. Fallback when website store_id is null resolves single owned store cleanly using valid public.stores columns
+    dbSites.trackshopa.store_id = null;
+    const fallbackTrack = await invokePortal(
+      'GET',
+      `/api/customer-portal?action=order&subdomain=trackshopa&orderId=${encodeURIComponent(placedOrderNumber)}`,
+      custHdr
+    );
+    assert.equal(fallbackTrack.status, 200);
+    assert.equal(fallbackTrack.json.order.id, placedOrderId);
+
+    // 6. Missing/nonexistent store_id linkage fails safely with 422 STORE_NOT_LINKED
+    dbSites.trackshopa.store_id = missingStoreId;
+    const missingLinkTrack = await invokePortal(
+      'GET',
+      '/api/customer-portal?action=orders&subdomain=trackshopa',
+      custHdr
+    );
+    assert.equal(missingLinkTrack.status, 422);
+    assert.equal(missingLinkTrack.json.code, 'STORE_NOT_LINKED');
+
+    // 7. Website claiming another merchant's store_id without store_members is rejected with 403 STORE_OWNERSHIP_MISMATCH
+    dbSites.trackshopa.store_id = storeBId;
+    const crossStoreTrack = await invokePortal(
+      'GET',
+      '/api/customer-portal?action=orders&subdomain=trackshopa',
+      custHdr
+    );
+    assert.equal(crossStoreTrack.status, 403);
+    assert.equal(crossStoreTrack.json.code, 'STORE_OWNERSHIP_MISMATCH');
+  } finally {
+    globalThis.fetch = origFetch;
+    process.env.VITE_SUPABASE_URL = prevEnv.url;
+    process.env.VITE_SUPABASE_ANON_KEY = prevEnv.anon;
+    process.env.SUPABASE_SERVICE_ROLE_KEY = prevEnv.srk;
+  }
+
+  console.log('PASS [7/7]: Order creation -> customer order tracking, strict stores schema validation, & cross-merchant isolation verified');
 }
 
 async function main() {
@@ -546,6 +990,7 @@ async function main() {
   await testLiveCustomerPortalApiSecurityAndCrossDeviceSync();
   testAuthRoleSeparationAndSecurityContracts();
   testNoServiceRoleInClient();
+  await testCustomerOrderTrackingAndStoreSchemaValidation();
   console.log('\nALL CUSTOMER E-COMMERCE PORTAL SECURITY & INTEGRITY TESTS PASSED.');
 }
 
