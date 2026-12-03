@@ -5,17 +5,21 @@ import path from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import customerPortalHandler from '../api/customer-portal';
+import customerPortalHandler, { resetCustomerPortalRateLimitsForTests } from '../api/customer-portal';
 import publicOrderHandler from '../api/public-order';
 import { CustomerOrderTracker } from '../src/components/website/CustomerOrderTracker';
+import { CustomerPortalModal } from '../src/components/website/CustomerPortalModal';
 import {
   appendStatusHistoryEntry,
   buildMerchantBrandingFromSite,
   buildOrderStatusHistory,
+  fetchCustomerOrderDetailFromPortal,
+  fetchCustomerOrdersFromPortal,
   getCustomerCartStorageKey,
   getGuestCartStorageKey,
   mergeGuestAndCustomerCart,
   reconcileConflictingCart,
+  resetCustomerPortalClientCache,
   resolveOrderBranding,
   revalidateCartAgainstCatalog,
 } from '../src/lib/customerPortal';
@@ -980,7 +984,302 @@ async function testCustomerOrderTrackingAndStoreSchemaValidation(): Promise<void
     process.env.SUPABASE_SERVICE_ROLE_KEY = prevEnv.srk;
   }
 
-  console.log('PASS [7/7]: Order creation -> customer order tracking, strict stores schema validation, & cross-merchant isolation verified');
+  console.log('PASS [7/8]: Order creation -> customer order tracking, strict stores schema validation, & cross-merchant isolation verified');
+}
+
+async function testPortalRateLimitPreventionDedupeAndAbuseShield(): Promise<void> {
+  const portalSrc = readText('src/components/website/CustomerPortalModal.tsx');
+  const trackerSrc = readText('src/components/website/CustomerOrderTracker.tsx');
+  const rendererSrc = readText('src/components/website/WebsitePreviewRenderer.tsx');
+  const portalApiSrc = readText('api/customer-portal.ts');
+
+  // 1. Structural loop-elimination & stable callback contracts
+  assert.ok(portalSrc.includes('onProfileSyncedRef.current = onProfileSynced'));
+  assert.ok(portalSrc.includes('loadedPortalKeyRef'));
+  assert.ok(portalSrc.includes('ordersFetchInFlightRef'));
+  assert.ok(portalSrc.includes('ordersRetryCooldownSec'));
+  assert.ok(!portalSrc.includes('[isOpen, accessToken, user, subdomain, initialOrderQuery, onProfileSynced]'));
+
+  assert.ok(trackerSrc.includes('onOrderRefreshedRef.current = onOrderRefreshed'));
+  assert.ok(trackerSrc.includes('refreshInFlightRef'));
+  assert.ok(trackerSrc.includes('rateLimitUntilRef'));
+  assert.ok(trackerSrc.includes('[accessToken, subdomain, order.id, lang]'));
+
+  assert.ok(rendererSrc.includes('onProfileSynced={setCustomerProfile}'));
+  assert.ok(rendererSrc.includes('initialProfile={customerProfile}'));
+  assert.ok(rendererSrc.includes('onOrderRefreshed={setTrackingOrderModal}'));
+  assert.ok(!rendererSrc.includes('onProfileSynced={(prof) => setCustomerProfile(prof)}'));
+  assert.ok(!rendererSrc.includes('onOrderRefreshed={(updated) => setTrackingOrderModal(updated)}'));
+  assert.ok(rendererSrc.includes('lastRemoteCartCheckRef'));
+
+  // SSR render sanity on CustomerPortalModal (no throwing with initialProfile)
+  const portalMarkup = renderToStaticMarkup(
+    React.createElement(CustomerPortalModal, {
+      isOpen: true,
+      initialTab: 'orders',
+      initialProfile: {
+        authUserId: '88888888-8888-4888-8888-8888888888c1',
+        email: 'a@example.com',
+        fullName: 'Customer A',
+        phone: '01711000000',
+        savedAddresses: [],
+      },
+      site: {
+        id: 'site-1',
+        storeId: 'store-1',
+        subdomain: 'shopa',
+        businessName: 'Shop A',
+      },
+      subdomain: 'shopa',
+      user: {
+        id: '88888888-8888-4888-8888-8888888888c1',
+        name: 'Customer A',
+        email: 'a@example.com',
+        role: 'merchant',
+        storeId: 'store-1',
+      },
+      accessToken: 'valid-jwt-token-customer-a-long',
+      lang: 'en',
+      onClose: () => {},
+      onGoogleSignIn: async () => {},
+      onSignOut: async () => {},
+      onOpenInvoice: () => {},
+    })
+  );
+  assert.ok(portalMarkup.includes('My Orders'));
+
+  // 2. Client GET deduplication, burst cache, forceRefresh & 429 cooldown
+  resetCustomerPortalClientCache();
+  const origFetch = globalThis.fetch;
+  let networkCalls = 0;
+  let nextMock429 = false;
+
+  const sampleOrder: Order = {
+    id: '55555555-5555-4555-8555-555555555551',
+    orderNumber: 'ORD-260601-AAAAAA',
+    customerName: 'Customer A',
+    customerPhone: '01700000001',
+    customerEmail: 'a@example.com',
+    items: [],
+    total: 1060,
+    deliveryFee: 60,
+    discount: 0,
+    status: 'pending',
+    paymentStatus: 'pending',
+    paymentMethod: 'Cash on Delivery (COD)',
+    shippingAddress: 'Banani',
+    city: 'Dhaka',
+    createdAt: '2026-12-03T00:00:00.000Z',
+  };
+
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    networkCalls += 1;
+    const u = new URL(typeof input === 'string' ? input : input.toString(), 'https://shopa.amaas.xyz');
+    if (nextMock429) {
+      return new Response(
+        JSON.stringify({ ok: false, code: 'RATE_LIMITED', error: 'Too many portal requests. Please wait a moment.' }),
+        {
+          status: 429,
+          headers: { 'content-type': 'application/json', 'retry-after': '4' },
+        }
+      );
+    }
+    if (u.searchParams.get('action') === 'orders') {
+      await new Promise((r) => setTimeout(r, 15));
+      return new Response(JSON.stringify({ ok: true, orders: [sampleOrder] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    if (u.searchParams.get('action') === 'order') {
+      await new Promise((r) => setTimeout(r, 10));
+      return new Response(JSON.stringify({ ok: true, order: sampleOrder }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    return new Response(JSON.stringify({ ok: false, error: 'unexpected' }), {
+      status: 400,
+      headers: { 'content-type': 'application/json' },
+    });
+  }) as typeof fetch;
+
+  try {
+    // 4 concurrent duplicate calls -> only 1 fetch!
+    const concurrent = await Promise.all([
+      fetchCustomerOrdersFromPortal('shopa', 'token-dedupe-1'),
+      fetchCustomerOrdersFromPortal('shopa', 'token-dedupe-1'),
+      fetchCustomerOrdersFromPortal('shopa', 'token-dedupe-1'),
+      fetchCustomerOrdersFromPortal('shopa', 'token-dedupe-1'),
+    ]);
+    assert.equal(networkCalls, 1, 'Concurrent duplicate order fetches must coalesce into 1 network request');
+    for (const r of concurrent) {
+      assert.equal(r.orders.length, 1);
+      assert.equal(r.error, null);
+    }
+
+    // Immediate re-render burst call reuses short-TTL cache -> still 1 fetch!
+    const burst = await fetchCustomerOrdersFromPortal('shopa', 'token-dedupe-1');
+    assert.equal(networkCalls, 1);
+    assert.equal(burst.orders.length, 1);
+
+    // Concurrent order detail calls coalesce into 1 fetch (total = 2)
+    const detailPair = await Promise.all([
+      fetchCustomerOrderDetailFromPortal('shopa', sampleOrder.id, 'token-dedupe-1'),
+      fetchCustomerOrderDetailFromPortal('shopa', sampleOrder.id, 'token-dedupe-1'),
+    ]);
+    assert.equal(networkCalls, 2);
+    assert.equal(detailPair[0].order?.id, sampleOrder.id);
+    assert.equal(detailPair[1].order?.id, sampleOrder.id);
+
+    // forceRefresh triggers fresh fetch & honors 429 cooldown without extra spam calls
+    nextMock429 = true;
+    const forced429 = await fetchCustomerOrdersFromPortal('shopa', 'token-dedupe-1', {
+      forceRefresh: true,
+    });
+    assert.equal(networkCalls, 3);
+    assert.equal(forced429.statusCode, 429);
+    assert.equal(forced429.retryAfterSec, 4);
+
+    // Subsequent call during cooldown fails locally without touching network
+    const blockedByCooldown = await fetchCustomerOrdersFromPortal('shopa', 'token-dedupe-1');
+    assert.equal(networkCalls, 3, 'Client cooldown must prevent sending additional requests during Retry-After');
+    assert.equal(blockedByCooldown.statusCode, 429);
+    assert.ok(blockedByCooldown.error?.message.includes('Please wait'));
+  } finally {
+    globalThis.fetch = origFetch;
+    resetCustomerPortalClientCache();
+  }
+
+  // 3. Server rate-limit scoping + strict 429 + Retry-After + isolation preservation
+  assert.ok(portalApiSrc.includes('rl:customer-portal:user:${verifiedUserId}:${actionLimit.bucket}'));
+  resetCustomerPortalRateLimitsForTests();
+
+  const prevEnv = {
+    url: process.env.VITE_SUPABASE_URL,
+    anon: process.env.VITE_SUPABASE_ANON_KEY,
+    srk: process.env.SUPABASE_SERVICE_ROLE_KEY,
+  };
+  process.env.VITE_SUPABASE_URL = 'https://mockproj.supabase.co';
+  process.env.VITE_SUPABASE_ANON_KEY = 'anon-key-placeholder';
+  process.env.SUPABASE_SERVICE_ROLE_KEY = 'sb_secret_mock_service_role_key';
+
+  const custAId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const custBId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  const storeAId = '11111111-1111-4111-8111-111111111111';
+  const orderAId = '55555555-5555-4555-8555-555555555551';
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const u = new URL(typeof input === 'string' ? input : input.toString());
+    const authHdr = String((init?.headers as any)?.Authorization || '');
+    if (u.pathname === '/auth/v1/user') {
+      if (authHdr === 'Bearer valid-jwt-token-rl-cust-a') {
+        return new Response(JSON.stringify({ id: custAId, email: 'a@example.com', user_metadata: {} }), { status: 200 });
+      }
+      if (authHdr === 'Bearer valid-jwt-token-rl-cust-b') {
+        return new Response(JSON.stringify({ id: custBId, email: 'b@example.com', user_metadata: {} }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ error: 'unauthorized' }), { status: 401 });
+    }
+    if (u.pathname === '/rest/v1/subscribed_websites') {
+      return new Response(
+        JSON.stringify([
+          {
+            id: '99999999-9999-4999-8999-999999999991',
+            store_id: storeAId,
+            subdomain: 'shopa',
+            business_name: 'Shop A',
+            status: 'active',
+            payment_status: 'paid',
+            deployment_status: 'live',
+            config: { businessName: 'Shop A', servicesOrProducts: [] },
+          },
+        ]),
+        { status: 200 }
+      );
+    }
+    if (u.pathname === '/rest/v1/stores') {
+      return new Response(JSON.stringify([{ id: storeAId, name: 'Shop A' }]), { status: 200 });
+    }
+    if (u.pathname === '/rest/v1/orders') {
+      return new Response(
+        JSON.stringify([
+          {
+            id: orderAId,
+            store_id: storeAId,
+            order_number: 'ORD-RL-1',
+            customer_name: 'Customer A',
+            customer_phone: '01700000001',
+            customer_email: 'a@example.com',
+            address: 'Banani',
+            city: 'Dhaka',
+            subtotal: 1000,
+            delivery_charge: 60,
+            total: 1060,
+            status: 'pending',
+            payment_status: 'pending',
+            payment_method: 'Cash on Delivery (COD)',
+            items: [{ productId: 'p1', name: 'Item', price: 1000, quantity: 1, orderMeta: { customerAuthUserId: custAId } }],
+            created_at: '2026-12-03T00:00:00.000Z',
+          },
+        ]),
+        { status: 200 }
+      );
+    }
+    return new Response(JSON.stringify([]), { status: 200 });
+  }) as typeof fetch;
+
+  try {
+    const sharedIpHeadersA = {
+      'x-forwarded-for': '203.0.113.77',
+      authorization: 'Bearer valid-jwt-token-rl-cust-a',
+    };
+    const sharedIpHeadersB = {
+      'x-forwarded-for': '203.0.113.77',
+      authorization: 'Bearer valid-jwt-token-rl-cust-b',
+    };
+
+    // Up to 30 orders requests succeed
+    for (let i = 0; i < 30; i++) {
+      const okRes = await invokePortal('GET', '/api/customer-portal?action=orders&subdomain=shopa', sharedIpHeadersA);
+      assert.equal(okRes.status, 200, `Request ${i + 1} should pass within orders quota`);
+    }
+
+    // 31st orders request for Customer A hits 429 RATE_LIMITED
+    const limitedRes = await invokePortal('GET', '/api/customer-portal?action=orders&subdomain=shopa', sharedIpHeadersA);
+    assert.equal(limitedRes.status, 429);
+    assert.equal(limitedRes.json.code, 'RATE_LIMITED');
+    assert.equal(limitedRes.json.error, 'Too many portal requests. Please wait a moment.');
+
+    // Action bucket isolation: Customer A can still view specific order detail cleanly
+    const detailStillAllowed = await invokePortal(
+      'GET',
+      `/api/customer-portal?action=order&subdomain=shopa&orderId=${orderAId}`,
+      sharedIpHeadersA
+    );
+    assert.equal(detailStillAllowed.status, 200);
+
+    // Shared NAT IP isolation + Customer ownership isolation preserved:
+    // Customer B on same IP is NOT blocked by Customer A, and still gets 403 IDOR on Customer A's order!
+    const custBOrders = await invokePortal('GET', '/api/customer-portal?action=orders&subdomain=shopa', sharedIpHeadersB);
+    assert.equal(custBOrders.status, 200);
+
+    const custBIdor = await invokePortal(
+      'GET',
+      `/api/customer-portal?action=order&subdomain=shopa&orderId=${orderAId}`,
+      sharedIpHeadersB
+    );
+    assert.equal(custBIdor.status, 403);
+    assert.equal(custBIdor.json.code, 'FORBIDDEN_ORDER_ACCESS');
+  } finally {
+    resetCustomerPortalRateLimitsForTests();
+    globalThis.fetch = origFetch;
+    process.env.VITE_SUPABASE_URL = prevEnv.url;
+    process.env.VITE_SUPABASE_ANON_KEY = prevEnv.anon;
+    process.env.SUPABASE_SERVICE_ROLE_KEY = prevEnv.srk;
+  }
+
+  console.log('PASS [8/8]: Loop prevention, client GET dedupe/cooldown, per-customer/action rate limiting & IDOR/tenant isolation verified');
 }
 
 async function main() {
@@ -991,6 +1290,7 @@ async function main() {
   testAuthRoleSeparationAndSecurityContracts();
   testNoServiceRoleInClient();
   await testCustomerOrderTrackingAndStoreSchemaValidation();
+  await testPortalRateLimitPreventionDedupeAndAbuseShield();
   console.log('\nALL CUSTOMER E-COMMERCE PORTAL SECURITY & INTEGRITY TESTS PASSED.');
 }
 

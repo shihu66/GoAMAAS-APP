@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import {
   CustomerPortalProfile,
   CustomerSavedAddress,
@@ -25,6 +25,7 @@ import {
   MapPin,
   Package,
   Plus,
+  RefreshCw,
   ShoppingBag,
   Sparkles,
   Store as StoreIcon,
@@ -39,6 +40,7 @@ interface CustomerPortalModalProps {
   isOpen: boolean;
   initialTab?: CustomerPortalTab;
   initialOrderQuery?: string | null;
+  initialProfile?: CustomerPortalProfile | null;
   site: Partial<SubscribedWebsite>;
   subdomain: string;
   user: User | null;
@@ -143,6 +145,7 @@ export const CustomerPortalModal: React.FC<CustomerPortalModalProps> = ({
   isOpen,
   initialTab = 'orders',
   initialOrderQuery,
+  initialProfile = null,
   site,
   subdomain,
   user,
@@ -161,14 +164,26 @@ export const CustomerPortalModal: React.FC<CustomerPortalModalProps> = ({
   const [orders, setOrders] = useState<Order[]>([]);
   const [ordersLoading, setOrdersLoading] = useState(false);
   const [ordersError, setOrdersError] = useState<string | null>(null);
+  const [ordersRetryCooldownSec, setOrdersRetryCooldownSec] = useState(0);
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
 
-  const [profile, setProfile] = useState<CustomerPortalProfile | null>(null);
+  const [profile, setProfile] = useState<CustomerPortalProfile | null>(initialProfile);
   const [profileLoading, setProfileLoading] = useState(false);
   const [fullNameInput, setFullNameInput] = useState('');
   const [phoneInput, setPhoneInput] = useState('');
   const [isSavingProfile, setIsSavingProfile] = useState(false);
   const [profileMessage, setProfileMessage] = useState<string | null>(null);
+
+  const onProfileSyncedRef = useRef(onProfileSynced);
+  onProfileSyncedRef.current = onProfileSynced;
+  const userNameRef = useRef(user?.name || '');
+  userNameRef.current = user?.name || '';
+  const initialOrderQueryRef = useRef(initialOrderQuery || null);
+  initialOrderQueryRef.current = initialOrderQuery || null;
+  const loadedPortalKeyRef = useRef<string | null>(null);
+  const loadedProfileKeyRef = useRef<string | null>(null);
+  const ordersFetchInFlightRef = useRef(false);
+  const resolvedOrderQueryRef = useRef<string | null>(null);
 
   const [showAddAddress, setShowAddAddress] = useState(false);
   const [addrLabel, setAddrLabel] = useState('Home');
@@ -236,9 +251,15 @@ export const CustomerPortalModal: React.FC<CustomerPortalModalProps> = ({
   const t = PORTAL_COPY[lang];
   const brandColor = site.themeSettings?.primaryColor || site.brandColor || '#2563EB';
   const businessName = (site.businessName || '').trim() || 'Storefront';
+  const userId = user?.id || null;
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      loadedPortalKeyRef.current = null;
+      loadedProfileKeyRef.current = null;
+      resolvedOrderQueryRef.current = null;
+      return;
+    }
     if (initialTab === 'account') {
       setActiveTab('account');
       setSelectedOrder(null);
@@ -247,59 +268,144 @@ export const CustomerPortalModal: React.FC<CustomerPortalModalProps> = ({
     }
   }, [isOpen, initialTab]);
 
-  const loadPortalData = useCallback(async () => {
-    if (!isOpen || !accessToken || !user) return;
-    setOrdersLoading(true);
-    setProfileLoading(true);
-    setOrdersError(null);
-    try {
-      const [ordRes, profRes] = await Promise.all([
-        fetchCustomerOrdersFromPortal(subdomain, accessToken),
-        fetchCustomerProfileFromPortal(subdomain, accessToken),
-      ]);
-      if (ordRes.error) {
-        setOrdersError(ordRes.error.message);
-      } else {
-        setOrders(ordRes.orders);
-        if (initialOrderQuery) {
-          const match = ordRes.orders.find(
-            (o) => o.id === initialOrderQuery || o.orderNumber === initialOrderQuery
-          );
-          if (match) {
-            setSelectedOrder(match);
-          } else {
-            const detailRes = await fetchCustomerOrderDetailFromPortal(
-              subdomain,
-              initialOrderQuery,
-              accessToken
+  // Sync any parent-hydrated profile without issuing an extra network call
+  useEffect(() => {
+    if (!initialProfile) return;
+    setProfile(initialProfile);
+    setFullNameInput((prev) => prev || initialProfile.fullName || userNameRef.current || '');
+    setPhoneInput((prev) => prev || initialProfile.phone || '');
+    setAddrRecipient((prev) => prev || initialProfile.fullName || userNameRef.current || '');
+    setAddrPhone((prev) => prev || initialProfile.phone || '');
+    if (userId && subdomain) {
+      loadedProfileKeyRef.current = `${subdomain}::${userId}`;
+    }
+  }, [initialProfile, subdomain, userId]);
+
+  useEffect(() => {
+    if (ordersRetryCooldownSec <= 0) return;
+    const timer = window.setInterval(() => {
+      setOrdersRetryCooldownSec((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [ordersRetryCooldownSec]);
+
+  const applyProfileState = useCallback((nextProfile: CustomerPortalProfile | null, syncToParent: boolean) => {
+    const fallbackName = userNameRef.current || '';
+    if (nextProfile) {
+      setProfile(nextProfile);
+      setFullNameInput(nextProfile.fullName || fallbackName);
+      setPhoneInput(nextProfile.phone || '');
+      setAddrRecipient(nextProfile.fullName || fallbackName);
+      setAddrPhone(nextProfile.phone || '');
+      if (syncToParent) {
+        onProfileSyncedRef.current?.(nextProfile);
+      }
+    } else {
+      setFullNameInput(fallbackName);
+      setAddrRecipient(fallbackName);
+    }
+  }, []);
+
+  const loadOrdersData = useCallback(
+    async (forceRefresh = false) => {
+      if (!isOpen || !accessToken || !userId || !subdomain) return;
+      const openSessionKey = `${subdomain}::${userId}::${accessToken}`;
+      if (!forceRefresh && loadedPortalKeyRef.current === openSessionKey) {
+        return;
+      }
+      if (ordersFetchInFlightRef.current) {
+        return;
+      }
+
+      loadedPortalKeyRef.current = openSessionKey;
+      ordersFetchInFlightRef.current = true;
+      setOrdersLoading(true);
+      setOrdersError(null);
+      try {
+        const ordRes = await fetchCustomerOrdersFromPortal(subdomain, accessToken, {
+          forceRefresh,
+        });
+        if (ordRes.error) {
+          setOrdersError(ordRes.error.message);
+          if (ordRes.statusCode === 429) {
+            setOrdersRetryCooldownSec(ordRes.retryAfterSec || 5);
+          }
+        } else {
+          setOrders(ordRes.orders);
+          setOrdersRetryCooldownSec(0);
+          const targetQuery = initialOrderQueryRef.current;
+          if (targetQuery && resolvedOrderQueryRef.current !== targetQuery) {
+            resolvedOrderQueryRef.current = targetQuery;
+            const match = ordRes.orders.find(
+              (o) => o.id === targetQuery || o.orderNumber === targetQuery
             );
-            if (detailRes.order) {
-              setSelectedOrder(detailRes.order);
+            if (match) {
+              setSelectedOrder(match);
+            } else {
+              const detailRes = await fetchCustomerOrderDetailFromPortal(
+                subdomain,
+                targetQuery,
+                accessToken
+              );
+              if (detailRes.order) {
+                setSelectedOrder(detailRes.order);
+              }
             }
           }
         }
+      } finally {
+        ordersFetchInFlightRef.current = false;
+        setOrdersLoading(false);
       }
+    },
+    [isOpen, accessToken, userId, subdomain]
+  );
 
-      if (profRes.profile) {
-        setProfile(profRes.profile);
-        setFullNameInput(profRes.profile.fullName || user.name || '');
-        setPhoneInput(profRes.profile.phone || '');
-        setAddrRecipient(profRes.profile.fullName || user.name || '');
-        setAddrPhone(profRes.profile.phone || '');
-        onProfileSynced?.(profRes.profile);
-      } else {
-        setFullNameInput(user.name || '');
-        setAddrRecipient(user.name || '');
-      }
-    } finally {
-      setOrdersLoading(false);
-      setProfileLoading(false);
-    }
-  }, [isOpen, accessToken, user, subdomain, initialOrderQuery, onProfileSynced]);
-
+  // Fetch orders once per modal open session (never re-fires on parent re-renders or callback identity changes)
   useEffect(() => {
-    void loadPortalData();
-  }, [loadPortalData]);
+    if (!isOpen || !accessToken || !userId || !subdomain) return;
+    void loadOrdersData(false);
+  }, [isOpen, accessToken, userId, subdomain, loadOrdersData]);
+
+  // Resolve deep-linked order query if it changes while portal is already open
+  useEffect(() => {
+    if (!isOpen || !accessToken || !userId || !initialOrderQuery) return;
+    if (resolvedOrderQueryRef.current === initialOrderQuery) return;
+    const match = orders.find(
+      (o) => o.id === initialOrderQuery || o.orderNumber === initialOrderQuery
+    );
+    if (match) {
+      resolvedOrderQueryRef.current = initialOrderQuery;
+      setSelectedOrder(match);
+    }
+  }, [isOpen, accessToken, userId, initialOrderQuery, orders]);
+
+  // Lazy-load profile once only when My Account tab is opened and profile is not yet hydrated
+  useEffect(() => {
+    if (!isOpen || activeTab !== 'account' || !accessToken || !userId || !subdomain) return;
+    const profileSessionKey = `${subdomain}::${userId}`;
+    if (profile || loadedProfileKeyRef.current === profileSessionKey) return;
+    loadedProfileKeyRef.current = profileSessionKey;
+    let cancelled = false;
+    setProfileLoading(true);
+    void (async () => {
+      try {
+        const profRes = await fetchCustomerProfileFromPortal(subdomain, accessToken);
+        if (cancelled) return;
+        applyProfileState(profRes.profile, true);
+      } finally {
+        if (!cancelled) setProfileLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, activeTab, accessToken, userId, subdomain, profile, applyProfileState]);
+
+  const handleTrackerOrderRefreshed = useCallback((updated: Order) => {
+    setSelectedOrder(updated);
+    setOrders((prev) => prev.map((o) => (o.id === updated.id ? updated : o)));
+  }, []);
 
   if (!isOpen) return null;
 
@@ -580,12 +686,7 @@ export const CustomerPortalModal: React.FC<CustomerPortalModalProps> = ({
                     accessToken={accessToken}
                     site={site}
                     lang={lang}
-                    onOrderRefreshed={(updated) => {
-                      setSelectedOrder(updated);
-                      setOrders((prev) =>
-                        prev.map((o) => (o.id === updated.id ? updated : o))
-                      );
-                    }}
+                    onOrderRefreshed={handleTrackerOrderRefreshed}
                     onOpenInvoice={onOpenInvoice}
                   />
                 </div>
@@ -597,8 +698,26 @@ export const CustomerPortalModal: React.FC<CustomerPortalModalProps> = ({
                       <p>{t.loadingOrders}</p>
                     </div>
                   ) : ordersError ? (
-                    <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700">
-                      {ordersError}
+                    <div
+                      role="alert"
+                      className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    >
+                      <span>{ordersError}</span>
+                      <button
+                        type="button"
+                        disabled={ordersLoading || ordersRetryCooldownSec > 0}
+                        onClick={() => void loadOrdersData(true)}
+                        className="px-3 py-1.5 rounded-lg bg-white border border-rose-300 text-rose-800 font-semibold inline-flex items-center gap-1.5 hover:bg-rose-100/60 disabled:opacity-50 cursor-pointer shrink-0 self-start sm:self-auto"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${ordersLoading ? 'animate-spin' : ''}`} />
+                        <span>
+                          {ordersRetryCooldownSec > 0
+                            ? `${lang === 'bn' ? 'অপেক্ষা করুন' : 'Retry in'} ${ordersRetryCooldownSec}s`
+                            : lang === 'bn'
+                            ? 'আবার চেষ্টা করুন'
+                            : 'Try Again'}
+                        </span>
+                      </button>
                     </div>
                   ) : orders.length === 0 ? (
                     <div className="py-12 text-center space-y-3 bg-slate-50 rounded-xl border border-dashed border-slate-200 p-6">

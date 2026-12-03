@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { Order, OrderStatus, SubscribedWebsite } from '../../types';
 import { supabase, isSupabaseConfigured, UUID_REGEX } from '../../lib/supabase';
 import {
@@ -127,11 +127,26 @@ export const CustomerOrderTracker: React.FC<CustomerOrderTrackerProps> = ({
   const [order, setOrder] = useState<Order>(initialOrder);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
+  const [cooldownSec, setCooldownSec] = useState(0);
+  const onOrderRefreshedRef = useRef(onOrderRefreshed);
+  onOrderRefreshedRef.current = onOrderRefreshed;
+  const refreshInFlightRef = useRef(false);
+  const lastManualRefreshAtRef = useRef(0);
+  const rateLimitUntilRef = useRef(0);
   const t = TRACKER_TEXT[lang];
 
   useEffect(() => {
     setOrder(initialOrder);
   }, [initialOrder]);
+
+  useEffect(() => {
+    if (cooldownSec <= 0) return;
+    const timer = window.setInterval(() => {
+      setCooldownSec((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [cooldownSec]);
 
   const branding = resolveOrderBranding(order, [], [], site);
   const accent = branding.brandColor || '#2563EB';
@@ -139,23 +154,69 @@ export const CustomerOrderTracker: React.FC<CustomerOrderTrackerProps> = ({
   const refreshOrder = useCallback(
     async (silent = false) => {
       if (!accessToken || !subdomain || !order.id) return;
-      if (!silent) setIsRefreshing(true);
+      if (refreshInFlightRef.current) return;
+
+      const now = Date.now();
+      if (rateLimitUntilRef.current > now) {
+        const remaining = Math.max(1, Math.ceil((rateLimitUntilRef.current - now) / 1000));
+        if (!silent) {
+          setCooldownSec(remaining);
+          setRefreshError(
+            lang === 'bn'
+              ? `অনুগ্রহ করে ${remaining} সেকেন্ড অপেক্ষা করে আবার চেষ্টা করুন।`
+              : `Too many requests. Please wait ${remaining}s before refreshing.`
+          );
+        }
+        return;
+      }
+
+      if (!silent) {
+        if (now - lastManualRefreshAtRef.current < 2000) {
+          return;
+        }
+        lastManualRefreshAtRef.current = now;
+        setIsRefreshing(true);
+        setRefreshError(null);
+      }
+
+      refreshInFlightRef.current = true;
       try {
         const res = await fetchCustomerOrderDetailFromPortal(
           subdomain,
           order.id,
-          accessToken
+          accessToken,
+          { forceRefresh: !silent }
         );
+        if (res.statusCode === 429) {
+          const waitSec = res.retryAfterSec || 5;
+          rateLimitUntilRef.current = Date.now() + waitSec * 1000;
+          setCooldownSec(waitSec);
+          setRefreshError(
+            res.error?.message ||
+              (lang === 'bn'
+                ? `অনুগ্রহ করে ${waitSec} সেকেন্ড অপেক্ষা করে আবার চেষ্টা করুন।`
+                : `Too many portal requests. Please wait ${waitSec}s.`)
+          );
+          return;
+        }
+        if (res.error) {
+          if (!silent) {
+            setRefreshError(res.error.message);
+          }
+          return;
+        }
         if (res.order) {
+          setRefreshError(null);
           setOrder(res.order);
           setLastSyncedAt(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
-          onOrderRefreshed?.(res.order);
+          onOrderRefreshedRef.current?.(res.order);
         }
       } finally {
+        refreshInFlightRef.current = false;
         if (!silent) setIsRefreshing(false);
       }
     },
-    [accessToken, subdomain, order.id, onOrderRefreshed]
+    [accessToken, subdomain, order.id, lang]
   );
 
   // Supabase Realtime Broadcast subscription + safe 20s polling fallback for customer live status sync
@@ -172,6 +233,7 @@ export const CustomerOrderTracker: React.FC<CustomerOrderTrackerProps> = ({
     const pollId = window.setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       if (order.status === 'delivered' || order.status === 'cancelled') return;
+      if (rateLimitUntilRef.current > Date.now()) return;
       void refreshOrder(true);
     }, 20000);
 
@@ -225,11 +287,17 @@ export const CustomerOrderTracker: React.FC<CustomerOrderTrackerProps> = ({
             <button
               type="button"
               onClick={() => void refreshOrder(false)}
-              disabled={isRefreshing}
+              disabled={isRefreshing || cooldownSec > 0}
               className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
-              <span>{isRefreshing ? t.refreshing : t.refresh}</span>
+              <span>
+                {isRefreshing
+                  ? t.refreshing
+                  : cooldownSec > 0
+                  ? `${lang === 'bn' ? 'অপেক্ষা করুন' : 'Wait'} ${cooldownSec}s`
+                  : t.refresh}
+              </span>
             </button>
           )}
           {onOpenInvoice && (
@@ -245,6 +313,15 @@ export const CustomerOrderTracker: React.FC<CustomerOrderTrackerProps> = ({
           )}
         </div>
       </div>
+
+      {refreshError && (
+        <div
+          role="alert"
+          className="px-3.5 py-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-medium"
+        >
+          {refreshError}
+        </div>
+      )}
 
       {/* Cancelled Alert if cancelled */}
       {order.status === 'cancelled' && (

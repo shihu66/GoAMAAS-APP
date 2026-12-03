@@ -610,6 +610,10 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
       : '';
   const animHoverClass = cardHoverClass;
 
+  const visibleProductsRef = useRef(visibleProducts);
+  visibleProductsRef.current = visibleProducts;
+  const lastRemoteCartCheckRef = useRef<number>(0);
+
   // Keep cart synced if product stock or prices update after refresh
   useEffect(() => {
     setCart((prev) => {
@@ -629,8 +633,8 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
       lastSyncedCartRef.current = [];
       setCustomerProfile(null);
       const guestItems = loadScopedCartFromStorage(guestKey);
-      if (guestItems.length > 0 && visibleProducts.length > 0) {
-        setCart(revalidateCartAgainstCatalog(guestItems, visibleProducts));
+      if (guestItems.length > 0 && visibleProductsRef.current.length > 0) {
+        setCart(revalidateCartAgainstCatalog(guestItems, visibleProductsRef.current));
       }
       return;
     }
@@ -644,6 +648,7 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
       const custKey = getCustomerCartStorageKey(storeScopeKey, customerUser.id);
       const guestItems = loadScopedCartFromStorage(guestKey);
       const cachedCustItems = loadScopedCartFromStorage(custKey);
+      const liveCatalog = visibleProductsRef.current;
 
       const [remoteCartRes, profRes] = await Promise.all([
         fetchCustomerCartFromPortal(subdomain, customerAccessToken),
@@ -664,7 +669,7 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
       const merged = mergeGuestAndCustomerCart(
         guestItems,
         baseCustomerItems,
-        visibleProducts
+        liveCatalog
       );
       suppressNextCartSyncRef.current = guestItems.length === 0;
       setCart(merged);
@@ -683,7 +688,7 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
               baseItems: remoteCartRes.items,
               localItems: merged,
               serverItems: pushRes.items,
-              liveCatalog: visibleProducts,
+              liveCatalog: visibleProductsRef.current,
             });
             cartVersionRef.current = pushRes.version;
             lastSyncedCartRef.current = pushRes.items;
@@ -729,18 +734,21 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [isPublicView, storeScopeKey, subdomain, customerUser?.id, customerUser?.name, customerUser?.email, customerAccessToken, visibleProducts]);
+  }, [isPublicView, storeScopeKey, subdomain, customerUser?.id, customerUser?.name, customerUser?.email, customerAccessToken]);
 
-  // Refresh cross-device cart when returning focus to this tab/device
+  // Refresh cross-device cart when returning focus to this tab/device (throttled so focus + visibilitychange don't double-fire)
   useEffect(() => {
     if (!isPublicView || !customerUser?.id || !customerAccessToken) return;
     const custKey = getCustomerCartStorageKey(storeScopeKey, customerUser.id);
     const refreshRemoteCart = async () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      const now = Date.now();
+      if (now - lastRemoteCartCheckRef.current < 1500) return;
+      lastRemoteCartCheckRef.current = now;
       const remoteRes = await fetchCustomerCartFromPortal(subdomain, customerAccessToken);
       if (remoteRes.error) return;
       if (remoteRes.version > cartVersionRef.current) {
-        const revalidated = revalidateCartAgainstCatalog(remoteRes.items, visibleProducts);
+        const revalidated = revalidateCartAgainstCatalog(remoteRes.items, visibleProductsRef.current);
         cartVersionRef.current = remoteRes.version;
         lastSyncedCartRef.current = remoteRes.items;
         suppressNextCartSyncRef.current = true;
@@ -754,7 +762,7 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
       window.removeEventListener('focus', refreshRemoteCart);
       document.removeEventListener('visibilitychange', refreshRemoteCart);
     };
-  }, [isPublicView, storeScopeKey, subdomain, customerUser?.id, customerAccessToken, visibleProducts]);
+  }, [isPublicView, storeScopeKey, subdomain, customerUser?.id, customerAccessToken]);
 
   // Persist cart changes locally (scoped per store & customer/guest) and sync with version check to portal API
   useEffect(() => {
@@ -784,7 +792,7 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
               baseItems: lastSyncedCartRef.current,
               localItems: snapshotCart,
               serverItems: res.items,
-              liveCatalog: visibleProducts,
+              liveCatalog: visibleProductsRef.current,
             });
             cartVersionRef.current = res.version;
             lastSyncedCartRef.current = res.items;
@@ -812,7 +820,7 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
 
     const guestKey = getGuestCartStorageKey(storeScopeKey);
     saveScopedCartToStorage(guestKey, cart);
-  }, [isPublicView, storeScopeKey, subdomain, customerUser?.id, customerAccessToken, cart, visibleProducts]);
+  }, [isPublicView, storeScopeKey, subdomain, customerUser?.id, customerAccessToken, cart]);
 
   // Handle post-OAuth or direct ?portal= URL entry on public storefront
   useEffect(() => {
@@ -4872,6 +4880,7 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
               isOpen={isPortalOpen}
               initialTab={portalTab}
               initialOrderQuery={portalOrderQuery}
+              initialProfile={customerProfile}
               site={site}
               subdomain={subdomain}
               user={isCustomerAuthenticated ? customerUser : null}
@@ -4885,7 +4894,7 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
                 await onCustomerSignOut?.();
                 setIsPortalOpen(false);
               }}
-              onProfileSynced={(prof) => setCustomerProfile(prof)}
+              onProfileSynced={setCustomerProfile}
               onOpenInvoice={(ord) => setInvoiceOrder(ord)}
               onStartBusiness={onStartCustomerBusiness}
             />
@@ -4920,7 +4929,7 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
                     accessToken={customerAccessToken}
                     site={site}
                     lang={lang}
-                    onOrderRefreshed={(updated) => setTrackingOrderModal(updated)}
+                    onOrderRefreshed={setTrackingOrderModal}
                     onOpenInvoice={(ord) => setInvoiceOrder(ord)}
                   />
                 </div>

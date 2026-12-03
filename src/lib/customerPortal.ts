@@ -369,103 +369,266 @@ export function buildOrderTrackingUrl(subdomain: string, orderNumber: string): s
 // Authenticated Customer Portal API Client (Server-Verified JWT Bearer Auth)
 // ============================================================================
 
+const PORTAL_GET_CACHE_TTL_MS = 2500;
+
+interface PortalApiCallResult<T> {
+  data: T | null;
+  error: Error | null;
+  statusCode?: number;
+  retryAfterSec?: number;
+}
+
+const inflightPortalGetRequests = new Map<string, Promise<PortalApiCallResult<any>>>();
+const portalGetResponseCache = new Map<
+  string,
+  { expiresAt: number; result: PortalApiCallResult<any> }
+>();
+const portalCooldownUntil = new Map<string, number>();
+
+export function resetCustomerPortalClientCache(): void {
+  inflightPortalGetRequests.clear();
+  portalGetResponseCache.clear();
+  portalCooldownUntil.clear();
+}
+
+function getPortalCacheKey(path: string, accessToken: string): string {
+  return `${path}::${accessToken}`;
+}
+
+function getPortalCooldownKey(path: string, accessToken: string): string {
+  try {
+    const parsed = new URL(path, 'https://portal.local');
+    const action = (parsed.searchParams.get('action') || '').trim().toLowerCase();
+    const subdomain = (parsed.searchParams.get('subdomain') || '').trim().toLowerCase();
+    return `${subdomain}:${action}:${accessToken.slice(-16)}`;
+  } catch {
+    return `${path}::${accessToken.slice(-16)}`;
+  }
+}
+
+function invalidatePortalCacheByAction(subdomain: string, action: string): void {
+  const normalizedSub = encodeURIComponent(subdomain);
+  const needle = `action=${action}&subdomain=${normalizedSub}`;
+  for (const key of portalGetResponseCache.keys()) {
+    if (key.includes(needle)) {
+      portalGetResponseCache.delete(key);
+    }
+  }
+}
+
+function parseRetryAfterSeconds(headerValue: string | null, fallback = 5): number {
+  const numeric = Number(headerValue);
+  if (Number.isFinite(numeric) && numeric > 0) {
+    return Math.min(60, Math.max(1, Math.ceil(numeric)));
+  }
+  return fallback;
+}
+
 async function callCustomerPortalApi<T>(
   path: string,
   accessToken: string,
-  init?: RequestInit
-): Promise<{ data: T | null; error: Error | null; statusCode?: number }> {
-  try {
-    const resp = await fetch(path, {
-      ...init,
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-        Authorization: `Bearer ${accessToken}`,
-        ...(init?.headers || {}),
-      },
-      cache: 'no-store',
-    });
+  init?: RequestInit & { forceRefresh?: boolean }
+): Promise<PortalApiCallResult<T>> {
+  const method = String(init?.method || 'GET').toUpperCase();
+  const forceRefresh = init?.forceRefresh === true;
+  const cacheKey = getPortalCacheKey(path, accessToken);
+  const cooldownKey = getPortalCooldownKey(path, accessToken);
 
-    const contentType = (resp.headers.get('content-type') || '').toLowerCase();
-    if (!contentType.includes('application/json')) {
-      return {
-        data: null,
-        statusCode: resp.status,
-        error: new Error('Customer portal service is currently unavailable.'),
-      };
-    }
-
-    const body = (await resp.json()) as {
-      ok?: boolean;
-      success?: boolean;
-      error?: string;
-      message?: string;
-    } & T;
-
-    if (!resp.ok || (body.ok !== true && body.success !== true)) {
-      return {
-        data: null,
-        statusCode: resp.status,
-        error: new Error(body.message || body.error || 'Request failed.'),
-      };
-    }
-
-    return { data: body, error: null, statusCode: resp.status };
-  } catch (err: unknown) {
+  const activeCooldownUntil = portalCooldownUntil.get(cooldownKey) || 0;
+  if (activeCooldownUntil > Date.now()) {
+    const remainingSec = Math.max(1, Math.ceil((activeCooldownUntil - Date.now()) / 1000));
     return {
       data: null,
-      error: err instanceof Error ? err : new Error('Network error contacting customer portal.'),
+      statusCode: 429,
+      retryAfterSec: remainingSec,
+      error: new Error(`Too many portal requests. Please wait ${remainingSec}s and try again.`),
     };
   }
+
+  if (method === 'GET' && !forceRefresh) {
+    const cached = portalGetResponseCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.result as PortalApiCallResult<T>;
+    }
+    const existingInflight = inflightPortalGetRequests.get(cacheKey);
+    if (existingInflight) {
+      return (await existingInflight) as PortalApiCallResult<T>;
+    }
+  }
+
+  const executeRequest = async (): Promise<PortalApiCallResult<T>> => {
+    try {
+      const { forceRefresh: _ignored, ...fetchInit } = init || {};
+      const resp = await fetch(path, {
+        ...fetchInit,
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          Authorization: `Bearer ${accessToken}`,
+          ...(fetchInit?.headers || {}),
+        },
+        cache: 'no-store',
+      });
+
+      if (resp.status === 429) {
+        const retryAfterSec = parseRetryAfterSeconds(resp.headers.get('retry-after'), 5);
+        portalCooldownUntil.set(cooldownKey, Date.now() + retryAfterSec * 1000);
+        const contentType = (resp.headers.get('content-type') || '').toLowerCase();
+        let message = `Too many portal requests. Please wait ${retryAfterSec}s before trying again.`;
+        if (contentType.includes('application/json')) {
+          try {
+            const errBody = (await resp.json()) as { error?: string; message?: string };
+            if (errBody.message || errBody.error) {
+              message = errBody.message || errBody.error || message;
+            }
+          } catch {
+            // Keep default friendly message
+          }
+        }
+        return {
+          data: null,
+          statusCode: 429,
+          retryAfterSec,
+          error: new Error(message),
+        };
+      }
+
+      const contentType = (resp.headers.get('content-type') || '').toLowerCase();
+      if (!contentType.includes('application/json')) {
+        return {
+          data: null,
+          statusCode: resp.status,
+          error: new Error('Customer portal service is currently unavailable.'),
+        };
+      }
+
+      const body = (await resp.json()) as {
+        ok?: boolean;
+        success?: boolean;
+        error?: string;
+        message?: string;
+      } & T;
+
+      if (!resp.ok || (body.ok !== true && body.success !== true)) {
+        return {
+          data: null,
+          statusCode: resp.status,
+          error: new Error(body.message || body.error || 'Request failed.'),
+        };
+      }
+
+      portalCooldownUntil.delete(cooldownKey);
+      const successResult: PortalApiCallResult<T> = {
+        data: body,
+        error: null,
+        statusCode: resp.status,
+      };
+      if (method === 'GET') {
+        portalGetResponseCache.set(cacheKey, {
+          expiresAt: Date.now() + PORTAL_GET_CACHE_TTL_MS,
+          result: successResult,
+        });
+      }
+      return successResult;
+    } catch (err: unknown) {
+      return {
+        data: null,
+        error: err instanceof Error ? err : new Error('Network error contacting customer portal.'),
+      };
+    }
+  };
+
+  if (method === 'GET') {
+    const existingForceInflight = forceRefresh ? inflightPortalGetRequests.get(cacheKey) : undefined;
+    if (existingForceInflight) {
+      return (await existingForceInflight) as PortalApiCallResult<T>;
+    }
+    const promise = executeRequest().finally(() => {
+      inflightPortalGetRequests.delete(cacheKey);
+    });
+    inflightPortalGetRequests.set(cacheKey, promise);
+    return await promise;
+  }
+
+  return await executeRequest();
 }
 
 export async function fetchCustomerOrdersFromPortal(
   subdomain: string,
-  accessToken: string
-): Promise<{ orders: Order[]; error: Error | null }> {
+  accessToken: string,
+  options?: { forceRefresh?: boolean }
+): Promise<{ orders: Order[]; error: Error | null; statusCode?: number; retryAfterSec?: number }> {
   const res = await callCustomerPortalApi<{ orders?: Order[] }>(
     `/api/customer-portal?action=orders&subdomain=${encodeURIComponent(subdomain)}`,
     accessToken,
-    { method: 'GET' }
+    { method: 'GET', forceRefresh: options?.forceRefresh }
   );
   if (res.error || !res.data) {
-    return { orders: [], error: res.error };
+    return {
+      orders: [],
+      error: res.error,
+      statusCode: res.statusCode,
+      retryAfterSec: res.retryAfterSec,
+    };
   }
   return {
     orders: Array.isArray(res.data.orders) ? res.data.orders : [],
     error: null,
+    statusCode: res.statusCode,
   };
 }
 
 export async function fetchCustomerOrderDetailFromPortal(
   subdomain: string,
   orderIdOrNumber: string,
-  accessToken: string
-): Promise<{ order: Order | null; error: Error | null; statusCode?: number }> {
+  accessToken: string,
+  options?: { forceRefresh?: boolean }
+): Promise<{
+  order: Order | null;
+  error: Error | null;
+  statusCode?: number;
+  retryAfterSec?: number;
+}> {
   const res = await callCustomerPortalApi<{ order?: Order }>(
     `/api/customer-portal?action=order&subdomain=${encodeURIComponent(subdomain)}&orderId=${encodeURIComponent(orderIdOrNumber)}`,
     accessToken,
-    { method: 'GET' }
+    { method: 'GET', forceRefresh: options?.forceRefresh }
   );
   if (res.error || !res.data?.order) {
-    return { order: null, error: res.error, statusCode: res.statusCode };
+    return {
+      order: null,
+      error: res.error,
+      statusCode: res.statusCode,
+      retryAfterSec: res.retryAfterSec,
+    };
   }
   return { order: res.data.order, error: null, statusCode: res.statusCode };
 }
 
 export async function fetchCustomerProfileFromPortal(
   subdomain: string,
-  accessToken: string
-): Promise<{ profile: CustomerPortalProfile | null; error: Error | null }> {
+  accessToken: string,
+  options?: { forceRefresh?: boolean }
+): Promise<{
+  profile: CustomerPortalProfile | null;
+  error: Error | null;
+  statusCode?: number;
+  retryAfterSec?: number;
+}> {
   const res = await callCustomerPortalApi<{ profile?: CustomerPortalProfile }>(
     `/api/customer-portal?action=profile&subdomain=${encodeURIComponent(subdomain)}`,
     accessToken,
-    { method: 'GET' }
+    { method: 'GET', forceRefresh: options?.forceRefresh }
   );
   if (res.error || !res.data?.profile) {
-    return { profile: null, error: res.error };
+    return {
+      profile: null,
+      error: res.error,
+      statusCode: res.statusCode,
+      retryAfterSec: res.retryAfterSec,
+    };
   }
-  return { profile: res.data.profile, error: null };
+  return { profile: res.data.profile, error: null, statusCode: res.statusCode };
 }
 
 export async function updateCustomerProfileInPortal(
@@ -488,6 +651,7 @@ export async function updateCustomerProfileInPortal(
   if (res.error || !res.data?.profile) {
     return { profile: null, error: res.error };
   }
+  invalidatePortalCacheByAction(subdomain, 'profile');
   return { profile: res.data.profile, error: null };
 }
 
@@ -497,6 +661,8 @@ export interface CustomerCartSyncResponse {
   updatedAt?: string;
   conflict?: boolean;
   error: Error | null;
+  statusCode?: number;
+  retryAfterSec?: number;
 }
 
 /**
@@ -565,7 +731,8 @@ export function reconcileConflictingCart(params: {
 
 export async function fetchCustomerCartFromPortal(
   subdomain: string,
-  accessToken: string
+  accessToken: string,
+  options?: { forceRefresh?: boolean }
 ): Promise<CustomerCartSyncResponse> {
   const res = await callCustomerPortalApi<{
     items?: CustomerCartLineItem[];
@@ -574,16 +741,23 @@ export async function fetchCustomerCartFromPortal(
   }>(
     `/api/customer-portal?action=cart&subdomain=${encodeURIComponent(subdomain)}`,
     accessToken,
-    { method: 'GET' }
+    { method: 'GET', forceRefresh: options?.forceRefresh }
   );
   if (res.error || !res.data) {
-    return { items: [], version: 0, error: res.error };
+    return {
+      items: [],
+      version: 0,
+      error: res.error,
+      statusCode: res.statusCode,
+      retryAfterSec: res.retryAfterSec,
+    };
   }
   return {
     items: Array.isArray(res.data.items) ? res.data.items : [],
     version: typeof res.data.version === 'number' ? res.data.version : 0,
     updatedAt: res.data.updatedAt,
     error: null,
+    statusCode: res.statusCode,
   };
 }
 
@@ -612,11 +786,23 @@ export async function syncCustomerCartToPortal(
       }
     );
 
+    if (resp.status === 429) {
+      const retryAfterSec = parseRetryAfterSeconds(resp.headers.get('retry-after'), 5);
+      return {
+        items: [],
+        version: expectedVersion ?? 0,
+        statusCode: 429,
+        retryAfterSec,
+        error: new Error(`Too many cart updates. Please wait ${retryAfterSec}s before trying again.`),
+      };
+    }
+
     const contentType = (resp.headers.get('content-type') || '').toLowerCase();
     if (!contentType.includes('application/json')) {
       return {
         items: [],
         version: expectedVersion ?? 0,
+        statusCode: resp.status,
         error: new Error('Customer portal service is currently unavailable.'),
       };
     }
@@ -638,12 +824,14 @@ export async function syncCustomerCartToPortal(
     };
 
     if (resp.status === 409 && body.code === 'CART_CONFLICT' && body.serverCart) {
+      invalidatePortalCacheByAction(subdomain, 'cart');
       return {
         items: Array.isArray(body.serverCart.items) ? body.serverCart.items : [],
         version: typeof body.serverCart.version === 'number' ? body.serverCart.version : 0,
         updatedAt: body.serverCart.updatedAt,
         conflict: true,
         error: null,
+        statusCode: 409,
       };
     }
 
@@ -651,16 +839,19 @@ export async function syncCustomerCartToPortal(
       return {
         items: [],
         version: expectedVersion ?? 0,
+        statusCode: resp.status,
         error: new Error(body.message || body.error || 'Unable to sync shopping bag.'),
       };
     }
 
+    invalidatePortalCacheByAction(subdomain, 'cart');
     return {
       items: Array.isArray(body.items) ? body.items : [],
       version: typeof body.version === 'number' ? body.version : 0,
       updatedAt: body.updatedAt,
       conflict: false,
       error: null,
+      statusCode: resp.status,
     };
   } catch (err: unknown) {
     return {

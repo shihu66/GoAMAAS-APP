@@ -102,6 +102,10 @@ function isAllowedPortalOrigin(originRaw: string): boolean {
 
 const PORTAL_RATE_BUCKETS = new Map<string, { count: number; resetAt: number }>();
 
+export function resetCustomerPortalRateLimitsForTests(): void {
+  PORTAL_RATE_BUCKETS.clear();
+}
+
 function getClientIp(req: IncomingMessage): string {
   const rawVercel = String(req.headers['x-vercel-forwarded-for'] || '').split(',')[0].trim();
   if (rawVercel) return rawVercel.slice(0, 64);
@@ -114,10 +118,11 @@ function getClientIp(req: IncomingMessage): string {
   return String(req.socket?.remoteAddress || 'unknown').slice(0, 64);
 }
 
-async function checkPortalRateLimit(ip: string): Promise<{ allowed: boolean; retryAfterSec: number }> {
-  const bucketKey = `rl:customer-portal:${ip}`;
-  const maxReq = 60;
-  const windowSec = 60;
+async function consumePortalRateBucket(
+  bucketKey: string,
+  maxReq: number,
+  windowSec = 60
+): Promise<{ allowed: boolean; retryAfterSec: number }> {
   const upstashUrl = String(process.env.UPSTASH_REDIS_REST_URL || '').trim().replace(/\/+$/, '');
   const upstashToken = String(process.env.UPSTASH_REDIS_REST_TOKEN || '').trim();
   if (upstashUrl.startsWith('https://') && upstashToken) {
@@ -157,6 +162,21 @@ async function checkPortalRateLimit(ip: string): Promise<{ allowed: boolean; ret
     allowed: existing.count <= maxReq,
     retryAfterSec: Math.max(1, Math.ceil((existing.resetAt - now) / 1000)),
   };
+}
+
+function getActionRateLimitConfig(action: string): { bucket: string; maxReq: number } {
+  switch (action) {
+    case 'orders':
+      return { bucket: 'orders', maxReq: 30 };
+    case 'order':
+      return { bucket: 'order', maxReq: 40 };
+    case 'profile':
+      return { bucket: 'profile', maxReq: 30 };
+    case 'cart':
+      return { bucket: 'cart', maxReq: 45 };
+    default:
+      return { bucket: 'other', maxReq: 20 };
+  }
 }
 
 type ReadBodyResult =
@@ -501,11 +521,36 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
     return;
   }
 
-  const rl = await checkPortalRateLimit(getClientIp(req));
-  if (!rl.allowed) {
-    res.setHeader('Retry-After', String(rl.retryAfterSec));
-    sendJson(res, 429, { ok: false, code: 'RATE_LIMITED', error: 'Too many portal requests. Please wait a moment.' });
-    return;
+  const clientIp = getClientIp(req);
+  const preAuthHeader = String(req.headers.authorization || '').trim();
+  const hasBearerShape =
+    preAuthHeader.toLowerCase().startsWith('bearer ') && preAuthHeader.slice(7).trim().length >= 20;
+
+  if (!hasBearerShape) {
+    const unauthRl = await consumePortalRateBucket(`rl:customer-portal:unauth:${clientIp}`, 30, 60);
+    if (!unauthRl.allowed) {
+      res.setHeader('Retry-After', String(unauthRl.retryAfterSec));
+      sendJson(res, 429, {
+        ok: false,
+        code: 'RATE_LIMITED',
+        retryAfterSec: unauthRl.retryAfterSec,
+        error: 'Too many portal requests. Please wait a moment.',
+      });
+      return;
+    }
+  } else {
+    // Broad pre-auth IP DoS shield protecting Supabase Auth verification without blocking NAT groups
+    const ipRl = await consumePortalRateBucket(`rl:customer-portal:ip:${clientIp}`, 120, 60);
+    if (!ipRl.allowed) {
+      res.setHeader('Retry-After', String(ipRl.retryAfterSec));
+      sendJson(res, 429, {
+        ok: false,
+        code: 'RATE_LIMITED',
+        retryAfterSec: ipRl.retryAfterSec,
+        error: 'Too many portal requests. Please wait a moment.',
+      });
+      return;
+    }
   }
 
   try {
@@ -580,9 +625,25 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
       return;
     }
 
-    // 2. Parse action & subdomain
+    // 2. Parse action & enforce per-customer, per-action rate limit
     const parsedUrl = new URL(req.url || '/', 'http://localhost');
     const action = (parsedUrl.searchParams.get('action') || '').trim().toLowerCase();
+    const actionLimit = getActionRateLimitConfig(action);
+    const userRl = await consumePortalRateBucket(
+      `rl:customer-portal:user:${verifiedUserId}:${actionLimit.bucket}`,
+      actionLimit.maxReq,
+      60
+    );
+    if (!userRl.allowed) {
+      res.setHeader('Retry-After', String(userRl.retryAfterSec));
+      sendJson(res, 429, {
+        ok: false,
+        code: 'RATE_LIMITED',
+        retryAfterSec: userRl.retryAfterSec,
+        error: 'Too many portal requests. Please wait a moment.',
+      });
+      return;
+    }
     let body: Record<string, any> | null = null;
     if (req.method === 'PATCH' || req.method === 'PUT') {
       const bodyResult = await readJsonBody(req);
