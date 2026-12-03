@@ -144,6 +144,8 @@ async function runTests(): Promise<void> {
     websites: Record<string, any>;
     stores: Record<string, any>;
     posts: any[];
+    storeMembers: Array<{ id: string; store_id: string; user_id: string; status: string }>;
+    forceStoreLookupError: boolean;
     merchantCheckoutRows: Record<string, any>;
     secretRows: Record<string, any>;
     products: Record<string, any>;
@@ -210,10 +212,32 @@ async function runTests(): Promise<void> {
       },
     },
     stores: {
-      [STORE_A_ID]: { id: STORE_A_ID, owner_id: OWNER_A_ID, name: 'Store A', currency: '৳' },
-      [STORE_B_ID]: { id: STORE_B_ID, owner_id: OWNER_B_ID, name: 'Store B', currency: '৳' },
+      [STORE_A_ID]: {
+        id: STORE_A_ID,
+        owner_id: OWNER_A_ID,
+        name: 'Store A',
+        slug: 'store-a',
+        category: 'Fashion',
+        currency: '৳',
+        phone: '01700000111',
+        address: 'Banani, Dhaka',
+        created_at: '2026-01-01T00:00:00Z',
+      },
+      [STORE_B_ID]: {
+        id: STORE_B_ID,
+        owner_id: OWNER_B_ID,
+        name: 'Store B',
+        slug: 'store-b',
+        category: 'Electronics',
+        currency: '৳',
+        phone: '01800000222',
+        address: 'Agrabad, Chattogram',
+        created_at: '2026-01-02T00:00:00Z',
+      },
     },
     posts: [],
+    storeMembers: [],
+    forceStoreLookupError: false,
     merchantCheckoutRows: {},
     secretRows: {},
     products: {
@@ -330,17 +354,74 @@ async function runTests(): Promise<void> {
     }
 
     if (url.includes('/rest/v1/stores')) {
-      const idMatch = url.match(/id=eq\.([a-f0-9-]+)/i);
-      const id = idMatch ? idMatch[1] : '';
-      const store = dbState.stores[id];
-      return new Response(JSON.stringify(store ? [store] : []), {
+      if (dbState.forceStoreLookupError) {
+        return new Response(
+          JSON.stringify({ code: '57014', message: 'canceling statement due to statement timeout' }),
+          { status: 500, headers: { 'content-type': 'application/json' } }
+        );
+      }
+
+      const parsedUrl = new URL(url);
+      const validStoreColumns = new Set([
+        'id',
+        'owner_id',
+        'name',
+        'slug',
+        'category',
+        'currency',
+        'phone',
+        'address',
+        'created_at',
+      ]);
+      const selectParam = parsedUrl.searchParams.get('select');
+      const requestedCols =
+        selectParam && selectParam !== '*'
+          ? selectParam.split(',').map((c) => c.trim()).filter(Boolean)
+          : Array.from(validStoreColumns);
+      for (const col of requestedCols) {
+        if (!validStoreColumns.has(col)) {
+          return new Response(
+            JSON.stringify({
+              code: '42703',
+              details: null,
+              hint: null,
+              message: `column stores.${col} does not exist`,
+            }),
+            { status: 400, headers: { 'content-type': 'application/json' } }
+          );
+        }
+      }
+
+      const idEq = parsedUrl.searchParams.get('id')?.replace(/^eq\./, '');
+      const ownerEq = parsedUrl.searchParams.get('owner_id')?.replace(/^eq\./, '');
+      let matched = Object.values(dbState.stores);
+      if (idEq) matched = matched.filter((s: any) => s.id === idEq);
+      if (ownerEq) matched = matched.filter((s: any) => s.owner_id === ownerEq);
+      const projected = matched.map((row: any) => {
+        const out: Record<string, any> = {};
+        for (const col of requestedCols) {
+          if (col in row) out[col] = row[col];
+        }
+        return out;
+      });
+      return new Response(JSON.stringify(projected), {
         status: 200,
         headers: { 'content-type': 'application/json' },
       });
     }
 
     if (url.includes('/rest/v1/store_members')) {
-      return new Response(JSON.stringify([]), {
+      const parsedUrl = new URL(url);
+      const storeEq = parsedUrl.searchParams.get('store_id')?.replace(/^eq\./, '');
+      const userEq = parsedUrl.searchParams.get('user_id')?.replace(/^eq\./, '');
+      const statusEq = parsedUrl.searchParams.get('status')?.replace(/^eq\./, '');
+      const matched = dbState.storeMembers.filter(
+        (m) =>
+          (!storeEq || m.store_id === storeEq) &&
+          (!userEq || m.user_id === userEq) &&
+          (!statusEq || m.status === statusEq)
+      );
+      return new Response(JSON.stringify(matched), {
         status: 200,
         headers: { 'content-type': 'application/json' },
       });
@@ -1059,7 +1140,109 @@ async function runTests(): Promise<void> {
     assert.equal(storeBCodOrder.body.order.total, 1150);
     assert.equal(storeBCodOrder.body.order.paymentStatus, 'pending');
 
-    console.log('✓ Test 5 Passed: Dynamic checkout payment allowlists, TrxID requirements, anti-tamper totals, & cross-store isolation verified');
+    // 5i. Website with missing/nonexistent store_id fails safely with 422 STORE_NOT_LINKED
+    const origStoreAId = dbState.websites[WEBSITE_A_ID].store_id;
+    const missingStoreUuid = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+    dbState.websites[WEBSITE_A_ID].store_id = missingStoreUuid;
+    const missingStoreOrder = await invokeApiHandler(publicOrderHandler, {
+      method: 'POST',
+      url: '/api/public-order',
+      body: {
+        subdomain: 'storea',
+        websiteId: WEBSITE_A_ID,
+        customerName: 'Nadia Rahman',
+        customerPhone: '01711112222',
+        shippingAddress: 'Banani',
+        city: 'Dhaka',
+        deliveryMethod: 'Inside Dhaka',
+        paymentMethod: 'bKash',
+        paymentMethodId: 'pm-bkash-manual',
+        paymentReference: 'TRX77665544',
+        items: [{ productId: PRODUCT_A_ID, quantity: 1 }],
+        checkoutAttemptId: 'chk-test-missing-store-id',
+      },
+    });
+    assert.equal(missingStoreOrder.statusCode, 422);
+    assert.equal(missingStoreOrder.body.code, 'STORE_NOT_LINKED');
+
+    // 5j. Website linked to another merchant's store (without active store_members) is rejected with 403 STORE_OWNERSHIP_MISMATCH
+    dbState.websites[WEBSITE_A_ID].store_id = STORE_B_ID;
+    const crossMerchantOrder = await invokeApiHandler(publicOrderHandler, {
+      method: 'POST',
+      url: '/api/public-order',
+      body: {
+        subdomain: 'storea',
+        websiteId: WEBSITE_A_ID,
+        customerName: 'Nadia Rahman',
+        customerPhone: '01711112222',
+        shippingAddress: 'Banani',
+        city: 'Dhaka',
+        deliveryMethod: 'Inside Dhaka',
+        paymentMethod: 'bKash',
+        paymentMethodId: 'pm-bkash-manual',
+        paymentReference: 'TRX77665544',
+        items: [{ productId: PRODUCT_B_ID, quantity: 1 }],
+        checkoutAttemptId: 'chk-test-cross-merchant-store',
+      },
+    });
+    assert.equal(crossMerchantOrder.statusCode, 403);
+    assert.equal(crossMerchantOrder.body.code, 'STORE_OWNERSHIP_MISMATCH');
+
+    // 5k. Website with store_id=null resolves merchant's single owned store via owner_id fallback (valid schema columns)
+    dbState.websites[WEBSITE_A_ID].store_id = null;
+    const ownerFallbackOrder = await invokeApiHandler(publicOrderHandler, {
+      method: 'POST',
+      url: '/api/public-order',
+      body: {
+        subdomain: 'storea',
+        websiteId: WEBSITE_A_ID,
+        customerName: 'Nadia Rahman',
+        customerPhone: '01711112222',
+        shippingAddress: 'Banani',
+        city: 'Dhaka',
+        deliveryMethod: 'Inside Dhaka',
+        paymentMethod: 'bKash',
+        paymentMethodId: 'pm-bkash-manual',
+        paymentReference: 'TRX33221100',
+        items: [{ productId: PRODUCT_A_ID, quantity: 1 }],
+        checkoutAttemptId: 'chk-test-owner-fallback-store',
+      },
+    });
+    assert.equal(ownerFallbackOrder.statusCode, 201);
+    assert.equal(ownerFallbackOrder.body.order.total, 1575);
+
+    // 5l. DB lookup failure on stores returns safe generic 502 STORE_LOOKUP_FAILED without leaking DB internals
+    dbState.websites[WEBSITE_A_ID].store_id = origStoreAId;
+    dbState.forceStoreLookupError = true;
+    const dbFailureOrder = await invokeApiHandler(publicOrderHandler, {
+      method: 'POST',
+      url: '/api/public-order',
+      body: {
+        subdomain: 'storea',
+        websiteId: WEBSITE_A_ID,
+        customerName: 'Nadia Rahman',
+        customerPhone: '01711112222',
+        shippingAddress: 'Banani',
+        city: 'Dhaka',
+        deliveryMethod: 'Inside Dhaka',
+        paymentMethod: 'bKash',
+        paymentMethodId: 'pm-bkash-manual',
+        paymentReference: 'TRX11223344',
+        items: [{ productId: PRODUCT_A_ID, quantity: 1 }],
+        checkoutAttemptId: 'chk-test-store-db-failure',
+      },
+    });
+    dbState.forceStoreLookupError = false;
+    assert.equal(dbFailureOrder.statusCode, 502);
+    assert.equal(dbFailureOrder.body.code, 'STORE_LOOKUP_FAILED');
+    assert.equal(
+      dbFailureOrder.body.error,
+      'Unable to verify linked merchant store right now. Please try again.'
+    );
+    assert.ok(!JSON.stringify(dbFailureOrder.body).includes('57014'));
+    assert.ok(!JSON.stringify(dbFailureOrder.body).includes('service-role-test'));
+
+    console.log('✓ Test 5 Passed: Dynamic checkout payment allowlists, TrxID requirements, anti-tamper totals, & store verification verified');
   } finally {
     globalThis.fetch = origFetch;
   }

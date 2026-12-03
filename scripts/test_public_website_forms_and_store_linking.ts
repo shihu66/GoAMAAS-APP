@@ -221,46 +221,66 @@ function createPgliteRestFetchBridge(db: PGlite, options: { failNextInquiryInser
       }
     }
 
+    const selectRaw = parsed.searchParams.get('select');
+    const selectColsSql =
+      selectRaw && selectRaw !== '*'
+        ? selectRaw
+            .split(',')
+            .map((c) => c.trim())
+            .filter((c) => /^[a-z_][a-z0-9_]*$/i.test(c))
+            .join(', ') || '*'
+        : '*';
+
     const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
 
-    if (method === 'GET') {
-      const q = `SELECT * FROM public.${table} ${whereSql} ${orderClause} ${limitClause}`;
-      const res = await db.query(q, params);
-      return new Response(JSON.stringify(res.rows), { status: 200 });
-    }
-
-    if (method === 'POST') {
-      if (table === 'support_tickets' && options.failNextInquiryInsert) {
-        options.failNextInquiryInsert = false;
-        return new Response(JSON.stringify({ message: 'Simulated DB insert failure' }), { status: 500 });
+    try {
+      if (method === 'GET') {
+        const q = `SELECT ${selectColsSql} FROM public.${table} ${whereSql} ${orderClause} ${limitClause}`;
+        const res = await db.query(q, params);
+        return new Response(JSON.stringify(res.rows), { status: 200 });
       }
-      const rowsInput = Array.isArray(bodyObj) ? bodyObj : [bodyObj];
-      const inserted: any[] = [];
-      for (const item of rowsInput) {
-        const cols = Object.keys(item);
-        const vals = cols.map((c) => {
-          const v = item[c];
-          if (v !== null && typeof v === 'object') return JSON.stringify(v);
-          return v;
+
+      if (method === 'POST') {
+        if (table === 'support_tickets' && options.failNextInquiryInsert) {
+          options.failNextInquiryInsert = false;
+          return new Response(JSON.stringify({ message: 'Simulated DB insert failure' }), { status: 500 });
+        }
+        const rowsInput = Array.isArray(bodyObj) ? bodyObj : [bodyObj];
+        const inserted: any[] = [];
+        for (const item of rowsInput) {
+          const cols = Object.keys(item);
+          const vals = cols.map((c) => {
+            const v = item[c];
+            if (v !== null && typeof v === 'object') return JSON.stringify(v);
+            return v;
+          });
+          const ph = cols.map((_, idx) => `$${idx + 1}`);
+          const q = `INSERT INTO public.${table} (${cols.join(', ')}) VALUES (${ph.join(', ')}) RETURNING *`;
+          const res = await db.query(q, vals);
+          inserted.push(...res.rows);
+        }
+        return new Response(JSON.stringify(inserted), { status: 201 });
+      }
+
+      if (method === 'PATCH') {
+        const cols = Object.keys(bodyObj);
+        const setParts = cols.map((c) => {
+          const v = bodyObj[c];
+          params.push(v !== null && typeof v === 'object' ? JSON.stringify(v) : v);
+          return `${c} = $${params.length}`;
         });
-        const ph = cols.map((_, idx) => `$${idx + 1}`);
-        const q = `INSERT INTO public.${table} (${cols.join(', ')}) VALUES (${ph.join(', ')}) RETURNING *`;
-        const res = await db.query(q, vals);
-        inserted.push(...res.rows);
+        const q = `UPDATE public.${table} SET ${setParts.join(', ')} ${whereSql} RETURNING *`;
+        const res = await db.query(q, params);
+        return new Response(JSON.stringify(res.rows), { status: 200 });
       }
-      return new Response(JSON.stringify(inserted), { status: 201 });
-    }
-
-    if (method === 'PATCH') {
-      const cols = Object.keys(bodyObj);
-      const setParts = cols.map((c) => {
-        const v = bodyObj[c];
-        params.push(v !== null && typeof v === 'object' ? JSON.stringify(v) : v);
-        return `${c} = $${params.length}`;
-      });
-      const q = `UPDATE public.${table} SET ${setParts.join(', ')} ${whereSql} RETURNING *`;
-      const res = await db.query(q, params);
-      return new Response(JSON.stringify(res.rows), { status: 200 });
+    } catch (err: any) {
+      return new Response(
+        JSON.stringify({
+          code: String(err?.code || '42703'),
+          message: String(err?.message || 'Database query error'),
+        }),
+        { status: 400, headers: { 'content-type': 'application/json' } }
+      );
     }
 
     return new Response(JSON.stringify({ error: `Unsupported method ${method}` }), { status: 405 });

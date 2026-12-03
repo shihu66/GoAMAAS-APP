@@ -130,6 +130,36 @@ function isValidCustomerPaymentRefApi(raw?: string | null): boolean {
   return /^[A-Z0-9][A-Z0-9\-_/.# ]*[A-Z0-9]$/.test(normalized);
 }
 
+async function extractSafeDbDiag(resp: Response): Promise<{
+  httpStatus: number;
+  dbErrorCode: string | null;
+  dbMessage: string | null;
+}> {
+  let dbErrorCode: string | null = null;
+  let dbMessage: string | null = null;
+  try {
+    const raw = await resp.text();
+    if (raw) {
+      const parsed = JSON.parse(raw) as { code?: unknown; message?: unknown };
+      if (parsed && typeof parsed === 'object') {
+        if (typeof parsed.code === 'string' && parsed.code.trim()) {
+          dbErrorCode = parsed.code.trim().slice(0, 64);
+        }
+        if (typeof parsed.message === 'string' && parsed.message.trim()) {
+          dbMessage = parsed.message.trim().slice(0, 180);
+        }
+      }
+    }
+  } catch {
+    // Ignore non-JSON error payloads
+  }
+  return {
+    httpStatus: resp.status,
+    dbErrorCode,
+    dbMessage,
+  };
+}
+
 function sendJson(res: ServerResponse, statusCode: number, payload: Record<string, unknown>) {
   const isOk = payload.ok === true || payload.success === true;
   const normalized: Record<string, unknown> = {
@@ -712,6 +742,14 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
       { method: 'GET', headers: adminHeaders }
     );
     if (!siteLookupResp.ok) {
+      const diag = await extractSafeDbDiag(siteLookupResp);
+      console.error('[public-order] Website lookup failed:', {
+        code: 'WEBSITE_LOOKUP_FAILED',
+        operation: 'subscribed_websites_lookup_eq',
+        websiteFound: false,
+        storeFound: false,
+        ...diag,
+      });
       sendJson(res, 502, {
         ok: false,
         code: 'WEBSITE_LOOKUP_FAILED',
@@ -727,6 +765,14 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
         { method: 'GET', headers: adminHeaders }
       );
       if (!siteLookupResp.ok) {
+        const diag = await extractSafeDbDiag(siteLookupResp);
+        console.error('[public-order] Website lookup failed:', {
+          code: 'WEBSITE_LOOKUP_FAILED',
+          operation: 'subscribed_websites_lookup_ilike',
+          websiteFound: false,
+          storeFound: false,
+          ...diag,
+        });
         sendJson(res, 502, {
           ok: false,
           code: 'WEBSITE_LOOKUP_FAILED',
@@ -778,10 +824,20 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
 
         if (UUID_REGEX.test(candidateStoreId)) {
           const verifyStoreResp = await fetch(
-            `${supabaseUrl}/rest/v1/stores?id=eq.${encodeURIComponent(candidateStoreId)}&select=id,owner_id,name,phone,address,logo_url&limit=1`,
+            `${supabaseUrl}/rest/v1/stores?id=eq.${encodeURIComponent(candidateStoreId)}&select=id,owner_id,name,phone,address&limit=1`,
             { method: 'GET', headers: adminHeaders }
           );
           if (!verifyStoreResp.ok) {
+            const diag = await extractSafeDbDiag(verifyStoreResp);
+            console.error('[public-order] Linked store verification query failed:', {
+              code: 'STORE_LOOKUP_FAILED',
+              operation: 'stores_lookup_by_id',
+              websiteFound: true,
+              storeFound: false,
+              websiteId,
+              candidateStoreId,
+              ...diag,
+            });
             sendJson(res, 502, {
               ok: false,
               code: 'STORE_LOOKUP_FAILED',
@@ -792,6 +848,14 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
           const matchedStores = (await verifyStoreResp.json()) as any[];
           const matched = Array.isArray(matchedStores) ? matchedStores[0] : null;
           if (!matched || !UUID_REGEX.test(String(matched.id || '').trim())) {
+            console.warn('[public-order] Linked store record not found:', {
+              code: 'STORE_NOT_LINKED',
+              operation: 'stores_lookup_by_id',
+              websiteFound: true,
+              storeFound: false,
+              websiteId,
+              candidateStoreId,
+            });
             sendJson(res, 422, {
               ok: false,
               code: 'STORE_NOT_LINKED',
@@ -807,6 +871,16 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
               { method: 'GET', headers: adminHeaders }
             );
             if (!memberResp.ok) {
+              const diag = await extractSafeDbDiag(memberResp);
+              console.error('[public-order] Store membership verification failed:', {
+                code: 'STORE_LOOKUP_FAILED',
+                operation: 'store_members_verify_link',
+                websiteFound: true,
+                storeFound: true,
+                websiteId,
+                candidateStoreId,
+                ...diag,
+              });
               sendJson(res, 502, {
                 ok: false,
                 code: 'STORE_LOOKUP_FAILED',
@@ -816,6 +890,14 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
             }
             const members = (await memberResp.json()) as any[];
             if (!Array.isArray(members) || members.length === 0) {
+              console.warn('[public-order] Store ownership mismatch rejected:', {
+                code: 'STORE_OWNERSHIP_MISMATCH',
+                operation: 'store_ownership_check',
+                websiteFound: true,
+                storeFound: true,
+                websiteId,
+                candidateStoreId,
+              });
               sendJson(res, 403, {
                 ok: false,
                 code: 'STORE_OWNERSHIP_MISMATCH',
@@ -829,10 +911,19 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
           resolvedStoreRow = matched;
         } else {
           const ownerStoreResp = await fetch(
-            `${supabaseUrl}/rest/v1/stores?owner_id=eq.${encodeURIComponent(siteOwnerUserId)}&order=created_at.asc&limit=2&select=id,owner_id,name,phone,address,logo_url`,
+            `${supabaseUrl}/rest/v1/stores?owner_id=eq.${encodeURIComponent(siteOwnerUserId)}&order=created_at.asc&limit=2&select=id,owner_id,name,phone,address`,
             { method: 'GET', headers: adminHeaders }
           );
           if (!ownerStoreResp.ok) {
+            const diag = await extractSafeDbDiag(ownerStoreResp);
+            console.error('[public-order] Owner store fallback lookup failed:', {
+              code: 'STORE_LOOKUP_FAILED',
+              operation: 'stores_lookup_by_owner',
+              websiteFound: true,
+              storeFound: false,
+              websiteId,
+              ...diag,
+            });
             sendJson(res, 502, {
               ok: false,
               code: 'STORE_LOOKUP_FAILED',
@@ -851,6 +942,13 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
             resolvedStoreRow = eligibleStores[0];
             storeId = String(eligibleStores[0].id).trim();
           } else if (eligibleStores.length > 1) {
+            console.warn('[public-order] Ambiguous merchant stores without explicit store_id:', {
+              code: 'STORE_LINK_AMBIGUOUS',
+              operation: 'stores_lookup_by_owner',
+              websiteFound: true,
+              storeFound: true,
+              websiteId,
+            });
             sendJson(res, 422, {
               ok: false,
               code: 'STORE_LINK_AMBIGUOUS',
@@ -863,6 +961,15 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
               { method: 'GET', headers: adminHeaders }
             );
             if (!memberStoresResp.ok) {
+              const diag = await extractSafeDbDiag(memberStoresResp);
+              console.error('[public-order] Member stores fallback lookup failed:', {
+                code: 'STORE_LOOKUP_FAILED',
+                operation: 'store_members_lookup_by_user',
+                websiteFound: true,
+                storeFound: false,
+                websiteId,
+                ...diag,
+              });
               sendJson(res, 502, {
                 ok: false,
                 code: 'STORE_LOOKUP_FAILED',
@@ -881,6 +988,13 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
             if (uniqueMemberStores.length === 1) {
               storeId = uniqueMemberStores[0];
             } else if (uniqueMemberStores.length > 1) {
+              console.warn('[public-order] Ambiguous member stores without explicit store_id:', {
+                code: 'STORE_LINK_AMBIGUOUS',
+                operation: 'store_members_lookup_by_user',
+                websiteFound: true,
+                storeFound: true,
+                websiteId,
+              });
               sendJson(res, 422, {
                 ok: false,
                 code: 'STORE_LINK_AMBIGUOUS',
@@ -894,6 +1008,13 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
     }
 
     if (!UUID_REGEX.test(storeId) || !UUID_REGEX.test(websiteId)) {
+      console.warn('[public-order] Missing verified storeId or websiteId linkage:', {
+        code: 'STORE_NOT_LINKED',
+        operation: 'store_linkage_validation',
+        websiteFound: Boolean(siteRow),
+        storeFound: UUID_REGEX.test(storeId),
+        websiteId: UUID_REGEX.test(websiteId) ? websiteId : null,
+      });
       sendJson(res, 422, {
         ok: false,
         code: 'STORE_NOT_LINKED',
@@ -1398,7 +1519,7 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
             resolvedStoreRow?.name ||
             ''
         ).trim() || `${subdomain.toUpperCase()} Store`,
-      logoUrl: String(cfg.logoUrl || site.logoUrl || resolvedStoreRow?.logo_url || '').trim() || undefined,
+      logoUrl: String(cfg.logoUrl || site.logoUrl || '').trim() || undefined,
       brandColor:
         String(cfgTheme.primaryColor || cfg.brandColor || site.brandColor || '#2563EB').trim() ||
         '#2563EB',
