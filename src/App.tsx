@@ -54,6 +54,7 @@ import { TeamSettingsPage } from './pages/dashboard/TeamSettingsPage';
 import { SupportPage } from './pages/dashboard/SupportPage';
 import { BlogPage } from './pages/dashboard/BlogPage';
 import { PaymentDeliverySettingsPage } from './pages/dashboard/PaymentDeliverySettingsPage';
+import { BusinessWorkspacePage } from './pages/dashboard/BusinessWorkspacePage';
 
 // Admin Pages (Isolated /admin Portal)
 import { AdminLoginPage } from './pages/admin/AdminLoginPage';
@@ -182,6 +183,8 @@ export default function App() {
             <Route path="website" element={<SubscribedWebsitePage />} />
             <Route path="blog" element={<BlogPage />} />
             <Route path="payment-delivery" element={<PaymentDeliverySettingsPage />} />
+            <Route path="workspace" element={<BusinessWorkspacePage />} />
+            <Route path="workspace/:section" element={<BusinessWorkspacePage />} />
             <Route path="billing" element={<BillingPage />} />
             <Route path="website-requests" element={<WebsiteRequestPage />} />
             <Route path="settings" element={<TeamSettingsPage />} />

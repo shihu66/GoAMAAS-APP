@@ -3,13 +3,24 @@ import { useNavigate, Link } from 'react-router-dom';
 import { useApp } from '../../context/AppContext';
 import { useLanguage, usePageSeo } from '../../context/LanguageContext';
 import {
+  AIRecommendedBusinessConfig,
+  BusinessAddonId,
+  PublicBusinessWorkspaceConfig,
   SubscribedWebsite,
   WebsiteProductItem,
   WebsiteThemeSettings,
 } from '../../types';
 import { WebsitePreviewRenderer } from '../../components/website/WebsitePreviewRenderer';
 import { ManualPaymentModal } from '../../components/payment/ManualPaymentModal';
+import { AIBusinessSetupPanel } from '../../components/onboarding/AIBusinessSetupPanel';
+import { DynamicCategorySetupStep } from '../../components/onboarding/DynamicCategorySetupStep';
 import { CATEGORY_SPECS, THEME_PALETTES, CategorySpec } from '../../data/websiteBuilderConfig';
+import {
+  BUSINESS_CAPABILITY_REGISTRY,
+  buildRecommendedSectionsForNiche,
+  createDefaultBusinessWorkspace,
+  normalizeBusinessNiche,
+} from '../../data/businessCapabilities';
 import { isPlatformAdminAccountEmail } from '../../lib/paymentWorkflow';
 import {
   ALLOWED_WEBSITE_ASSET_MIMES,
@@ -47,6 +58,7 @@ const GROUP_FILTER_KEYS = [
   'Property & Construction',
   'Health & Personal Care',
   'Professional Services',
+  'Flexible Categories',
 ] as const;
 
 export const CreateWebsitePage: React.FC = () => {
@@ -129,13 +141,16 @@ export const CreateWebsitePage: React.FC = () => {
   const [buttonStyle, setButtonStyle] = useState<NonNullable<WebsiteThemeSettings['buttonStyle']>>('rounded');
   const [heroLayout, setHeroLayout] = useState<NonNullable<WebsiteThemeSettings['heroLayout']>>('split');
 
-  // Website Content Modules (Products only, Blog only, or Products + Blog)
+  // Website Content Modules (Products/Primary catalog only, Blog only, or Primary + Blog)
   const [contentMode, setContentMode] = useState<'products_and_blog' | 'products_only' | 'blog_only'>('products_and_blog');
+  const [businessWorkspace, setBusinessWorkspace] = useState<PublicBusinessWorkspaceConfig>(() =>
+    createDefaultBusinessWorkspace(CATEGORY_SPECS[0].id)
+  );
   const [blogTitle, setBlogTitle] = useState('');
   const [blogDescription, setBlogDescription] = useState('Stories, styling tips, and official announcements.');
   const [blogCoverImageUrl, setBlogCoverImageUrl] = useState('');
   const [initialBlogPostTitle, setInitialBlogPostTitle] = useState('Welcome to Our Official Website');
-  const [initialBlogPostContent, setInitialBlogPostContent] = useState('We are delighted to launch our official website! Explore our collections, read our latest updates, and get in touch.');
+  const [initialBlogPostContent, setInitialBlogPostContent] = useState('We are delighted to launch our official website! Explore our offerings, read our latest updates, and get in touch.');
 
   useEffect(() => {
     if (activeStore?.name && !businessName) {
@@ -223,14 +238,23 @@ export const CreateWebsitePage: React.FC = () => {
     shortDesc: selectedCategory.shortDesc,
     itemTypeLabel: selectedCategory.itemTypeLabel,
   };
+  const selectedCapabilityDef =
+    BUSINESS_CAPABILITY_REGISTRY[normalizeBusinessNiche(selectedCategory.id)];
+  const showStoreProductsEditor =
+    contentMode !== 'blog_only' &&
+    (selectedCapabilityDef.usesEcommerceProductsPrimary ||
+      (businessWorkspace.enabledAddons || []).includes('online_store'));
 
   // Update defaults when category changes
   const handleSelectCategory = (cat: CategorySpec) => {
+    const cap = BUSINESS_CAPABILITY_REGISTRY[normalizeBusinessNiche(cat.id)];
     setSelectedCategory(cat);
-    if (!headline || headline === 'Premium Quality & Exceptional Service') {
-      setHeadline(`Welcome to Our Official ${cat.label} Storefront`);
-    }
-    setHeroCtaText(cat.primaryCtaOptions[0] || 'Contact Us');
+    const displayBiz = businessName.trim() || cat.label;
+    setHeadline(cap.defaultHeadlineTemplate(displayBiz));
+    setSubheadline(cap.defaultSubheadline);
+    setAboutText(cap.defaultAboutTemplate(displayBiz));
+    setHeroCtaText(cap.primaryCtaDefault || cat.primaryCtaOptions[0] || 'Contact Us');
+    setBusinessWorkspace(createDefaultBusinessWorkspace(cat.id));
     setItems([
       {
         id: '1',
@@ -242,13 +266,40 @@ export const CreateWebsitePage: React.FC = () => {
       },
       {
         id: '2',
-        name: cat.defaultItems[1]?.name || 'Popular Service',
+        name: cat.defaultItems[1]?.name || 'Popular Offering',
         price: cat.defaultItems[1]?.price || '৳2,500',
         description: cat.defaultItems[1]?.description || 'Recommended customer choice.',
         category: cat.label,
         isVisible: true,
       },
     ]);
+    setStep(2);
+  };
+
+  const handleApplyAIRecommendation = (rec: AIRecommendedBusinessConfig) => {
+    const matchedCat =
+      CATEGORY_SPECS.find((c) => c.id === rec.recommendedNiche) || CATEGORY_SPECS[0];
+    setSelectedCategory(matchedCat);
+    if (rec.headline) setHeadline(rec.headline);
+    if (rec.subheadline) setSubheadline(rec.subheadline);
+    setBusinessWorkspace(createDefaultBusinessWorkspace(matchedCat.id, undefined, rec));
+    if (rec.starterItems?.length) {
+      setItems(
+        rec.starterItems.map((it, idx) => ({
+          id: `ai-item-${idx + 1}`,
+          name: it.name,
+          price: it.price > 0 ? `৳${it.price.toLocaleString()}` : '৳1,500',
+          priceNumeric: it.price > 0 ? it.price : undefined,
+          description: it.description,
+          category: it.category || matchedCat.label,
+          isVisible: true,
+        }))
+      );
+    }
+    setContentMode(
+      rec.recommendedAddons.includes('blog') ? 'products_and_blog' : 'products_only'
+    );
+    showToast(`Applied AI blueprint for ${matchedCat.label}. Review details below.`, 'success');
     setStep(2);
   };
 
@@ -473,6 +524,31 @@ export const CreateWebsitePage: React.FC = () => {
     ...(instagramUrl.trim() ? { instagram: instagramUrl.trim() } : {}),
   };
 
+  const resolvedDraftAddons: BusinessAddonId[] = Array.from(
+    new Set([
+      ...(businessWorkspace.enabledAddons || []),
+      ...(contentMode !== 'products_only' ? (['blog'] as BusinessAddonId[]) : []),
+    ])
+  ).filter((a) => (contentMode === 'products_only' ? a !== 'blog' : true));
+
+  const resolvedWorkspaceForSave: PublicBusinessWorkspaceConfig = {
+    ...businessWorkspace,
+    primaryModule: selectedCapabilityDef.primaryModule,
+    enabledAddons: resolvedDraftAddons,
+  };
+
+  const resolvedBlogConfigDraft =
+    contentMode === 'blog_only' || contentMode === 'products_and_blog'
+      ? {
+          enabled: true,
+          title: blogTitle.trim() || `${businessName || 'Business'} Blog`,
+          description: blogDescription.trim(),
+          coverImageUrl: blogCoverImageUrl.trim() || undefined,
+        }
+      : { enabled: false };
+
+  const recommendedDraftSections = buildRecommendedSectionsForNiche(selectedCategory.id);
+
   // Construct draft website object for real-time Desktop & Mobile preview
   const draftSite: Partial<SubscribedWebsite> = {
     businessName: businessName || 'Your Business Name',
@@ -494,75 +570,32 @@ export const CreateWebsitePage: React.FC = () => {
     whatsappNumber: whatsappNumber.trim(),
     address: address.trim(),
     socialLinks: cleanSocialLinks,
-    servicesOrProducts: contentMode === 'blog_only' ? [] : items,
-    sections:
-      contentMode === 'blog_only'
+    servicesOrProducts: showStoreProductsEditor ? items : [],
+    sections: recommendedDraftSections,
+    businessWorkspace: resolvedWorkspaceForSave,
+    themeSettings,
+    blogConfig: resolvedBlogConfigDraft,
+    blogPosts:
+      (contentMode === 'blog_only' || contentMode === 'products_and_blog') &&
+      initialBlogPostTitle.trim()
         ? [
             {
-              id: 'sec-hero',
-              type: 'hero',
-              title: headline,
-              subtitle: subheadline,
-              enabled: true,
-              order: 0,
-            },
-            {
-              id: 'sec-about',
-              type: 'about',
-              title: 'About Our Business',
-              content: aboutText,
-              enabled: Boolean(aboutText.trim()),
-              order: 1,
-            },
-            {
-              id: 'sec-products',
-              type: 'products',
-              title: 'Featured Products & Offerings',
-              enabled: false,
-              order: 2,
-            },
-            {
-              id: 'sec-blog',
-              type: 'blog',
-              title: blogTitle.trim() || `${businessName || 'Business'} Blog`,
-              subtitle: blogDescription.trim(),
-              imageUrl: blogCoverImageUrl.trim() || undefined,
-              enabled: true,
-              order: 3,
-            },
-            {
-              id: 'sec-contact',
-              type: 'contact',
-              title: 'Get in Touch',
-              enabled: true,
-              order: 4,
+              id: 'preview-post-welcome',
+              websiteId: '',
+              title: initialBlogPostTitle.trim(),
+              slug: slugifyBlogTitle(initialBlogPostTitle.trim()),
+              excerpt: initialBlogPostContent.trim().slice(0, 150),
+              content: initialBlogPostContent.trim(),
+              coverImageUrl: blogCoverImageUrl.trim() || undefined,
+              category: 'Welcome',
+              status: 'published',
+              authorName: businessName || 'Editor',
+              publishedAt: new Date().toISOString(),
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
             },
           ]
-        : undefined,
-    themeSettings,
-    blogConfig: (contentMode === 'blog_only' || contentMode === 'products_and_blog') ? {
-      enabled: true,
-      title: blogTitle.trim() || `${businessName || 'Business'} Blog`,
-      description: blogDescription.trim(),
-      coverImageUrl: blogCoverImageUrl.trim() || undefined,
-    } : { enabled: false },
-    blogPosts: (contentMode === 'blog_only' || contentMode === 'products_and_blog') && initialBlogPostTitle.trim() ? [
-      {
-        id: 'preview-post-welcome',
-        websiteId: '',
-        title: initialBlogPostTitle.trim(),
-        slug: slugifyBlogTitle(initialBlogPostTitle.trim()),
-        excerpt: initialBlogPostContent.trim().slice(0, 150),
-        content: initialBlogPostContent.trim(),
-        coverImageUrl: blogCoverImageUrl.trim() || undefined,
-        category: 'Welcome',
-        status: 'published',
-        authorName: businessName || 'Editor',
-        publishedAt: new Date().toISOString(),
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-      }
-    ] : [],
+        : [],
     planName: 'GoAMAAS Website',
     monthlyFee: websiteSubscriptionPlan.priceMonthly,
     subscriptionStatus: 'active',
@@ -594,7 +627,7 @@ export const CreateWebsitePage: React.FC = () => {
       return;
     }
 
-    if (contentMode !== 'blog_only') {
+    if (showStoreProductsEditor) {
       for (let i = 0; i < items.length; i++) {
         if (!items[i].name.trim()) {
           showToast(cw.toasts.itemNeedsName(i + 1), 'warning');
@@ -643,8 +676,9 @@ export const CreateWebsitePage: React.FC = () => {
           headline: headline.trim(),
           subheadline: subheadline.trim(),
           aboutText: aboutText.trim(),
-          servicesOrProducts: contentMode === 'blog_only' ? [] : items,
+          servicesOrProducts: showStoreProductsEditor ? items : [],
           sections: draftSite.sections,
+          businessWorkspace: resolvedWorkspaceForSave,
           socialLinks: cleanSocialLinks,
           themeSettings,
           blogConfig: resolvedBlogConfig,
@@ -654,12 +688,12 @@ export const CreateWebsitePage: React.FC = () => {
           return;
         }
 
-        // Keep public.products rows in sync if the user returned to Step 3 to edit offerings
+        // Keep public.products rows in sync only when primary commerce / online store add-on is enabled
         const existingSiteProducts = products
           .filter((p) => p.websiteId === createdSiteId)
           .slice()
           .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
-        const validItems = contentMode === 'blog_only' ? [] : items.filter((it) => it.name?.trim());
+        const validItems = showStoreProductsEditor ? items.filter((it) => it.name?.trim()) : [];
 
         for (let idx = 0; idx < validItems.length; idx++) {
           const item = validItems[idx];
@@ -739,17 +773,13 @@ export const CreateWebsitePage: React.FC = () => {
         headline: headline.trim(),
         subheadline: subheadline.trim(),
         aboutText: aboutText.trim(),
-        servicesOrProducts: contentMode === 'blog_only' ? [] : items,
+        servicesOrProducts: showStoreProductsEditor ? items : [],
         sections: draftSite.sections,
+        businessWorkspace: resolvedWorkspaceForSave,
         whatsappNumber: whatsappNumber.trim(),
         socialLinks: cleanSocialLinks,
         themeSettings,
-        blogConfig: (contentMode === 'blog_only' || contentMode === 'products_and_blog') ? {
-          enabled: true,
-          title: blogTitle.trim() || `${businessName.trim()} Blog`,
-          description: blogDescription.trim(),
-          coverImageUrl: blogCoverImageUrl.trim() || undefined,
-        } : { enabled: false },
+        blogConfig: resolvedBlogConfig,
         blogPosts: (contentMode === 'blog_only' || contentMode === 'products_and_blog') && initialBlogPostTitle.trim() ? [
           {
             id: `init-post-${Date.now()}`,
@@ -905,6 +935,11 @@ export const CreateWebsitePage: React.FC = () => {
                 {cw.step1.subtitle}
               </p>
             </div>
+
+            <AIBusinessSetupPanel
+              businessName={businessName}
+              onApplyRecommendation={handleApplyAIRecommendation}
+            />
 
             <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-4">
               <div className="relative w-full lg:w-80 shrink-0">
@@ -1292,13 +1327,15 @@ export const CreateWebsitePage: React.FC = () => {
                   }`}
                 >
                   <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-slate-900 dark:text-white">Products + Blog</span>
-                    <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-blue-100 dark:bg-blue-900/50 text-blue-700 dark:text-blue-300 font-semibold">
-                      Popular
+                    <span className="text-xs font-bold text-slate-900 dark:text-white">
+                      {selectedCapabilityDef.itemPluralLabel} + Blog
+                    </span>
+                    <span className="text-[10px] font-semibold text-blue-600 dark:text-blue-400">
+                      Recommended
                     </span>
                   </div>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-                    Storefront product catalog with an integrated blog & news section.
+                    Full {localizedSelectedCat.label} tools with an integrated blog &amp; news section.
                   </p>
                 </button>
 
@@ -1311,9 +1348,11 @@ export const CreateWebsitePage: React.FC = () => {
                       : 'bg-white/60 dark:bg-slate-900/60 border-slate-200 dark:border-slate-800 hover:border-slate-300'
                   }`}
                 >
-                  <div className="text-xs font-bold text-slate-900 dark:text-white">Products Only</div>
+                  <div className="text-xs font-bold text-slate-900 dark:text-white">
+                    {selectedCapabilityDef.itemPluralLabel} Only
+                  </div>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-                    Direct e-commerce and product catalog showcase only.
+                    Focused {localizedSelectedCat.label} showcase and customer actions only.
                   </p>
                 </button>
 
@@ -1333,6 +1372,14 @@ export const CreateWebsitePage: React.FC = () => {
                 </button>
               </div>
             </div>
+
+            {contentMode !== 'blog_only' && (
+              <DynamicCategorySetupStep
+                niche={selectedCategory.id}
+                workspace={businessWorkspace}
+                onChange={setBusinessWorkspace}
+              />
+            )}
 
             {/* Optional Blog Configuration Card */}
             {(contentMode === 'products_and_blog' || contentMode === 'blog_only') && (
@@ -1440,11 +1487,11 @@ export const CreateWebsitePage: React.FC = () => {
 
             {contentMode === 'blog_only' && (
               <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-400 text-center">
-                Products section is disabled for Blog-Only mode. Visitors will see your Hero, About, Blog, and Contact sections.
+                Catalog section is disabled for Blog-Only mode. Visitors will see your Hero, About, Blog, and Contact sections.
               </div>
             )}
 
-            {contentMode !== 'blog_only' && (
+            {showStoreProductsEditor && (
               <div className="space-y-4">
                 {items.map((item, idx) => (
                 <div

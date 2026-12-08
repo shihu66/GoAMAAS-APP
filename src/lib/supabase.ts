@@ -57,6 +57,7 @@ import {
   DEFAULT_MERCHANT_DELIVERY_SETTINGS,
   sanitizeCheckoutSettingsForPublic,
 } from './checkoutSettings';
+import { sanitizePublicBusinessWorkspace } from '../data/businessCapabilities';
 
 export const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -3505,12 +3506,14 @@ export function sanitizeWebsiteConfigForInsert(rawConfig: Record<string, any> | 
   const restrictedSet = new Set<string>(SUBSCRIBED_WEBSITES_RESTRICTED_INSERT_COLUMNS);
   const cleaned: Record<string, any> = {};
   for (const [key, value] of Object.entries(rawConfig)) {
-    if (restrictedSet.has(key)) continue;
+    if (restrictedSet.has(key) || key === '__privateWorkspace') continue;
     if (value !== undefined) {
       cleaned[key] =
         key === 'checkoutSettings' && value && typeof value === 'object'
           ? sanitizeCheckoutSettingsForPublic(value as MerchantCheckoutSettings)
-          : value;
+          : key === 'businessWorkspace' && value && typeof value === 'object'
+            ? sanitizePublicBusinessWorkspace(value)
+            : value;
     }
   }
   return embedPublicStorefrontMetaInConfig(cleaned);
@@ -3650,6 +3653,9 @@ export function mapDatabaseRowToSubscribedWebsite(row: any): SubscribedWebsite {
       config.checkoutSettings && typeof config.checkoutSettings === 'object'
         ? sanitizeCheckoutSettingsForPublic(config.checkoutSettings as MerchantCheckoutSettings)
         : storefrontMeta.checkoutSettings,
+    businessWorkspace: sanitizePublicBusinessWorkspace(
+      config.businessWorkspace || storefrontMeta.businessWorkspace
+    ),
     hasUnpublishedDraft: hasDraft,
     draftConfig: hasDraft ? draftRaw : undefined,
     planName: row.plan_tier || 'GoAMAAS Website',
@@ -4278,6 +4284,11 @@ export async function updateClientWebsiteInDb(
         ? sanitizeCheckoutSettingsForPublic(updates.checkoutSettings)
         : undefined;
 
+    const sanitizedBusinessWorkspacePatch =
+      updates.businessWorkspace !== undefined && updates.businessWorkspace !== null
+        ? sanitizePublicBusinessWorkspace(updates.businessWorkspace)
+        : undefined;
+
     const currentConfig = (current?.config as Record<string, any>) || {};
     const configPatch: Record<string, any> = {
       ...(updates.businessName !== undefined && { businessName: updates.businessName }),
@@ -4314,6 +4325,9 @@ export async function updateClientWebsiteInDb(
       ...(updates.blogConfig !== undefined && { blogConfig: updates.blogConfig }),
       ...(updates.blogPosts !== undefined && { blogPosts: updates.blogPosts }),
       ...(sanitizedCheckoutSettings !== undefined && { checkoutSettings: sanitizedCheckoutSettings }),
+      ...(sanitizedBusinessWorkspacePatch !== undefined && {
+        businessWorkspace: sanitizedBusinessWorkspacePatch,
+      }),
     };
 
     const isCurrentlyLive = current.deployment_status === 'live';

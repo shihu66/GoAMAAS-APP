@@ -12,6 +12,10 @@ import publicInquiryHandler from './api/public-inquiry.ts';
 import customerPortalHandler from './api/customer-portal.ts';
 import adminWebsiteActionHandler from './api/admin-website-action.ts';
 import adminDiagnosticHandler from './api/admin-diagnostic.ts';
+import merchantPaymentSettingsHandler from './api/merchant-payment-settings.ts';
+import businessWorkspaceHandler from './api/business-workspace.ts';
+import publicBusinessActionHandler from './api/public-business-action.ts';
+import aiBusinessConfigHandler from './api/ai-business-config.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -130,6 +134,9 @@ export default defineConfig(({ mode }) => {
   // Server-only environment hydration for /api/* handlers (NEVER injected into Vite define / client bundle)
   if (!process.env.SUPABASE_SERVICE_ROLE_KEY && (env.SUPABASE_SERVICE_ROLE_KEY || localServiceRoleKey)) {
     process.env.SUPABASE_SERVICE_ROLE_KEY = (env.SUPABASE_SERVICE_ROLE_KEY || localServiceRoleKey).trim();
+  }
+  if (!process.env.GEMINI_API_KEY && env.GEMINI_API_KEY) {
+    process.env.GEMINI_API_KEY = env.GEMINI_API_KEY.trim();
   }
 
   // Strictly resolve configured public client credentials:
@@ -276,6 +283,46 @@ export default defineConfig(({ mode }) => {
                 error: 'Server error handling admin diagnostic.',
               })
             );
+          }
+          return;
+        }
+        if (pathname === '/api/merchant-payment-settings') {
+          try {
+            await merchantPaymentSettingsHandler(req, res);
+          } catch {
+            res.statusCode = 500;
+            res.setHeader('Content-Type', 'application/json');
+            res.end(JSON.stringify({ ok: false, error: 'Server error handling merchant payment settings.' }));
+          }
+          return;
+        }
+        if (pathname === '/api/business-workspace') {
+          try {
+            await businessWorkspaceHandler(req, res);
+          } catch {
+            res.statusCode = 500;
+            res.setHeader('Content-Type', 'application/json');
+            res.end(JSON.stringify({ ok: false, error: 'Server error handling business workspace request.' }));
+          }
+          return;
+        }
+        if (pathname === '/api/public-business-action') {
+          try {
+            await publicBusinessActionHandler(req, res);
+          } catch {
+            res.statusCode = 500;
+            res.setHeader('Content-Type', 'application/json');
+            res.end(JSON.stringify({ ok: false, error: 'Server error handling public storefront submission.' }));
+          }
+          return;
+        }
+        if (pathname === '/api/ai-business-config') {
+          try {
+            await aiBusinessConfigHandler(req, res);
+          } catch {
+            res.statusCode = 500;
+            res.setHeader('Content-Type', 'application/json');
+            res.end(JSON.stringify({ ok: false, error: 'Server error running AI business setup.' }));
           }
           return;
         }

@@ -429,14 +429,37 @@ export type BusinessNiche =
   | 'cafe'
   | 'ecommerce'
   | 'fashion'
+  | 'grocery'
+  | 'electronics'
   | 'gym'
   | 'salon'
-  | 'clinic'
+  | 'education'
   | 'real_estate'
+  | 'hotel'
+  | 'clinic'
   | 'architecture'
   | 'agency'
   | 'portfolio'
+  | 'automotive'
   | 'other';
+
+export type BusinessModuleId =
+  | 'commerce'
+  | 'restaurant'
+  | 'booking'
+  | 'education'
+  | 'real_estate'
+  | 'hospitality'
+  | 'healthcare'
+  | 'services'
+  | 'automotive'
+  | 'general';
+
+export type BusinessAddonId =
+  | 'blog'
+  | 'online_store'
+  | 'appointments'
+  | 'custom_builder';
 
 export interface WebsiteResourceUsage {
   pagesCount: number;
@@ -455,6 +478,20 @@ export type WebsiteSectionType =
   | 'about'
   | 'highlights'
   | 'products'
+  | 'menu'
+  | 'reservations'
+  | 'services'
+  | 'staff'
+  | 'courses'
+  | 'batches'
+  | 'properties'
+  | 'agents'
+  | 'rooms'
+  | 'doctors'
+  | 'projects'
+  | 'vehicles'
+  | 'booking_form'
+  | 'custom_section'
   | 'testimonials'
   | 'faq'
   | 'contact'
@@ -610,6 +647,7 @@ export interface WebsiteEditableFields {
   blogConfig?: WebsiteBlogConfig;
   blogPosts?: WebsiteBlogPost[];
   checkoutSettings?: MerchantCheckoutSettings;
+  businessWorkspace?: PublicBusinessWorkspaceConfig;
 }
 
 export interface SubscribedWebsite {
@@ -659,6 +697,7 @@ export interface SubscribedWebsite {
   blogConfig?: WebsiteBlogConfig;
   blogPosts?: WebsiteBlogPost[];
   checkoutSettings?: MerchantCheckoutSettings;
+  businessWorkspace?: PublicBusinessWorkspaceConfig;
   hasUnpublishedDraft?: boolean;
   draftConfig?: WebsiteEditableFields;
   planName: string; // 'GoAMAAS Website'
@@ -723,6 +762,7 @@ export interface CreateSubscribedWebsiteInput {
   blogConfig?: WebsiteBlogConfig;
   blogPosts?: WebsiteBlogPost[];
   checkoutSettings?: MerchantCheckoutSettings;
+  businessWorkspace?: PublicBusinessWorkspaceConfig;
 }
 
 export interface WebsiteSubscriptionPlanConfig {
@@ -1042,3 +1082,438 @@ export type WebsiteBlogPostDraftInput = Omit<WebsiteBlogPost, 'id' | 'createdAt'
 // Blog type aliases for convenience and backwards compatibility
 export type BlogPost = WebsiteBlogPost;
 export type BlogSettings = WebsiteBlogConfig;
+
+// ==============================================================================
+// Multi-Business Platform Architecture & Module Data Models
+// ==============================================================================
+
+export interface CustomFieldDefinition {
+  id: string;
+  key: string;
+  label: string;
+  type: 'text' | 'number' | 'select' | 'date' | 'boolean' | 'textarea';
+  options?: string[];
+  required?: boolean;
+  appliesTo?: 'setup' | 'booking_form' | 'item';
+  placeholder?: string;
+  defaultValue?: string;
+}
+
+export interface BusinessReviewHighlight {
+  id: string;
+  author: string;
+  rating: number;
+  comment: string;
+  dateLabel?: string;
+  itemName?: string;
+}
+
+// --- Restaurant & Food Business ---
+export interface RestaurantMenuVariant {
+  id: string;
+  name: string;
+  priceDelta: number;
+}
+
+export interface RestaurantMenuItem {
+  id: string;
+  name: string;
+  category: string;
+  price: number;
+  description?: string;
+  imageUrl?: string;
+  dietaryTags?: Array<'veg' | 'vegan' | 'halal' | 'spicy' | 'gluten_free' | 'chef_special' | 'bestseller'>;
+  prepTimeMinutes?: number;
+  available: boolean;
+  variants?: RestaurantMenuVariant[];
+  addons?: RestaurantMenuVariant[];
+}
+
+export interface TableReservationRecord {
+  id: string;
+  websiteId: string;
+  storeId?: string;
+  customerName: string;
+  customerPhone: string;
+  customerEmail?: string;
+  partySize: number;
+  reservationDate: string;
+  reservationTime: string;
+  tablePreference?: string;
+  specialNotes?: string;
+  status: 'pending' | 'confirmed' | 'seated' | 'completed' | 'cancelled';
+  createdAt: string;
+}
+
+export interface KitchenOrderRecord {
+  id: string;
+  websiteId: string;
+  storeId?: string;
+  orderNumber: string;
+  customerName: string;
+  customerPhone: string;
+  fulfillmentType: 'delivery' | 'pickup' | 'dine_in';
+  tableNumber?: string;
+  deliveryAddress?: string;
+  items: Array<{
+    menuItemId: string;
+    name: string;
+    quantity: number;
+    unitPrice: number;
+    variantName?: string;
+    addons?: string[];
+  }>;
+  totalAmount: number;
+  status: 'received' | 'preparing' | 'ready' | 'dispatched' | 'served' | 'cancelled';
+  paymentStatus: 'pending' | 'paid';
+  notes?: string;
+  createdAt: string;
+}
+
+// --- Salon, Beauty, Clinic, Automotive & Booking ---
+export interface ServiceOfferingItem {
+  id: string;
+  name: string;
+  category?: string;
+  durationMinutes: number;
+  price: number;
+  description?: string;
+  imageUrl?: string;
+  available: boolean;
+  assignedStaffIds?: string[];
+}
+
+export interface StaffProfileItem {
+  id: string;
+  name: string;
+  roleTitle: string;
+  specialty?: string;
+  workingDays?: string[];
+  workingHours?: string;
+  bio?: string;
+  avatarUrl?: string;
+  available: boolean;
+}
+
+export interface AppointmentBookingRecord {
+  id: string;
+  websiteId: string;
+  storeId?: string;
+  referenceCode: string;
+  customerName: string;
+  customerPhone: string;
+  customerEmail?: string;
+  serviceId?: string;
+  serviceName: string;
+  staffId?: string;
+  staffName?: string;
+  appointmentDate: string;
+  appointmentTime: string;
+  durationMinutes?: number;
+  priceAmount?: number;
+  notes?: string;
+  vehicleModel?: string;
+  status: 'pending' | 'confirmed' | 'in_progress' | 'completed' | 'cancelled' | 'no_show';
+  paymentStatus: 'pending' | 'paid';
+  createdAt: string;
+}
+
+// --- Education & Coaching ---
+export interface CourseProgramItem {
+  id: string;
+  title: string;
+  category?: string;
+  durationLabel: string;
+  feeAmount: number;
+  syllabusSummary?: string;
+  instructorName?: string;
+  mode: 'in_person' | 'online' | 'hybrid';
+  imageUrl?: string;
+  available: boolean;
+}
+
+export interface CourseBatchSchedule {
+  id: string;
+  courseId: string;
+  courseTitle: string;
+  batchName: string;
+  scheduleLabel: string;
+  startDate: string;
+  seatsTotal: number;
+  seatsEnrolled: number;
+  instructorName?: string;
+  status: 'open' | 'ongoing' | 'full' | 'completed';
+}
+
+export interface StudentEnrollmentRecord {
+  id: string;
+  websiteId: string;
+  storeId?: string;
+  studentCode: string;
+  studentName: string;
+  phone: string;
+  email?: string;
+  guardianPhone?: string;
+  courseId?: string;
+  courseTitle: string;
+  batchId?: string;
+  batchName?: string;
+  enrollmentStatus: 'pending' | 'active' | 'completed' | 'withdrawn';
+  feeTotal: number;
+  feePaid: number;
+  feeStatus: 'unpaid' | 'partial' | 'paid';
+  notes?: string;
+  createdAt: string;
+}
+
+export interface AttendanceLogRecord {
+  id: string;
+  websiteId: string;
+  batchId: string;
+  batchName: string;
+  sessionDate: string;
+  records: Array<{
+    studentId: string;
+    studentName: string;
+    status: 'present' | 'absent' | 'late';
+  }>;
+  createdAt: string;
+}
+
+// --- Real Estate ---
+export interface PropertyListingItem {
+  id: string;
+  title: string;
+  listingType: 'sale' | 'rent';
+  propertyType: 'apartment' | 'house' | 'commercial' | 'land' | 'villa' | 'duplex';
+  price: number;
+  priceLabel?: string;
+  location: string;
+  areaSqft?: number;
+  bedrooms?: number;
+  bathrooms?: number;
+  description?: string;
+  imageUrl?: string;
+  agentId?: string;
+  agentName?: string;
+  status: 'available' | 'reserved' | 'sold' | 'rented';
+  featured?: boolean;
+}
+
+export interface RealEstateAgentItem {
+  id: string;
+  name: string;
+  title: string;
+  specialty?: string;
+  publicContactLabel?: string;
+  bio?: string;
+  avatarUrl?: string;
+  activeListingsCount?: number;
+}
+
+export interface SiteVisitRecord {
+  id: string;
+  websiteId: string;
+  storeId?: string;
+  visitorName: string;
+  visitorPhone: string;
+  visitorEmail?: string;
+  propertyId?: string;
+  propertyTitle: string;
+  preferredDate: string;
+  preferredTime: string;
+  agentName?: string;
+  notes?: string;
+  status: 'requested' | 'scheduled' | 'visited' | 'closed' | 'cancelled';
+  createdAt: string;
+}
+
+// --- Hotel & Accommodation ---
+export interface HotelRoomItem {
+  id: string;
+  name: string;
+  roomType: string;
+  nightlyRate: number;
+  maxGuests: number;
+  bedConfig?: string;
+  amenities: string[];
+  description?: string;
+  imageUrl?: string;
+  totalUnits: number;
+  available: boolean;
+}
+
+export interface HotelReservationRecord {
+  id: string;
+  websiteId: string;
+  storeId?: string;
+  bookingCode: string;
+  guestName: string;
+  guestPhone: string;
+  guestEmail?: string;
+  roomId?: string;
+  roomName: string;
+  checkInDate: string;
+  checkOutDate: string;
+  guestsCount: number;
+  totalAmount: number;
+  specialRequests?: string;
+  status: 'pending' | 'confirmed' | 'checked_in' | 'checked_out' | 'cancelled';
+  paymentStatus: 'pending' | 'paid';
+  createdAt: string;
+}
+
+// --- Professional Services & Agencies ---
+export interface AgencyProjectItem {
+  id: string;
+  title: string;
+  clientCategory?: string;
+  summary?: string;
+  deliverables?: string[];
+  imageUrl?: string;
+  status: 'proposal' | 'in_progress' | 'review' | 'completed';
+}
+
+// --- Automotive & Repair ---
+export interface VehicleRepairJobRecord {
+  id: string;
+  websiteId: string;
+  storeId?: string;
+  jobNumber: string;
+  customerName: string;
+  customerPhone: string;
+  vehicleMakeModel: string;
+  plateNumber?: string;
+  serviceRequested: string;
+  technicianName?: string;
+  estimatedCost: number;
+  scheduledDate: string;
+  status: 'checked_in' | 'inspecting' | 'in_repair' | 'ready' | 'delivered' | 'cancelled';
+  paymentStatus: 'pending' | 'paid';
+  notes?: string;
+  createdAt: string;
+}
+
+// --- Custom Business Builder & Public Submission Envelope ---
+export interface CustomBusinessSectionBlock {
+  id: string;
+  title: string;
+  subtitle?: string;
+  layout: 'grid' | 'list' | 'highlight';
+  items: Array<{
+    id: string;
+    title: string;
+    subtitle?: string;
+    meta?: string;
+    description?: string;
+    imageUrl?: string;
+  }>;
+}
+
+export interface CustomWorkflowSubmissionRecord {
+  id: string;
+  websiteId: string;
+  storeId?: string;
+  submissionType: string;
+  customerName: string;
+  customerPhone: string;
+  customerEmail?: string;
+  summaryTitle: string;
+  fields: Record<string, string>;
+  status: 'new' | 'in_review' | 'approved' | 'completed' | 'archived';
+  createdAt: string;
+}
+
+/**
+ * Public-safe business module configuration stored in subscribed_websites.config.businessWorkspace.
+ * Strictly contains storefront-visible catalogs, schedules, staff bios, and setup metadata (NO private customer PII).
+ */
+export interface PublicBusinessWorkspaceConfig {
+  primaryModule: BusinessModuleId;
+  enabledModules: BusinessModuleId[];
+  enabledAddons: BusinessAddonId[];
+  categorySettings: Record<string, string>;
+  customFields: CustomFieldDefinition[];
+  customBookingTitle?: string;
+  customBookingSubmitLabel?: string;
+  reviews?: BusinessReviewHighlight[];
+  menuItems?: RestaurantMenuItem[];
+  serviceOfferings?: ServiceOfferingItem[];
+  staffProfiles?: StaffProfileItem[];
+  courses?: CourseProgramItem[];
+  batches?: CourseBatchSchedule[];
+  properties?: PropertyListingItem[];
+  agents?: RealEstateAgentItem[];
+  hotelRooms?: HotelRoomItem[];
+  agencyProjects?: AgencyProjectItem[];
+  vehicleTypesSupported?: string[];
+  customSections?: CustomBusinessSectionBlock[];
+  aiSummary?: string;
+  updatedAt?: string;
+}
+
+/**
+ * Merchant-private operational workspace records (NEVER included in resolve-tenant or public responses).
+ */
+export type BusinessRecordKind =
+  | 'table_reservation'
+  | 'kitchen_order'
+  | 'appointment'
+  | 'student_enrollment'
+  | 'attendance_log'
+  | 'site_visit'
+  | 'hotel_reservation'
+  | 'repair_job'
+  | 'custom_submission';
+
+export interface BusinessOperationalRecord {
+  id: string;
+  websiteId: string;
+  storeId: string;
+  recordType: BusinessRecordKind;
+  status: string;
+  customerName?: string;
+  customerPhone?: string;
+  customerEmail?: string;
+  title: string;
+  scheduledAt?: string;
+  amount?: number;
+  paymentStatus?: 'pending' | 'partial' | 'paid' | 'not_required';
+  payload: Record<string, any>;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface AIRecommendedBusinessConfig {
+  detectedCategory: BusinessNiche;
+  recommendedNiche: BusinessNiche;
+  primaryModule: BusinessModuleId;
+  recommendedModules: BusinessModuleId[];
+  recommendedAddons: BusinessAddonId[];
+  headline: string;
+  subheadline: string;
+  reasoning: string;
+  recommendedSections: WebsiteSectionType[];
+  suggestedSections: Array<{
+    type: WebsiteSectionType;
+    title: string;
+    subtitle?: string;
+    enabled: boolean;
+  }>;
+  suggestedDashboardTools: string[];
+  suggestedCustomFields: CustomFieldDefinition[];
+  suggestedWorkflows: string[];
+  categorySettings: Record<string, string>;
+  starterHeadline: string;
+  starterSubheadline: string;
+  starterCtaText: string;
+  starterItems: Array<{
+    name: string;
+    price: number;
+    description: string;
+    category?: string;
+    durationMinutes?: number;
+  }>;
+  rationale: string;
+}
+

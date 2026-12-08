@@ -6,6 +6,10 @@ import { isWebsiteTrulyLive } from '../../lib/paymentWorkflow';
 import { ThemeSelector } from '../ui/ThemeSelector';
 import { StatusBadge } from '../ui/StatusBadge';
 import {
+  CapabilityNavItem,
+  resolveBusinessCapabilities,
+} from '../../data/businessCapabilities';
+import {
   LayoutDashboard,
   Package,
   ShoppingCart,
@@ -33,8 +37,37 @@ import {
   ArrowUpRight,
   BookOpen,
   Wallet,
+  UtensilsCrossed,
+  CalendarCheck,
+  GraduationCap,
+  Building2,
+  BedDouble,
+  Wrench,
+  Briefcase,
+  SlidersHorizontal,
+  Newspaper,
 } from 'lucide-react';
 import { ToastContainer } from '../ui/Toast';
+
+const CAPABILITY_ICON_MAP: Record<CapabilityNavItem['iconName'], React.ComponentType<{ className?: string }>> = {
+  LayoutDashboard,
+  Globe: Globe2,
+  Package,
+  ShoppingCart,
+  Boxes,
+  UtensilsCrossed,
+  CalendarCheck,
+  GraduationCap,
+  Building2,
+  BedDouble,
+  Wrench,
+  Briefcase,
+  Users,
+  BarChart3,
+  Newspaper,
+  SlidersHorizontal,
+  Wallet,
+};
 
 export const DashboardLayout: React.FC = () => {
   const {
@@ -111,49 +144,62 @@ export const DashboardLayout: React.FC = () => {
 
   const websiteIsLive = connectedWebsite ? isWebsiteTrulyLive(connectedWebsite) : false;
 
-  const primaryNavItems = useMemo(
+  const businessCaps = useMemo(
+    () => resolveBusinessCapabilities(connectedWebsite, activeStore),
+    [connectedWebsite, activeStore]
+  );
+
+  const localizeNavLabel = (item: CapabilityNavItem): string => {
+    if (item.id === 'overview') return navText.overview;
+    if (item.id === 'website') return navText.myWebsite;
+    if (item.id === 'products' && businessCaps.commerceSpecialization === 'standard') return navText.products;
+    if (item.id === 'orders') return navText.orders;
+    if (item.id === 'customers' && businessCaps.primaryModule === 'commerce') return navText.customers;
+    if (item.id === 'inventory') return navText.inventory;
+    if (item.id === 'analytics') return navText.analytics;
+    if (item.id === 'blog') return navText.blog;
+    return item.label;
+  };
+
+  const primaryNavItems = useMemo(() => {
+    return businessCaps.navItems.map((item) => ({
+      label: localizeNavLabel(item),
+      path: item.to === '/dashboard/website' ? '/dashboard/subscribed-website' : item.to,
+      icon: CAPABILITY_ICON_MAP[item.iconName] || LayoutDashboard,
+      count:
+        item.id === 'orders' && pendingOrderCount > 0
+          ? pendingOrderCount
+          : undefined,
+    }));
+  }, [businessCaps, navText, pendingOrderCount]);
+
+  const accountNavItems = useMemo(
     () => [
-      { label: navText.overview, path: '/dashboard', icon: LayoutDashboard },
-      { label: navText.myWebsite, path: '/dashboard/subscribed-website', icon: Globe2 },
-      { label: navText.products, path: '/dashboard/products', icon: Package },
-      {
-        label: navText.orders,
-        path: '/dashboard/orders',
-        icon: ShoppingCart,
-        count: pendingOrderCount > 0 ? pendingOrderCount : undefined,
-      },
-      { label: navText.customers, path: '/dashboard/customers', icon: Users },
       {
         label: navText.support,
         path: '/dashboard/support',
         icon: HelpCircle,
         count: openTicketsCount > 0 ? openTicketsCount : undefined,
       },
-      { label: navText.inventory, path: '/dashboard/inventory', icon: Boxes },
-      { label: navText.analytics, path: '/dashboard/analytics', icon: BarChart3 },
-    ],
-    [navText, pendingOrderCount, openTicketsCount]
-  );
-
-  const accountNavItems = useMemo(
-    () => [
-      { label: navText.paymentDelivery, path: '/dashboard/payment-delivery', icon: Wallet },
       { label: navText.settings, path: '/dashboard/settings', icon: Settings },
       { label: navText.billing, path: '/dashboard/billing', icon: CreditCard },
     ],
-    [navText]
+    [navText, openTicketsCount]
   );
 
-  const extraToolItems = useMemo(
-    () => [
-      { label: navText.blog, path: '/dashboard/blog', icon: BookOpen },
+  const extraToolItems = useMemo(() => {
+    const items = [
+      { label: 'Modules & Add-ons', path: '/dashboard/workspace/builder', icon: SlidersHorizontal },
       { label: navText.landingPages, path: '/dashboard/landing-pages', icon: Layers },
       { label: navText.automations, path: '/dashboard/automations', icon: Bot },
       { label: navText.webRequests, path: '/dashboard/website-requests', icon: Sparkles },
       { label: navText.buildWebsiteCta, path: '/create-website', icon: Globe2 },
-    ],
-    [navText]
-  );
+    ];
+    if (!businessCaps.showBlogNav) {
+      items.unshift({ label: navText.blog, path: '/dashboard/blog', icon: BookOpen });
+    }
+    return items;
+  }, [navText, businessCaps.showBlogNav]);
 
   const allNavItems = useMemo(
     () => [...primaryNavItems, ...accountNavItems, ...extraToolItems],
@@ -288,7 +334,9 @@ export const DashboardLayout: React.FC = () => {
                         {activeStore.name}
                       </p>
                       <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                        {activeStore.category || 'Merchant Store'}
+                        {connectedWebsite
+                          ? businessCaps.definition.label
+                          : activeStore.category || 'Merchant Store'}
                       </p>
                     </div>
                   </div>
@@ -841,23 +889,15 @@ export const DashboardLayout: React.FC = () => {
         aria-label="Mobile quick navigation"
         className="md:hidden fixed bottom-0 inset-x-0 z-40 h-16 bg-white/95 dark:bg-[#111827]/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 grid grid-cols-5 px-1"
       >
-        {[
-          { label: navText.overview, path: '/dashboard', icon: LayoutDashboard },
-          { label: navText.myWebsite, path: '/dashboard/subscribed-website', icon: Globe2 },
-          { label: navText.products, path: '/dashboard/products', icon: Package },
-          {
-            label: navText.orders,
-            path: '/dashboard/orders',
-            icon: ShoppingCart,
-            count: pendingOrderCount > 0 ? pendingOrderCount : undefined,
-          },
-        ].map((item) => {
-          const active = isActive(item.path);
-          const Icon = item.icon;
+        {businessCaps.mobilePrimaryTabs.slice(0, 4).map((item) => {
+          const itemPath = item.to === '/dashboard/website' ? '/dashboard/subscribed-website' : item.to;
+          const active = isActive(itemPath);
+          const Icon = CAPABILITY_ICON_MAP[item.iconName] || LayoutDashboard;
+          const badgeCount = item.id === 'orders' && pendingOrderCount > 0 ? pendingOrderCount : undefined;
           return (
             <Link
-              key={item.path}
-              to={item.path}
+              key={item.id}
+              to={itemPath}
               className={`relative flex flex-col items-center justify-center gap-0.5 min-h-[44px] rounded-xl text-[11px] font-medium transition-colors ${
                 active
                   ? 'text-blue-600 dark:text-blue-400'
@@ -865,10 +905,10 @@ export const DashboardLayout: React.FC = () => {
               }`}
             >
               <Icon className="w-4 h-4" />
-              <span className="truncate max-w-[64px]">{item.label}</span>
-              {item.count !== undefined && (
+              <span className="truncate max-w-[64px]">{localizeNavLabel(item)}</span>
+              {badgeCount !== undefined && (
                 <span className="absolute top-1.5 right-3 min-w-[16px] h-4 px-1 rounded-full bg-amber-500 text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
-                  {item.count}
+                  {badgeCount}
                 </span>
               )}
             </Link>

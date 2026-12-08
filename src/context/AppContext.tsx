@@ -72,6 +72,12 @@ import {
   NAGAD_DEFAULT_ADMIN_INSTRUCTIONS,
 } from '../data/paymentGatewaysConfig';
 import {
+  BUSINESS_CAPABILITY_REGISTRY,
+  createDefaultBusinessWorkspace,
+  normalizeBusinessNiche,
+  sanitizePublicBusinessWorkspace,
+} from '../data/businessCapabilities';
+import {
   BLOG_SUBSCRIPTION_REQUIRED_MESSAGE,
   THIRTY_DAYS_MS,
   evaluateWebsiteBlogSubscriptionAccess,
@@ -3485,10 +3491,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       resolvedStoreId = data.storeId || activeStore?.id || 'store-1';
     }
 
+    const resolvedNiche = normalizeBusinessNiche(data.niche);
+    const capabilityDef = BUSINESS_CAPABILITY_REGISTRY[resolvedNiche];
+    const resolvedBusinessWorkspace = sanitizePublicBusinessWorkspace(
+      data.businessWorkspace || createDefaultBusinessWorkspace(resolvedNiche)
+    );
+    const shouldSeedEcommerceProducts =
+      capabilityDef.usesEcommerceProductsPrimary ||
+      Boolean(resolvedBusinessWorkspace?.enabledAddons?.includes('online_store'));
+
     const websiteConfig: Record<string, any> = {
       headline: data.headline,
       subheadline: data.subheadline,
-      heroCtaText: data.heroCtaText || 'Contact Us',
+      heroCtaText: data.heroCtaText || capabilityDef.primaryCtaDefault || 'Contact Us',
       heroCtaLink: data.heroCtaLink || '',
       secondaryCtaText: data.secondaryCtaText || '',
       secondaryCtaLink: data.secondaryCtaLink || '',
@@ -3512,9 +3527,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       customDomain: data.customDomain || '',
       ownerName: data.ownerName || user?.name || 'Store Owner',
       email: data.email || '',
-      nicheLabel: data.nicheLabel || data.templateName || 'Business Storefront',
+      nicheLabel: data.nicheLabel || data.templateName || capabilityDef.label || 'Business Storefront',
       templateId: data.templateId || 'tpl-modern-business',
       templateName: data.templateName || 'Modern Executive',
+      ...(resolvedBusinessWorkspace ? { businessWorkspace: resolvedBusinessWorkspace } : {}),
       ...(data.blogConfig !== undefined ? { blogConfig: data.blogConfig } : {}),
       ...(data.blogPosts !== undefined
         ? { blogPosts: data.blogPosts.filter((p) => p && p.status === 'published') }
@@ -3545,11 +3561,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       newSite = dbSite;
 
-      // Persist initial website products into public.products linked to the inserted website & store
+      // Persist initial website products into public.products ONLY when category uses commerce inventory or online_store add-on
       const targetStoreId =
         newSite.storeId && UUID_REGEX.test(newSite.storeId) ? newSite.storeId : resolvedStoreId;
 
       if (
+        shouldSeedEcommerceProducts &&
         targetStoreId &&
         UUID_REGEX.test(targetStoreId) &&
         Array.isArray(data.servicesOrProducts) &&

@@ -14,7 +14,17 @@ import {
   WebsiteCustomLink,
   WebsiteProductItem,
   WebsiteBlogConfig,
+  BusinessAddonId,
+  PublicBusinessWorkspaceConfig,
 } from '../../types';
+import {
+  BUSINESS_CAPABILITY_REGISTRY,
+  buildRecommendedSectionsForNiche,
+  createDefaultBusinessWorkspace,
+  normalizeBusinessNiche,
+  resolveBusinessCapabilities,
+  sanitizePublicBusinessWorkspace,
+} from '../../data/businessCapabilities';
 import { WebsitePreviewRenderer } from '../../components/website/WebsitePreviewRenderer';
 import { TemplateSelectorModal } from '../../components/website/TemplateSelectorModal';
 import { CuratedWebsiteTemplate } from '../../data/websiteTemplates';
@@ -159,12 +169,33 @@ const SECTION_TYPE_LABELS: Record<WebsiteSectionType, string> = {
   about: 'About Story',
   highlights: 'Key Highlights',
   products: 'Product Showcase',
+  menu: 'Menu & Dishes',
+  reservations: 'Table Reservations',
+  services: 'Services & Packages',
+  staff: 'Staff & Team Roster',
+  courses: 'Courses & Programs',
+  batches: 'Batch Schedules',
+  properties: 'Property Listings',
+  agents: 'Property Advisors',
+  rooms: 'Rooms & Suites',
+  doctors: 'Doctors & Chamber Hours',
+  projects: 'Portfolio Projects',
+  vehicles: 'Supported Vehicles & Diagnostics',
+  booking_form: 'Online Booking & Request Form',
+  custom_section: 'Custom Showcase Block',
   blog: 'Blog & Articles',
   testimonials: 'Customer Testimonials',
   faq: 'FAQ Accordion',
   contact: 'Contact & Details',
   location: 'Google Maps & Location',
 };
+
+const MODULE_ADDON_OPTIONS: Array<{ id: BusinessAddonId; label: string; desc: string }> = [
+  { id: 'blog', label: 'Blog & Articles', desc: 'Publish articles and guides on your storefront.' },
+  { id: 'online_store', label: 'Online Store & Cart', desc: 'Add physical products, shopping bag, and checkout.' },
+  { id: 'appointments', label: 'Appointments & Booking Form', desc: 'Collect scheduled appointment or booking requests.' },
+  { id: 'custom_builder', label: 'Custom Fields & Sections', desc: 'Add custom blocks and tailored intake fields.' },
+];
 
 export const SubscribedWebsitePage: React.FC = () => {
   const navigate = useNavigate();
@@ -302,6 +333,9 @@ export const SubscribedWebsitePage: React.FC = () => {
     description: '',
     coverImageUrl: '',
   });
+  const [editBusinessWorkspace, setEditBusinessWorkspace] = useState<PublicBusinessWorkspaceConfig>(() =>
+    createDefaultBusinessWorkspace('ecommerce')
+  );
   const [updateRequestText, setUpdateRequestText] = useState('');
 
   // Hydrate editor from activeWebsite (preferring staged draftConfig when hasUnpublishedDraft is true)
@@ -397,8 +431,9 @@ export const SubscribedWebsitePage: React.FC = () => {
       (draft?.servicesOrProducts ?? site.servicesOrProducts ?? []).map((item) => ({ ...item }))
     );
     const srcBlogConfig = draft?.blogConfig ?? site.blogConfig;
+    const resolvedBlogEnabled = srcBlogConfig?.enabled ?? true;
     setEditBlogConfig({
-      enabled: srcBlogConfig?.enabled ?? true,
+      enabled: resolvedBlogEnabled,
       ...(srcBlogConfig?.enabled === false && srcBlogConfig?.explicitlyDisabled
         ? { explicitlyDisabled: true }
         : {}),
@@ -406,6 +441,23 @@ export const SubscribedWebsitePage: React.FC = () => {
       description: srcBlogConfig?.description || 'Stories, tips, and updates for our customers.',
       coverImageUrl: srcBlogConfig?.coverImageUrl || '',
     });
+
+    const normalizedNiche = normalizeBusinessNiche(site.niche || activeStore?.category || 'ecommerce');
+    const resolvedSiteCaps = resolveBusinessCapabilities(site, activeStore);
+    const srcWorkspace = draft?.businessWorkspace ?? site.businessWorkspace;
+    const mergedWorkspace: PublicBusinessWorkspaceConfig = srcWorkspace
+      ? {
+          ...createDefaultBusinessWorkspace(normalizedNiche),
+          ...srcWorkspace,
+          enabledAddons: Array.from(
+            new Set<BusinessAddonId>([
+              ...(srcWorkspace.enabledAddons ?? resolvedSiteCaps.workspace.enabledAddons ?? []),
+              ...(resolvedBlogEnabled ? (['blog'] as BusinessAddonId[]) : []),
+            ])
+          ),
+        }
+      : resolvedSiteCaps.workspace;
+    setEditBusinessWorkspace(mergedWorkspace);
     setIsDirty(false);
   };
 
@@ -593,6 +645,13 @@ export const SubscribedWebsitePage: React.FC = () => {
         primaryColor: editBrandColor,
       },
       servicesOrProducts: unifiedWebsiteProducts,
+      businessWorkspace: sanitizePublicBusinessWorkspace({
+        ...editBusinessWorkspace,
+        enabledAddons: editBlogConfig.enabled
+          ? Array.from(new Set([...(editBusinessWorkspace.enabledAddons || []), 'blog']))
+          : (editBusinessWorkspace.enabledAddons || []).filter((a) => a !== 'blog'),
+        updatedAt: new Date().toISOString(),
+      }),
       blogConfig: {
         enabled: editBlogConfig.enabled,
         ...(editBlogConfig.enabled === false && editBlogConfig.explicitlyDisabled
@@ -740,9 +799,103 @@ export const SubscribedWebsitePage: React.FC = () => {
     editSections,
     editThemeSettings,
     editBlogConfig,
+    editBusinessWorkspace,
     publishedWebsiteBlogPosts,
     unifiedWebsiteProducts,
   ]);
+
+  const editorCaps = useMemo(() => {
+    if (!activeWebsite) return resolveBusinessCapabilities(null, activeStore);
+    return resolveBusinessCapabilities(
+      {
+        ...activeWebsite,
+        niche: editNiche,
+        businessWorkspace: editBusinessWorkspace,
+        blogConfig: editBlogConfig,
+      },
+      activeStore
+    );
+  }, [activeWebsite, activeStore, editNiche, editBusinessWorkspace, editBlogConfig]);
+
+  const handleToggleEditorAddon = (addonId: BusinessAddonId) => {
+    const currentlyHas = (editBusinessWorkspace.enabledAddons || []).includes(addonId);
+    const nextAddons = currentlyHas
+      ? (editBusinessWorkspace.enabledAddons || []).filter((a) => a !== addonId)
+      : Array.from(new Set([...(editBusinessWorkspace.enabledAddons || []), addonId]));
+
+    setEditBusinessWorkspace((prev) => ({
+      ...prev,
+      enabledAddons: nextAddons,
+      updatedAt: new Date().toISOString(),
+    }));
+
+    if (addonId === 'blog') {
+      const nextEnabled = !currentlyHas;
+      setEditBlogConfig((prev) => ({
+        ...prev,
+        enabled: nextEnabled,
+        explicitlyDisabled: !nextEnabled,
+      }));
+    }
+
+    if (addonId === 'online_store') {
+      setEditSections((prev) => {
+        const hasProd = prev.some((s) => s.type === 'products');
+        if (!currentlyHas && !hasProd) {
+          return [
+            ...prev,
+            {
+              id: `sec-products-${Date.now()}`,
+              type: 'products',
+              title: 'Online Store Catalog',
+              subtitle: 'Order products directly with bag & checkout.',
+              enabled: true,
+              order: prev.length,
+            },
+          ];
+        }
+        return prev.map((s) =>
+          s.type === 'products' ? { ...s, enabled: !currentlyHas } : s
+        );
+      });
+    }
+
+    if (addonId === 'appointments') {
+      setEditSections((prev) => {
+        const hasBooking = prev.some((s) => s.type === 'booking_form' || s.type === 'reservations');
+        if (!currentlyHas && !hasBooking) {
+          return [
+            ...prev,
+            {
+              id: `sec-booking_form-${Date.now()}`,
+              type: 'booking_form',
+              title: 'Book Appointment / Request',
+              subtitle: 'Select a preferred time slot directly online.',
+              enabled: true,
+              order: prev.length,
+            },
+          ];
+        }
+        return prev;
+      });
+    }
+
+    markDirty();
+  };
+
+  const handleApplyIndustrySectionsPreset = () => {
+    const preset = buildRecommendedSectionsForNiche(editNiche);
+    setEditSections(
+      preset.map((s, idx) => ({
+        ...s,
+        order: idx,
+        ...(s.type === 'hero' ? { title: editHeadline || s.title, subtitle: editSubheadline || s.subtitle } : {}),
+        ...(s.type === 'about' ? { content: editAbout || s.content } : {}),
+      }))
+    );
+    markDirty();
+    showToast(`Applied ${editorCaps.definition.label} recommended section layout.`, 'info');
+  };
 
   const handleApplyCuratedTemplate = (tpl: CuratedWebsiteTemplate) => {
     setEditTemplateId(tpl.id);
@@ -1917,11 +2070,15 @@ export const SubscribedWebsitePage: React.FC = () => {
                 label: `Sections (${editSections.filter((s) => s.enabled).length})`,
                 icon: Layers,
               },
-              {
-                id: 'products',
-                label: `Product Showcase (${unifiedWebsiteProducts.length})`,
-                icon: ShoppingBag,
-              },
+              ...(editorCaps.showEcommerceNav || unifiedWebsiteProducts.length > 0
+                ? [
+                    {
+                      id: 'products',
+                      label: `Product Showcase (${unifiedWebsiteProducts.length})`,
+                      icon: ShoppingBag,
+                    },
+                  ]
+                : []),
               {
                 id: 'blog',
                 label: `Blog (${publishedWebsiteBlogPosts.length})`,
@@ -2711,37 +2868,74 @@ export const SubscribedWebsitePage: React.FC = () => {
             {/* TAB 2: WEBSITE SECTIONS (ADD, REMOVE, REORDER, CUSTOMIZE) */}
             {editorTab === 'sections' && (
               <div className="space-y-4">
-                <div>
-                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                    Page Sections &amp; Layout Order
-                  </h3>
-                  <p className="text-[11px] text-slate-500 mt-0.5">
-                    Reorder sections up or down, toggle visibility, or add Highlights, Testimonials, and FAQs.
-                  </p>
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                      Page Sections &amp; Layout Order
+                    </h3>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      Reorder sections up or down, toggle visibility, or add industry &amp; trust blocks.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleApplyIndustrySectionsPreset}
+                    className="px-2.5 py-1.5 rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 font-semibold text-[11px] whitespace-nowrap cursor-pointer shrink-0"
+                  >
+                    Reset to Industry Preset
+                  </button>
                 </div>
 
-                {/* Add Section Buttons */}
+                {!editorCaps.definition.usesEcommerceProductsPrimary && (
+                  <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-2">
+                    <span className="text-[11px] text-slate-600 dark:text-slate-300">
+                      Edit {editorCaps.definition.itemPluralLabel.toLowerCase()} &amp; schedule items in your workspace:
+                    </span>
+                    <Link
+                      to={editorCaps.primaryWorkspacePath}
+                      className="text-[11px] font-bold text-blue-600 dark:text-blue-400 hover:underline whitespace-nowrap shrink-0"
+                    >
+                      Manage {editorCaps.definition.itemPluralLabel} →
+                    </Link>
+                  </div>
+                )}
+
+                {/* Add Section Buttons (Category-Recommended + Universal Blocks) */}
                 <div className="flex flex-wrap gap-1.5">
-                  {(['highlights', 'testimonials', 'faq', 'banner', 'about', 'blog', 'location'] as WebsiteSectionType[]).map(
-                    (type) => (
-                      <button
-                        key={type}
-                        type="button"
-                        onClick={() => handleAddSection(type)}
-                        className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:border-blue-500 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-semibold text-[11px] inline-flex items-center gap-1 cursor-pointer"
-                      >
-                        <Plus className="w-3 h-3 text-blue-600" />
-                        <span>{SECTION_TYPE_LABELS[type]}</span>
-                      </button>
-                    )
-                  )}
+                  {Array.from(
+                    new Set<WebsiteSectionType>([
+                      ...editorCaps.definition.defaultSectionTypes.filter(
+                        (t) => t !== 'hero' && t !== 'contact'
+                      ),
+                      ...(editorCaps.enabledAddons.has('online_store') ? (['products'] as WebsiteSectionType[]) : []),
+                      ...(editorCaps.enabledAddons.has('appointments') ? (['booking_form'] as WebsiteSectionType[]) : []),
+                      ...(editorCaps.enabledAddons.has('custom_builder') ? (['custom_section'] as WebsiteSectionType[]) : []),
+                      'highlights',
+                      'testimonials',
+                      'faq',
+                      'banner',
+                      'about',
+                      'blog',
+                      'location',
+                    ])
+                  ).map((type) => (
+                    <button
+                      key={type}
+                      type="button"
+                      onClick={() => handleAddSection(type)}
+                      className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:border-blue-500 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-semibold text-[11px] inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Plus className="w-3 h-3 text-blue-600" />
+                      <span>{SECTION_TYPE_LABELS[type]}</span>
+                    </button>
+                  ))}
                 </div>
 
                 {/* Ordered Section List */}
                 <div className="space-y-2.5">
                   {editSections.map((sec, idx) => {
                     const isExpanded = expandedSectionId === sec.id;
-                    const canDelete = sec.type !== 'hero' && sec.type !== 'products';
+                    const canDelete = sec.type !== 'hero';
 
                     return (
                       <div
@@ -3410,7 +3604,15 @@ export const SubscribedWebsitePage: React.FC = () => {
                     <select
                       value={editNiche}
                       onChange={(e) => {
-                        setEditNiche(e.target.value as BusinessNiche);
+                        const nextNiche = normalizeBusinessNiche(e.target.value);
+                        const nextDef = BUSINESS_CAPABILITY_REGISTRY[nextNiche];
+                        setEditNiche(nextNiche);
+                        setEditBusinessWorkspace((prev) => ({
+                          ...createDefaultBusinessWorkspace(nextNiche),
+                          ...prev,
+                          primaryModule: nextDef.primaryModule,
+                          enabledModules: Array.from(new Set([nextDef.primaryModule, ...(nextDef.defaultEnabledModules || [])])),
+                        }));
                         markDirty();
                       }}
                       className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white"
@@ -3421,6 +3623,56 @@ export const SubscribedWebsitePage: React.FC = () => {
                         </option>
                       ))}
                     </select>
+                    <div className="mt-2 flex items-center justify-between gap-2 text-[11px] text-slate-500">
+                      <span>Primary workspace: <strong className="text-slate-700 dark:text-slate-300">{editorCaps.definition.label}</strong></span>
+                      {!editorCaps.definition.usesEcommerceProductsPrimary && (
+                        <Link
+                          to={editorCaps.primaryWorkspacePath}
+                          className="font-semibold text-blue-600 dark:text-blue-400 hover:underline whitespace-nowrap"
+                        >
+                          Open Workspace →
+                        </Link>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Composable Business Modules & Add-ons */}
+                <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <label className="block font-bold text-slate-900 dark:text-white text-xs uppercase tracking-wider">
+                      Composable Website Add-ons
+                    </label>
+                    <span className="text-[11px] text-slate-400">Multi-module</span>
+                  </div>
+                  <div className="space-y-2">
+                    {MODULE_ADDON_OPTIONS.map((opt) => {
+                      const isChecked =
+                        opt.id === 'blog'
+                          ? editBlogConfig.enabled
+                          : (editBusinessWorkspace.enabledAddons || []).includes(opt.id);
+                      return (
+                        <label
+                          key={opt.id}
+                          className="flex items-start gap-2.5 p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/50 cursor-pointer hover:border-blue-400 transition-colors"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            onChange={() => handleToggleEditorAddon(opt.id)}
+                            className="mt-0.5 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                          />
+                          <div className="min-w-0">
+                            <span className="block font-semibold text-slate-900 dark:text-white text-xs">
+                              {opt.label}
+                            </span>
+                            <span className="block text-[11px] text-slate-500 dark:text-slate-400">
+                              {opt.desc}
+                            </span>
+                          </div>
+                        </label>
+                      );
+                    })}
                   </div>
                 </div>
 
@@ -4594,11 +4846,20 @@ export const SubscribedWebsitePage: React.FC = () => {
 
         <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
           <div className="flex items-center justify-between text-xs text-slate-400">
-            <span>Catalog Products</span>
+            <span>{editorCaps.showEcommerceNav ? 'Catalog Products' : editorCaps.definition.itemPluralLabel}</span>
             <ShoppingBag className="w-3.5 h-3.5 text-emerald-500" />
           </div>
           <div className="mt-1.5 text-lg font-extrabold font-mono tabular-nums text-slate-900 dark:text-white">
-            {unifiedWebsiteProducts.filter((p) => p.isVisible !== false).length} visible
+            {editorCaps.showEcommerceNav
+              ? `${unifiedWebsiteProducts.filter((p) => p.isVisible !== false).length} visible`
+              : `${
+                  editBusinessWorkspace.menuItems?.length ||
+                  editBusinessWorkspace.serviceOfferings?.length ||
+                  editBusinessWorkspace.courses?.length ||
+                  editBusinessWorkspace.properties?.length ||
+                  editBusinessWorkspace.hotelRooms?.length ||
+                  0
+                } configured`}
           </div>
         </div>
 

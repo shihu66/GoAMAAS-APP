@@ -785,6 +785,18 @@ export interface TranslationDictionary {
       automations: string;
       webRequests: string;
       blog: string;
+      menuKitchen?: string;
+      reservations?: string;
+      appointments?: string;
+      servicesStaff?: string;
+      coursesBatches?: string;
+      studentsFees?: string;
+      properties?: string;
+      siteVisits?: string;
+      roomsBookings?: string;
+      repairJobs?: string;
+      projects?: string;
+      customBuilder?: string;
       more: string;
       mainGroup: string;
       workspaceGroup: string;
@@ -2070,10 +2082,22 @@ export const TRANSLATIONS: Record<Language, TranslationDictionary> = {
           shortDesc: 'Apparel collections, size highlights, and seasonal lookbooks.',
           itemTypeLabel: 'Apparel Items',
         },
+        grocery: {
+          label: 'Grocery & Supermarket',
+          groupLabel: 'Commerce',
+          shortDesc: 'Fresh daily produce, weight pricing, expiry alerts, and zone delivery.',
+          itemTypeLabel: 'Grocery Items',
+        },
+        electronics: {
+          label: 'Electronics & Gadgets',
+          groupLabel: 'Commerce',
+          shortDesc: 'Tech specifications, warranty periods, and gadget repair inquiries.',
+          itemTypeLabel: 'Devices',
+        },
         restaurant: {
           label: 'Restaurant & Dining',
           groupLabel: 'Food & Hospitality',
-          shortDesc: 'Digital menu, signature dishes, operating hours, and delivery orders.',
+          shortDesc: 'Digital menu, table reservations, live kitchen queue, and delivery.',
           itemTypeLabel: 'Menu Items',
         },
         cafe: {
@@ -2081,6 +2105,12 @@ export const TRANSLATIONS: Record<Language, TranslationDictionary> = {
           groupLabel: 'Food & Hospitality',
           shortDesc: 'Specialty coffee, fresh bakery items, and store location details.',
           itemTypeLabel: 'Menu Items',
+        },
+        hotel: {
+          label: 'Hotel & Accommodation',
+          groupLabel: 'Food & Hospitality',
+          shortDesc: 'Room categories, nightly rates, amenities, and check-in/out bookings.',
+          itemTypeLabel: 'Rooms & Suites',
         },
         real_estate: {
           label: 'Real Estate & Properties',
@@ -2095,16 +2125,16 @@ export const TRANSLATIONS: Record<Language, TranslationDictionary> = {
           itemTypeLabel: 'Projects',
         },
         clinic: {
-          label: 'Medical & Dental Clinic',
+          label: 'Healthcare & Clinics',
           groupLabel: 'Health & Care',
-          shortDesc: 'Clinical services, visiting hours, doctor profiles, and appointments.',
-          itemTypeLabel: 'Services',
+          shortDesc: 'Departments, doctor profiles, visiting hours, and appointment bookings.',
+          itemTypeLabel: 'Consultations',
         },
         salon: {
-          label: 'Beauty Salon & Wellness Spa',
+          label: 'Salon & Beauty',
           groupLabel: 'Health & Care',
-          shortDesc: 'Service packages, bridal makeovers, and appointment bookings.',
-          itemTypeLabel: 'Packages',
+          shortDesc: 'Service packages, stylist schedules, and appointment bookings.',
+          itemTypeLabel: 'Treatments',
         },
         gym: {
           label: 'Gym & Fitness Studio',
@@ -2112,11 +2142,23 @@ export const TRANSLATIONS: Record<Language, TranslationDictionary> = {
           shortDesc: 'Membership plans, personal training, and studio operating hours.',
           itemTypeLabel: 'Memberships',
         },
-        agency: {
-          label: 'Creative & Digital Agency',
+        education: {
+          label: 'Education & Coaching',
           groupLabel: 'Services',
-          shortDesc: 'Service offerings, brand & marketing solutions, and proposal inquiries.',
-          itemTypeLabel: 'Solutions',
+          shortDesc: 'Courses, batch schedules, student registration, attendance & fees.',
+          itemTypeLabel: 'Courses',
+        },
+        automotive: {
+          label: 'Automotive & Repair',
+          groupLabel: 'Services',
+          shortDesc: 'Vehicle servicing, technician roster, repair job tracker & bookings.',
+          itemTypeLabel: 'Repair Services',
+        },
+        agency: {
+          label: 'Professional Services & Agencies',
+          groupLabel: 'Services',
+          shortDesc: 'Service packages, team profiles, client projects, and consultations.',
+          itemTypeLabel: 'Packages',
         },
         portfolio: {
           label: 'Freelancer & Consultant Portfolio',
@@ -2125,9 +2167,9 @@ export const TRANSLATIONS: Record<Language, TranslationDictionary> = {
           itemTypeLabel: 'Projects',
         },
         other: {
-          label: 'Custom Business Website',
+          label: 'General & Custom Business',
           groupLabel: 'Custom',
-          shortDesc: 'Flexible layout adaptable to any retail, service, or organization.',
+          shortDesc: 'Flexible custom sections, intake forms, and configurable workflows.',
           itemTypeLabel: 'Offerings',
         },
       },
@@ -2460,6 +2502,18 @@ export const TRANSLATIONS: Record<Language, TranslationDictionary> = {
         automations: 'Automations',
         webRequests: 'Custom Site Request',
         blog: 'Blog & Articles',
+        menuKitchen: 'Menu & Kitchen',
+        reservations: 'Reservations',
+        appointments: 'Appointments',
+        servicesStaff: 'Services & Staff',
+        coursesBatches: 'Courses & Batches',
+        studentsFees: 'Students & Fees',
+        properties: 'Properties',
+        siteVisits: 'Site Visits',
+        roomsBookings: 'Rooms & Bookings',
+        repairJobs: 'Repair Jobs',
+        projects: 'Projects',
+        customBuilder: 'Custom Builder',
         more: 'More',
         mainGroup: 'Workspace',
         workspaceGroup: 'Account & Tools',
@@ -3776,10 +3830,22 @@ export const TRANSLATIONS: Record<Language, TranslationDictionary> = {
           shortDesc: 'পোশাক কালেকশন, সাইজ তথ্য ও মৌসুমি লুকবুক প্রদর্শন।',
           itemTypeLabel: 'পোশাক আইটেম',
         },
+        grocery: {
+          label: 'গ্রোসারি ও সুপারমার্কেট',
+          groupLabel: 'ই-কমার্স ও শপ',
+          shortDesc: 'তাজা দৈনন্দিন পণ্য, ওজন অনুযায়ী দাম ও জোন ডেলিভারি।',
+          itemTypeLabel: 'গ্রোসারি পণ্য',
+        },
+        electronics: {
+          label: 'ইলেকট্রনিক্স ও গ্যাজেট',
+          groupLabel: 'ই-কমার্স ও শপ',
+          shortDesc: 'স্পেসিফিকেশন, ওয়ারেন্টি তথ্য ও ডিভাইস সার্ভিস রিকোয়েস্ট।',
+          itemTypeLabel: 'ডিভাইসসমূহ',
+        },
         restaurant: {
           label: 'রেস্টুরেন্ট ও ডাইনিং',
           groupLabel: 'রেস্টুরেন্ট ও ফুড',
-          shortDesc: 'ডিজিটাল মেনু, স্পেশাল আইটেম, খোলার সময় ও হোম ডেলিভারি অর্ডার।',
+          shortDesc: 'ডিজিটাল মেনু, টেবিল রিজার্ভেশন, কিচেন কিউ ও ডেলিভারি।',
           itemTypeLabel: 'মেনু আইটেম',
         },
         cafe: {
@@ -3787,6 +3853,12 @@ export const TRANSLATIONS: Record<Language, TranslationDictionary> = {
           groupLabel: 'রেস্টুরেন্ট ও ফুড',
           shortDesc: 'স্পেশালিটি কফি, বেকারি আইটেম ও আউটলেটের অবস্থান।',
           itemTypeLabel: 'মেনু আইটেম',
+        },
+        hotel: {
+          label: 'হোটেল ও রিসোর্ট',
+          groupLabel: 'রেস্টুরেন্ট ও ফুড',
+          shortDesc: 'রুম ক্যাটাগরি, রাত্রিকালীন ভাড়া, সুবিধা ও বুকিং ক্যালেন্ডার।',
+          itemTypeLabel: 'রুমসমূহ',
         },
         real_estate: {
           label: 'রিয়েল এস্টেট ও প্রপার্টি',
@@ -3801,16 +3873,16 @@ export const TRANSLATIONS: Record<Language, TranslationDictionary> = {
           itemTypeLabel: 'প্রজেক্টসমূহ',
         },
         clinic: {
-          label: 'মেডিকেল ও ডেন্টাল ক্লিনিক',
+          label: 'হেলথকেয়ার ও ক্লিনিক',
           groupLabel: 'স্বাস্থ্য ও কেয়ার',
-          shortDesc: 'চিকিৎসা সেবা, ডাক্তারদের চেম্বার সময় ও অ্যাপয়েন্টমেন্ট বুকিং।',
-          itemTypeLabel: 'সেবাসমূহ',
+          shortDesc: 'বিভাগ, ডাক্তারদের চেম্বার সময় ও অ্যাপয়েন্টমেন্ট বুকিং।',
+          itemTypeLabel: 'পরামর্শ ও ভিজিট',
         },
         salon: {
           label: 'বিউটি স্যালন ও ওয়েলনেস স্পা',
           groupLabel: 'স্বাস্থ্য ও কেয়ার',
-          shortDesc: 'সার্ভিস প্যাকেজ, ব্রাইডাল মেকওভার ও বুকিং সুবিধা।',
-          itemTypeLabel: 'প্যাকেজসমূহ',
+          shortDesc: 'সার্ভিস প্যাকেজ, স্টাইলিস্ট সময়সূচি ও অ্যাপয়েন্টমেন্ট বুকিং।',
+          itemTypeLabel: 'ট্রিটমেন্টসমূহ',
         },
         gym: {
           label: 'জিম ও ফিটনেস স্টুডিও',
@@ -3818,10 +3890,22 @@ export const TRANSLATIONS: Record<Language, TranslationDictionary> = {
           shortDesc: 'মেম্বারশিপ প্ল্যান, পার্সোনাল ট্রেনিং ও জিমের সময়সূচি।',
           itemTypeLabel: 'মেম্বারশিপ প্ল্যান',
         },
-        agency: {
-          label: 'ক্রিয়েটিভ ও ডিজিটাল এজেন্সি',
+        education: {
+          label: 'এডুকেশন ও কোচিং',
           groupLabel: 'প্রফেশনাল সার্ভিস',
-          shortDesc: 'ব্র্যান্ডিং, মার্কেটিং ও টেক সার্ভিস উপস্থাপন এবং প্রপোজাল ইনকোয়ারি।',
+          shortDesc: 'কোর্স, ব্যাচ সিডিউল, শিক্ষার্থী ভর্তি, উপস্থিতি ও ফি হিসাব।',
+          itemTypeLabel: 'কোর্সসমূহ',
+        },
+        automotive: {
+          label: 'অটোমোটিভ ও গ্যারেজ সার্ভিস',
+          groupLabel: 'প্রফেশনাল সার্ভিস',
+          shortDesc: 'গাড়ি সার্ভিসিং, টেকনিশিয়ান প্রোফাইল ও রিপেয়ার জব ট্র্যাকার।',
+          itemTypeLabel: 'রিপেয়ার সার্ভিস',
+        },
+        agency: {
+          label: 'প্রফেশনাল সার্ভিস ও এজেন্সি',
+          groupLabel: 'প্রফেশনাল সার্ভিস',
+          shortDesc: 'সার্ভিস প্যাকেজ, টিম প্রোফাইল ও ক্লায়েন্ট প্রজেক্ট পরিচালনা।',
           itemTypeLabel: 'সার্ভিস সলিউশন',
         },
         portfolio: {
@@ -3831,10 +3915,10 @@ export const TRANSLATIONS: Record<Language, TranslationDictionary> = {
           itemTypeLabel: 'প্রজেক্ট ও সেবা',
         },
         other: {
-          label: 'কাস্টম বিজনেস ওয়েবসাইট',
+          label: 'জেনারেল ও কাস্টম বিজনেস',
           groupLabel: 'কাস্টম',
-          shortDesc: 'যেকোনো বাণিজ্যিক প্রতিষ্ঠান বা সংগঠনের উপযোগী ফ্লেক্সিবল লেআউট।',
-          itemTypeLabel: 'পণ্য / সেবা',
+          shortDesc: 'যেকোনো প্রতিষ্ঠানের জন্য কাস্টম সেকশন, ফর্ম ও ওয়ার্কফ্লো।',
+          itemTypeLabel: 'সেবা ও অফার',
         },
       },
       step1: {
@@ -4166,6 +4250,18 @@ export const TRANSLATIONS: Record<Language, TranslationDictionary> = {
         automations: 'অটোমেশন',
         webRequests: 'কাস্টম সাইট রিকোয়েস্ট',
         blog: 'ব্লগ ও আর্টিকেল',
+        menuKitchen: 'মেনু ও কিচেন',
+        reservations: 'টেবিল বুকিং',
+        appointments: 'অ্যাপয়েন্টমেন্ট',
+        servicesStaff: 'সেবা ও স্টাফ',
+        coursesBatches: 'কোর্স ও ব্যাচ',
+        studentsFees: 'শিক্ষার্থী ও ফি',
+        properties: 'প্রপার্টি তালিকা',
+        siteVisits: 'সাইট ভিজিট',
+        roomsBookings: 'রুম ও বুকিং',
+        repairJobs: 'রিপেয়ার জব',
+        projects: 'প্রজেক্ট ও প্যাকেজ',
+        customBuilder: 'কাস্টম বিল্ডার',
         more: 'আরও',
         mainGroup: 'ওয়ার্কস্পেস',
         workspaceGroup: 'অ্যাকাউন্ট ও টুলস',

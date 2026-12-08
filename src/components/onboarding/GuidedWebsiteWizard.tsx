@@ -9,7 +9,18 @@ import {
 import { WebsitePreviewRenderer } from '../website/WebsitePreviewRenderer';
 import { validateAndNormalizeGoogleMapsUrl } from '../../lib/storefrontSync';
 import { compressImageFileToCompactDataUrl, isSupabaseConfigured, UUID_REGEX } from '../../lib/supabase';
+import { AIBusinessSetupPanel } from './AIBusinessSetupPanel';
+import { DynamicCategorySetupStep } from './DynamicCategorySetupStep';
 import {
+  BUSINESS_CAPABILITY_REGISTRY,
+  buildRecommendedSectionsForNiche,
+  createDefaultBusinessWorkspace,
+  normalizeBusinessNiche,
+} from '../../data/businessCapabilities';
+import {
+  AIRecommendedBusinessConfig,
+  BusinessAddonId,
+  PublicBusinessWorkspaceConfig,
   SubscribedWebsite,
   WebsiteProductItem,
   WebsiteSectionConfig,
@@ -98,7 +109,10 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
   const [logoUrl, setLogoUrl] = useState('');
   const [logoUploading, setLogoUploading] = useState(false);
 
-  // Step 3: First Products (Optional)
+  // Step 3: Category Offerings & Optional Store/Blog Modules
+  const [businessWorkspace, setBusinessWorkspace] = useState<PublicBusinessWorkspaceConfig>(() =>
+    createDefaultBusinessWorkspace(CATEGORY_SPECS[0].id)
+  );
   const [items, setItems] = useState<WizardDraftItem[]>([
     {
       id: `item-${Date.now()}`,
@@ -116,6 +130,41 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
   const [initialBlogPostContent, setInitialBlogPostContent] = useState('');
   const [uploadingBlogCover, setUploadingBlogCover] = useState(false);
   const [uploadingItemId, setUploadingItemId] = useState<string | null>(null);
+
+  const selectedCapabilityDef =
+    BUSINESS_CAPABILITY_REGISTRY[normalizeBusinessNiche(selectedCategory.id)];
+  const showStoreProductsEditor =
+    contentMode !== 'blog_only' &&
+    (selectedCapabilityDef.usesEcommerceProductsPrimary ||
+      (businessWorkspace.enabledAddons || []).includes('online_store'));
+
+  const handleSelectCategoryWizard = (cat: CategorySpec) => {
+    setSelectedCategory(cat);
+    setBusinessWorkspace(createDefaultBusinessWorkspace(cat.id));
+  };
+
+  const handleApplyAIWizard = (rec: AIRecommendedBusinessConfig) => {
+    const matchedCat =
+      CATEGORY_SPECS.find((c) => c.id === rec.recommendedNiche) || CATEGORY_SPECS[0];
+    setSelectedCategory(matchedCat);
+    if (rec.subheadline) setShortDescription(rec.subheadline);
+    setBusinessWorkspace(createDefaultBusinessWorkspace(matchedCat.id, undefined, rec));
+    if (rec.starterItems?.length) {
+      setItems(
+        rec.starterItems.map((it, idx) => ({
+          id: `ai-wizard-item-${idx + 1}`,
+          name: it.name,
+          price: it.price > 0 ? String(it.price) : '1200',
+          stock: '15',
+          description: it.description,
+        }))
+      );
+    }
+    setContentMode(
+      rec.recommendedAddons.includes('blog') ? 'products_and_blog' : 'products_only'
+    );
+    showToast(`Applied AI blueprint for ${matchedCat.label}. Review below.`, 'success');
+  };
 
   // Step 4: Contact & Map
   const [phone, setPhone] = useState(activeStore?.phone || '');
@@ -265,8 +314,19 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
   const previewWebsiteObject: SubscribedWebsite = useMemo(() => {
     const cleanSub = sanitizeSubdomainSlug(subdomain) || 'yourbrand';
     const displayTitle = businessName.trim() || 'Your Business Name';
-    const includeProducts = contentMode !== 'blog_only';
+    const includeProducts = showStoreProductsEditor;
     const includeBlog = contentMode !== 'products_only';
+    const resolvedAddons: BusinessAddonId[] = Array.from(
+      new Set([
+        ...(businessWorkspace.enabledAddons || []),
+        ...(includeBlog ? (['blog'] as BusinessAddonId[]) : []),
+      ])
+    ).filter((a) => (!includeBlog ? a !== 'blog' : true));
+    const resolvedWorkspace: PublicBusinessWorkspaceConfig = {
+      ...businessWorkspace,
+      primaryModule: selectedCapabilityDef.primaryModule,
+      enabledAddons: resolvedAddons,
+    };
 
     const previewProducts: WebsiteProductItem[] = !includeProducts
       ? []
@@ -361,68 +421,7 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
           ]
         : [];
 
-    const sections: WebsiteSectionConfig[] = [
-      {
-        id: 'sec-hero',
-        type: 'hero',
-        title: displayTitle,
-        subtitle: shortDescription.trim() || selectedCategory.shortDesc,
-        ctaText: includeProducts
-          ? selectedCategory.primaryCtaOptions[0] || 'Order Now'
-          : 'Read Articles',
-        ctaLink:
-          whatsapp.trim() || phone.trim()
-            ? 'whatsapp'
-            : includeProducts
-            ? '#services'
-            : '#blog',
-        enabled: true,
-        order: 0,
-      },
-      {
-        id: 'sec-about',
-        type: 'about',
-        title: 'About Our Business',
-        content:
-          shortDescription.trim() ||
-          `Welcome to ${displayTitle}. Browse our latest offerings and order easily online.`,
-        enabled: true,
-        order: 1,
-      },
-      {
-        id: 'sec-products',
-        type: 'products',
-        title: selectedCategory.itemTypeLabel || 'Featured Products',
-        subtitle: 'Browse available items below and place your order online.',
-        enabled: includeProducts,
-        order: 2,
-      },
-      {
-        id: 'sec-blog',
-        type: 'blog',
-        title: resolvedBlogConfig.title || 'Stories & Updates',
-        subtitle: resolvedBlogConfig.description,
-        imageUrl: resolvedBlogConfig.coverImageUrl,
-        enabled: includeBlog,
-        order: 3,
-      },
-      {
-        id: 'sec-location',
-        type: 'location',
-        title: 'Visit Our Location',
-        subtitle: address.trim() || undefined,
-        enabled: Boolean(normalizedMap?.valid || address.trim()),
-        order: 4,
-      },
-      {
-        id: 'sec-contact',
-        type: 'contact',
-        title: 'Get in Touch',
-        subtitle: 'Reach out directly for quick assistance or orders.',
-        enabled: true,
-        order: 5,
-      },
-    ];
+    const sections = buildRecommendedSectionsForNiche(selectedCategory.id);
 
     return {
       id: 'wizard-preview',
@@ -443,22 +442,20 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
       brandColor,
       logoUrl: logoUrl || undefined,
       headline: displayTitle,
-      subheadline: shortDescription.trim() || selectedCategory.shortDesc,
+      subheadline: shortDescription.trim() || selectedCapabilityDef.defaultSubheadline,
       aboutText:
-        shortDescription.trim() ||
-        `Welcome to ${displayTitle}. Browse our latest offerings and order easily online.`,
-      heroCtaText: includeProducts
-        ? selectedCategory.primaryCtaOptions[0] || 'Order Now'
-        : 'Read Articles',
+        shortDescription.trim() || selectedCapabilityDef.defaultAboutTemplate(displayTitle),
+      heroCtaText: selectedCapabilityDef.primaryCtaDefault,
       heroCtaLink:
         whatsapp.trim() || phone.trim()
           ? 'whatsapp'
           : includeProducts
-          ? '#services'
-          : '#blog',
+            ? '#services'
+            : '#blog',
       servicesOrProducts: previewProducts,
       socialLinks: {},
       sections,
+      businessWorkspace: resolvedWorkspace,
       themeSettings,
       blogConfig: resolvedBlogConfig,
       blogPosts: resolvedInitialBlogPosts,
@@ -488,6 +485,9 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
     businessName,
     validEnteredItems,
     selectedCategory,
+    selectedCapabilityDef,
+    showStoreProductsEditor,
+    businessWorkspace,
     selectedTemplate,
     whatsapp,
     phone,
@@ -612,12 +612,13 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
         whatsappNumber: previewWebsiteObject.whatsappNumber,
         socialLinks: previewWebsiteObject.socialLinks,
         sections: previewWebsiteObject.sections,
+        businessWorkspace: previewWebsiteObject.businessWorkspace,
         themeSettings: previewWebsiteObject.themeSettings,
         blogConfig: previewWebsiteObject.blogConfig,
         blogPosts: previewWebsiteObject.blogPosts,
       });
 
-      // Only invoke addProduct if createSubscribedWebsite did not already persist DB products
+      // Only invoke addProduct if primary commerce / online_store add-on is enabled and DB didn't create them
       const alreadyCreatedInDb =
         isSupabaseConfigured &&
         Boolean(
@@ -625,7 +626,7 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
             UUID_REGEX.test(String(sp.productId || ''))
           )
         );
-      if (contentMode !== 'blog_only' && !alreadyCreatedInDb) {
+      if (showStoreProductsEditor && !alreadyCreatedInDb) {
         for (let i = 0; i < validEnteredItems.length; i++) {
           const it = validEnteredItems[i];
           const numericPrice = Number(String(it.price).replace(/[^0-9.]/g, '')) || 0;
@@ -734,6 +735,13 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
             </div>
 
             <div>
+              <AIBusinessSetupPanel
+                businessName={businessName}
+                onApplyRecommendation={handleApplyAIWizard}
+              />
+            </div>
+
+            <div>
               <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-2">
                 {ob.categoryLabel}
               </label>
@@ -745,7 +753,7 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
                     <button
                       key={cat.id}
                       type="button"
-                      onClick={() => setSelectedCategory(cat)}
+                      onClick={() => handleSelectCategoryWizard(cat)}
                       className={`p-3.5 rounded-xl border text-left transition-colors flex flex-col gap-1 cursor-pointer ${
                         active
                           ? 'border-blue-600 bg-blue-50/70 dark:bg-blue-950/40'
@@ -964,13 +972,13 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
                   [
                     {
                       id: 'products_and_blog',
-                      title: 'Products + Blog',
-                      desc: 'Online catalog + editorial articles & updates',
+                      title: `${selectedCapabilityDef.itemPluralLabel} + Blog`,
+                      desc: `${selectedCapabilityDef.label} workspace + editorial articles`,
                     },
                     {
                       id: 'products_only',
-                      title: 'Products Only',
-                      desc: 'Classic e-commerce catalog storefront',
+                      title: `${selectedCapabilityDef.itemPluralLabel} Only`,
+                      desc: `Focused ${selectedCapabilityDef.label} showcase`,
                     },
                     {
                       id: 'blog_only',
@@ -999,6 +1007,14 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
                 ))}
               </div>
             </div>
+
+            {contentMode !== 'blog_only' && (
+              <DynamicCategorySetupStep
+                niche={selectedCategory.id}
+                workspace={businessWorkspace}
+                onChange={setBusinessWorkspace}
+              />
+            )}
 
             {/* Blog Settings & Optional Welcome Post */}
             {contentMode !== 'products_only' && (
@@ -1090,9 +1106,9 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
 
             {contentMode === 'blog_only' ? (
               <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-400 text-center">
-                Products showcase is turned off for Blog-Only mode. You can enable products anytime later in your Website Studio.
+                Catalog showcase is turned off for Blog-Only mode. You can enable it anytime later in your Website Studio.
               </div>
-            ) : (
+            ) : !showStoreProductsEditor ? null : (
               <>
                 <div className="space-y-4">
                   {items.map((item, idx) => (

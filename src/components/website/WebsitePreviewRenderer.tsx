@@ -21,6 +21,12 @@ import {
   evaluateWebsiteBlogSubscriptionAccess,
 } from '../../lib/paymentWorkflow';
 import {
+  buildRecommendedSectionsForNiche,
+  isStorefrontOrderable,
+  resolveBusinessCapabilities,
+} from '../../data/businessCapabilities';
+import { usePublicBusinessSections } from './PublicBusinessSections';
+import {
   calculateAuthoritativeOrderTotals,
   getDeliveryOptionsForCheckout,
   mapProviderToOrderPaymentMethod,
@@ -180,14 +186,15 @@ function createInquiryAttemptId(): string {
 }
 
 function buildDefaultSections(site: Partial<SubscribedWebsite>): WebsiteSectionConfig[] {
+  const capabilities = resolveBusinessCapabilities(site as SubscribedWebsite, null);
   const sections: WebsiteSectionConfig[] = [
     {
       id: 'sec-hero',
       type: 'hero',
-      title: site.headline || 'Quality Products & Attentive Service',
-      subtitle:
-        site.subheadline ||
-        'Explore our featured offerings and place your order directly online.',
+      title:
+        site.headline ||
+        capabilities.definition.defaultHeadlineTemplate(site.businessName || 'Our Business'),
+      subtitle: site.subheadline || capabilities.definition.defaultSubheadline,
       enabled: true,
       order: 0,
     },
@@ -197,7 +204,7 @@ function buildDefaultSections(site: Partial<SubscribedWebsite>): WebsiteSectionC
     sections.push({
       id: 'sec-banner',
       type: 'banner',
-      title: site.bannerTitle || 'Seasonal Showcase',
+      title: site.bannerTitle || 'Featured Highlight',
       subtitle: site.bannerSubtitle || '',
       imageUrl: site.bannerImageUrl,
       ctaText: site.bannerCtaText,
@@ -215,20 +222,42 @@ function buildDefaultSections(site: Partial<SubscribedWebsite>): WebsiteSectionC
       content:
         site.aboutText !== undefined
           ? site.aboutText
-          : 'We are committed to delivering authentic products and responsive customer service.',
+          : capabilities.definition.defaultAboutTemplate(site.businessName || 'Our Business'),
       enabled: true,
       order: 2,
     });
   }
 
-  sections.push({
-    id: 'sec-products',
-    type: 'products',
-    title: 'Featured Products & Offerings',
-    subtitle: 'Browse available items below, view specifications, and order directly online.',
-    enabled: true,
-    order: 3,
-  });
+  if (capabilities.definition.usesEcommerceProductsPrimary) {
+    sections.push({
+      id: 'sec-products',
+      type: 'products',
+      title: 'Featured Products & Offerings',
+      subtitle: 'Browse available items below, view specifications, and order directly online.',
+      enabled: true,
+      order: 3,
+    });
+  } else {
+    const recommended = buildRecommendedSectionsForNiche(capabilities.niche).filter(
+      (s) => s.type !== 'hero' && s.type !== 'banner' && s.type !== 'about' && s.type !== 'contact' && s.type !== 'blog'
+    );
+    recommended.forEach((sec, idx) => {
+      sections.push({
+        ...sec,
+        order: 3 + idx * 0.1,
+      });
+    });
+    if (capabilities.showEcommerceNav && !sections.some((s) => s.type === 'products')) {
+      sections.push({
+        id: 'sec-products-addon',
+        type: 'products',
+        title: 'Online Store Add-on',
+        subtitle: 'Browse retail products available for direct order.',
+        enabled: true,
+        order: 3.9,
+      });
+    }
+  }
 
   const publishedPosts = (site.blogPosts || []).filter(
     (p) => p && String(p.status || '').trim().toLowerCase() === 'published'
@@ -247,9 +276,9 @@ function buildDefaultSections(site: Partial<SubscribedWebsite>): WebsiteSectionC
       title: resolvedDefaultBlogCfg?.title || 'Stories & Updates',
       subtitle:
         resolvedDefaultBlogCfg?.description ||
-        'Read our latest announcements, product insights, and customer stories.',
+        'Read our latest announcements, insights, and customer stories.',
       enabled: true,
-      order: 3.5,
+      order: 4.5,
     });
   }
 
@@ -257,9 +286,9 @@ function buildDefaultSections(site: Partial<SubscribedWebsite>): WebsiteSectionC
     id: 'sec-contact',
     type: 'contact',
     title: 'Get in Touch',
-    subtitle: 'Reach out to our team directly for orders, pricing, or questions.',
+    subtitle: 'Reach out to our team directly for bookings, pricing, or questions.',
     enabled: true,
-    order: 4,
+    order: 5,
   });
 
   return sections;
@@ -610,6 +639,30 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
       : '';
   const animHoverClass = cardHoverClass;
 
+  const businessCapabilities = useMemo(
+    () => resolveBusinessCapabilities(site as SubscribedWebsite, null),
+    [site]
+  );
+  const storefrontOrderableEnabled = useMemo(
+    () => isStorefrontOrderable(site as SubscribedWebsite),
+    [site]
+  );
+  const { renderBusinessSection, menuBagCount, scrollToKitchenOrder } = usePublicBusinessSections({
+    capabilities: businessCapabilities,
+    workspace: businessCapabilities.workspace,
+    subdomain,
+    websiteId: site.id,
+    businessName,
+    brandColor,
+    surfaceColor,
+    textColor,
+    buttonRadiusClass,
+    animRevealClass,
+    cardHoverClass,
+    isPublicView,
+    lang,
+  });
+
   const visibleProductsRef = useRef(visibleProducts);
   visibleProductsRef.current = visibleProducts;
   const lastRemoteCartCheckRef = useRef<number>(0);
@@ -851,7 +904,7 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
     [visibleProducts, isPublicView]
   );
 
-  const hasOrderableStorefront = orderableCatalogItems.length > 0;
+  const hasOrderableStorefront = storefrontOrderableEnabled && orderableCatalogItems.length > 0;
 
   const totalCartItems = useMemo(
     () => cart.reduce((sum, line) => sum + line.quantity, 0),
@@ -1356,10 +1409,10 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
       secs.unshift({
         id: 'sec-hero',
         type: 'hero',
-        title: site.headline || 'Quality Products & Attentive Service',
-        subtitle:
-          site.subheadline ||
-          'Explore our featured offerings and place your order directly online.',
+        title:
+          site.headline ||
+          businessCapabilities.definition.defaultHeadlineTemplate(site.businessName || 'Our Business'),
+        subtitle: site.subheadline || businessCapabilities.definition.defaultSubheadline,
         enabled: true,
         order: -1,
       });
@@ -1372,21 +1425,71 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
         title: effectiveBlogConfig?.title || 'Stories & Updates',
         subtitle:
           effectiveBlogConfig?.description ||
-          'Read our latest announcements, product insights, and customer stories.',
+          'Read our latest announcements, insights, and customer stories.',
         enabled: true,
-        order: 3.5,
+        order: 4.5,
       });
     }
 
     return secs.sort((a, b) => a.order - b.order);
-  }, [site.sections, site.headline, site.subheadline, isBlogEnabled, effectiveBlogConfig, publishedBlogPosts.length]);
+  }, [
+    site.sections,
+    site.headline,
+    site.subheadline,
+    site.businessName,
+    site.niche,
+    site.businessWorkspace,
+    businessCapabilities,
+    isBlogEnabled,
+    effectiveBlogConfig,
+    publishedBlogPosts.length,
+  ]);
 
   const hasAboutSection = activeSections.some((s) => s.type === 'about');
-  const hasProductsSection = activeSections.some((s) => s.type === 'products');
+  const hasProductsSection =
+    activeSections.some((s) => s.type === 'products') &&
+    (businessCapabilities.showEcommerceNav || visibleProducts.length > 0);
   const hasContactSection = activeSections.some((s) => s.type === 'contact');
   const hasHeroBlogCta = isBlogEnabled && publishedBlogPosts.length > 0;
   const hasBlogNav = isBlogEnabled && publishedBlogPosts.length > 0;
   const hasBlogSection = activeSections.some((s) => s.type === 'blog') && hasBlogNav;
+
+  const primarySectionNavItem = useMemo(() => {
+    if (activeSections.some((s) => s.type === 'menu')) {
+      return { anchor: '#menu', label: lang === 'bn' ? 'মেনু' : 'Menu' };
+    }
+    if (activeSections.some((s) => s.type === 'courses')) {
+      return { anchor: '#courses', label: lang === 'bn' ? 'কোর্সসমূহ' : 'Courses' };
+    }
+    if (activeSections.some((s) => s.type === 'properties')) {
+      return { anchor: '#properties', label: lang === 'bn' ? 'প্রপার্টি' : 'Properties' };
+    }
+    if (activeSections.some((s) => s.type === 'rooms')) {
+      return { anchor: '#rooms', label: lang === 'bn' ? 'রুমসমূহ' : 'Rooms' };
+    }
+    if (activeSections.some((s) => s.type === 'services')) {
+      return { anchor: '#services-offerings', label: lang === 'bn' ? 'সেবাসমূহ' : 'Services' };
+    }
+    if (activeSections.some((s) => s.type === 'projects')) {
+      return { anchor: '#projects', label: lang === 'bn' ? 'প্রজেক্ট' : 'Projects' };
+    }
+    if (hasProductsSection) {
+      return { anchor: '#services', label: lang === 'bn' ? 'পণ্যসমূহ' : 'Products' };
+    }
+    if (activeSections.some((s) => s.type === 'custom_section')) {
+      return { anchor: '#custom-offerings', label: lang === 'bn' ? 'অফারসমূহ' : 'Offerings' };
+    }
+    return null;
+  }, [activeSections, hasProductsSection, lang]);
+
+  const hasBookingFormSection = activeSections.some(
+    (s) => s.type === 'booking_form' || s.type === 'reservations'
+  );
+  const bookingSectionAnchor = activeSections.some((s) => s.type === 'reservations') &&
+    !activeSections.some((s) => s.type === 'booking_form')
+    ? '#reservations'
+    : '#booking-form';
+
   const resolvedStoreHomeHref = (storeHomeHref || '').trim() || '#';
   const resolvedBlogHref = (blogListingHref || '').trim() || (isPublicView ? '/blog' : '#blog');
   const buildStoreAnchorHref = (anchor: string) =>
@@ -1397,6 +1500,9 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
   const resolveCtaHref = (rawLink?: string, fallbackAnchor = '#services') => {
     const trimmed = (rawLink || '').trim();
     if (!trimmed || trimmed.toLowerCase() === 'whatsapp') {
+      if (!trimmed && hasBookingFormSection && !businessCapabilities.definition.usesEcommerceProductsPrimary) {
+        return bookingSectionAnchor;
+      }
       if (hasOrderableStorefront && !trimmed) {
         return '#services';
       }
@@ -1416,10 +1522,18 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
 
   const primaryCtaLabel =
     (site.heroCtaText || '').trim() ||
-    (hasOrderableStorefront ? 'Shop Catalog' : hasWhatsapp ? 'Chat on WhatsApp' : 'Explore Offerings');
+    (businessCapabilities.definition.usesEcommerceProductsPrimary
+      ? hasOrderableStorefront
+        ? 'Shop Catalog'
+        : hasWhatsapp
+          ? 'Chat on WhatsApp'
+          : 'Explore Offerings'
+      : businessCapabilities.definition.primaryCtaDefault);
   const primaryCtaHref = resolveCtaHref(
     site.heroCtaLink,
-    hasProductsSection ? '#services' : hasWhatsapp ? 'whatsapp' : '#contact'
+    hasBookingFormSection && !businessCapabilities.definition.usesEcommerceProductsPrimary
+      ? bookingSectionAnchor
+      : primarySectionNavItem?.anchor || (hasWhatsapp ? 'whatsapp' : '#contact')
   );
   const isPrimaryExternal = primaryCtaHref.startsWith('http');
 
@@ -1428,12 +1542,15 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
       ? site.secondaryCtaText.trim()
       : hasOrderableStorefront && primaryCtaHref !== '#checkout'
       ? 'Order Online'
-      : hasProductsSection && primaryCtaHref !== '#services'
-      ? 'View Offerings'
+      : primarySectionNavItem && primaryCtaHref !== primarySectionNavItem.anchor
+      ? `View ${primarySectionNavItem.label}`
       : '';
   const secondaryCtaHref = resolveCtaHref(
-    site.secondaryCtaLink || (hasOrderableStorefront ? '#checkout' : '#services'),
-    '#services'
+    site.secondaryCtaLink ||
+      (hasOrderableStorefront
+        ? '#checkout'
+        : primarySectionNavItem?.anchor || '#contact'),
+    primarySectionNavItem?.anchor || '#contact'
   );
 
   const isSuspended =
@@ -2064,6 +2181,9 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
       }
 
       case 'products': {
+        if (!businessCapabilities.showEcommerceNav && visibleProducts.length === 0) {
+          return null;
+        }
         return (
           <React.Fragment key={section.id}>
             <section
@@ -3617,8 +3737,10 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
         );
       }
 
-      default:
-        return null;
+      default: {
+        const dynamicNode = renderBusinessSection(section);
+        return dynamicNode ? <React.Fragment key={section.id}>{dynamicNode}</React.Fragment> : null;
+      }
     }
   };
 
@@ -3782,13 +3904,22 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
                 >
                   {lang === 'bn' ? 'হোম' : 'Home'}
                 </a>
-                {hasProductsSection && (
+                {primarySectionNavItem && (
+                  <a
+                    href={buildStoreAnchorHref(primarySectionNavItem.anchor)}
+                    onClick={(e) => returnToStoreHome(e, primarySectionNavItem.anchor)}
+                    className="hover:text-slate-900 dark:hover:text-white hover:underline underline-offset-4 transition-colors"
+                  >
+                    {primarySectionNavItem.label}
+                  </a>
+                )}
+                {hasProductsSection && primarySectionNavItem?.anchor !== '#services' && (
                   <a
                     href={buildStoreAnchorHref('#services')}
                     onClick={(e) => returnToStoreHome(e, '#services')}
                     className="hover:text-slate-900 dark:hover:text-white hover:underline underline-offset-4 transition-colors"
                   >
-                    {lang === 'bn' ? 'পণ্যসমূহ' : 'Products'}
+                    {lang === 'bn' ? 'স্টোর' : 'Shop'}
                   </a>
                 )}
                 {hasBlogNav && (
@@ -3895,6 +4026,21 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
                     </span>
                   </button>
                 )}
+
+                {!hasOrderableStorefront &&
+                  businessCapabilities.primaryModule === 'restaurant' &&
+                  menuBagCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={scrollToKitchenOrder}
+                      className={`min-h-[36px] inline-flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3 py-1.5 ${buttonRadiusClass} text-xs font-semibold text-white shadow-xs transition-opacity hover:opacity-90 whitespace-nowrap shrink-0 cursor-pointer`}
+                      style={{ backgroundColor: brandColor }}
+                    >
+                      <ShoppingBag className="w-3.5 h-3.5 shrink-0" />
+                      <span className="hidden sm:inline">Order</span>
+                      <span className="font-mono tabular-nums font-bold">({menuBagCount})</span>
+                    </button>
+                  )}
 
                 {isPublicView && (
                   isCustomerAuthenticated ? (
@@ -4123,7 +4269,19 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
                   >
                     {lang === 'bn' ? 'হোম' : 'Home'}
                   </a>
-                  {hasProductsSection && (
+                  {primarySectionNavItem && (
+                    <a
+                      href={buildStoreAnchorHref(primarySectionNavItem.anchor)}
+                      onClick={(e) => {
+                        setMobileNavOpen(false);
+                        returnToStoreHome(e, primarySectionNavItem.anchor);
+                      }}
+                      className="px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-800/80 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-100 transition-colors"
+                    >
+                      {primarySectionNavItem.label}
+                    </a>
+                  )}
+                  {hasProductsSection && primarySectionNavItem?.anchor !== '#services' && (
                     <a
                       href={buildStoreAnchorHref('#services')}
                       onClick={(e) => {
@@ -4132,7 +4290,7 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
                       }}
                       className="px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-800/80 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-100 transition-colors"
                     >
-                      {lang === 'bn' ? 'পণ্যসমূহ' : 'Products'}
+                      {lang === 'bn' ? 'স্টোর' : 'Shop'}
                     </a>
                   )}
                   {hasBlogNav && (
@@ -4554,6 +4712,20 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
                   hero: 'hero',
                   banner: 'banner',
                   products: 'products',
+                  menu: 'sections',
+                  reservations: 'sections',
+                  services: 'sections',
+                  staff: 'sections',
+                  courses: 'sections',
+                  batches: 'sections',
+                  properties: 'sections',
+                  agents: 'sections',
+                  rooms: 'sections',
+                  doctors: 'sections',
+                  projects: 'sections',
+                  vehicles: 'sections',
+                  booking_form: 'sections',
+                  custom_section: 'sections',
                   blog: 'blog',
                   contact: 'location',
                   location: 'location',

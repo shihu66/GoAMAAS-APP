@@ -8,6 +8,7 @@ import {
   getEffectiveProductUnitPrice,
   ProductWebsiteSyncState,
 } from '../../lib/storefrontSync';
+import { resolveBusinessCapabilities } from '../../data/businessCapabilities';
 import {
   Package,
   Plus,
@@ -108,6 +109,11 @@ export const ProductsPage: React.FC = () => {
   }, [subscribedWebsites, activeStore]);
 
   const primaryWebsite = myWebsites[0] || null;
+  const businessCapabilities = useMemo(
+    () => resolveBusinessCapabilities(primaryWebsite, activeStore),
+    [primaryWebsite, activeStore]
+  );
+  const commerceSpecialization = businessCapabilities.commerceSpecialization;
 
   // Form states
   const [formData, setFormData] = useState({
@@ -538,11 +544,25 @@ export const ProductsPage: React.FC = () => {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white tracking-tight">
-            {lang === 'bn' ? 'পণ্য ও ওয়েবসাইট ক্যাটালগ' : 'Products & Website Catalog'}
+            {lang === 'bn'
+              ? 'পণ্য ও ওয়েবসাইট ক্যাটালগ'
+              : commerceSpecialization === 'fashion'
+              ? 'Apparel & Collections Catalog'
+              : commerceSpecialization === 'grocery'
+              ? 'Grocery & Fresh Pantry Catalog'
+              : commerceSpecialization === 'electronics'
+              ? 'Devices & Electronics Catalog'
+              : 'Products & Website Catalog'}
           </h1>
           <p className="text-xs text-slate-500 mt-1">
             {lang === 'bn'
               ? 'পণ্যের মূল্য, স্টক পরিচালনা করুন এবং সরাসরি আপনার পাবলিক ওয়েবসাইটে প্রকাশ করুন।'
+              : commerceSpecialization === 'fashion'
+              ? 'Manage apparel SKUs, sizes/fabric notes, seasonal pricing, and storefront lookbooks.'
+              : commerceSpecialization === 'grocery'
+              ? 'Manage daily essentials, unit weights, stock thresholds, and local zone delivery items.'
+              : commerceSpecialization === 'electronics'
+              ? 'Manage devices, specs, warranty terms, stock alerts, and storefront availability.'
               : 'Manage inventory, pricing, discounts, and publish products directly to your live storefront.'}
           </p>
         </div>
@@ -605,6 +625,27 @@ export const ProductsPage: React.FC = () => {
               ? 'আপনার স্টোর ওয়ার্কস্পেস প্রস্তুত হচ্ছে...'
               : 'Preparing your store workspace...'}
           </span>
+        </div>
+      )}
+
+      {commerceSpecialization !== 'standard' && (
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-4 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-300">
+          <span>
+            {commerceSpecialization === 'fashion' &&
+              'Fashion tips: include available sizes (S–XL), colors, and fabric care inside each item description.'}
+            {commerceSpecialization === 'grocery' &&
+              'Grocery tips: specify pack weight/unit (e.g. 1 kg, 500 ml) and shelf-life or storage guidance.'}
+            {commerceSpecialization === 'electronics' &&
+              'Electronics tips: list key specs (RAM, storage, model) and official warranty coverage in the description.'}
+          </span>
+          {businessCapabilities.showPaymentDeliveryNav && (
+            <Link
+              to="/dashboard/payment-delivery"
+              className="text-blue-600 dark:text-blue-400 font-semibold hover:underline whitespace-nowrap shrink-0"
+            >
+              {commerceSpecialization === 'grocery' ? 'Configure Delivery Zones →' : 'Delivery & Policies →'}
+            </Link>
+          )}
         </div>
       )}
 
@@ -1538,7 +1579,15 @@ export const ProductsPage: React.FC = () => {
               rows={2}
               value={formData.description}
               onChange={(e) => setFormData({ ...formData, description: e.target.value })}
-              placeholder="Write 1–2 friendly sentences about fabric, size, or what makes this special..."
+              placeholder={
+                commerceSpecialization === 'fashion'
+                  ? 'e.g. Sizes S–XXL · Colors: Navy, Olive · 100% combed cotton, hand wash...'
+                  : commerceSpecialization === 'grocery'
+                  ? 'e.g. 1 kg sealed pack · Farm fresh harvest · Store in a cool, dry place...'
+                  : commerceSpecialization === 'electronics'
+                  ? 'e.g. Model X2 · 16GB RAM / 512GB SSD · 12-month official brand warranty...'
+                  : 'Write 1–2 friendly sentences about specifications, size, or what makes this special...'
+              }
               className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white"
             />
           </div>

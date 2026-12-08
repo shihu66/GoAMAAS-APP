@@ -266,6 +266,68 @@ function sanitizeCheckoutSettingsPublicApi(raw: any): Record<string, any> | unde
   };
 }
 
+function sanitizeBusinessWorkspacePublicApi(raw: any): Record<string, any> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  return {
+    primaryModule: typeof raw.primaryModule === 'string' ? raw.primaryModule : 'commerce',
+    enabledModules: Array.isArray(raw.enabledModules) ? raw.enabledModules.slice(0, 12) : ['commerce'],
+    enabledAddons: Array.isArray(raw.enabledAddons) ? raw.enabledAddons.slice(0, 8) : [],
+    categorySettings:
+      raw.categorySettings && typeof raw.categorySettings === 'object' && !Array.isArray(raw.categorySettings)
+        ? raw.categorySettings
+        : {},
+    customFields: Array.isArray(raw.customFields) ? raw.customFields.slice(0, 30) : [],
+    ...(typeof raw.customBookingTitle === 'string' ? { customBookingTitle: raw.customBookingTitle } : {}),
+    ...(typeof raw.customBookingSubmitLabel === 'string'
+      ? { customBookingSubmitLabel: raw.customBookingSubmitLabel }
+      : {}),
+    ...(Array.isArray(raw.reviews) ? { reviews: raw.reviews.slice(0, 24) } : {}),
+    ...(Array.isArray(raw.menuItems) ? { menuItems: raw.menuItems.slice(0, 120) } : {}),
+    ...(Array.isArray(raw.serviceOfferings) ? { serviceOfferings: raw.serviceOfferings.slice(0, 100) } : {}),
+    ...(Array.isArray(raw.staffProfiles) ? { staffProfiles: raw.staffProfiles.slice(0, 60) } : {}),
+    ...(Array.isArray(raw.courses) ? { courses: raw.courses.slice(0, 80) } : {}),
+    ...(Array.isArray(raw.batches) ? { batches: raw.batches.slice(0, 80) } : {}),
+    ...(Array.isArray(raw.properties) ? { properties: raw.properties.slice(0, 100) } : {}),
+    ...(Array.isArray(raw.agents) ? { agents: raw.agents.slice(0, 40) } : {}),
+    ...(Array.isArray(raw.hotelRooms) ? { hotelRooms: raw.hotelRooms.slice(0, 50) } : {}),
+    ...(Array.isArray(raw.agencyProjects) ? { agencyProjects: raw.agencyProjects.slice(0, 60) } : {}),
+    ...(Array.isArray(raw.vehicleTypesSupported)
+      ? { vehicleTypesSupported: raw.vehicleTypesSupported.slice(0, 30) }
+      : {}),
+    ...(Array.isArray(raw.customSections) ? { customSections: raw.customSections.slice(0, 20) } : {}),
+    ...(typeof raw.updatedAt === 'string' ? { updatedAt: raw.updatedAt } : {}),
+  };
+}
+
+const TENANT_INTERNAL_OR_PRIVATE_SITE_KEYS = new Set([
+  '__privateworkspace',
+  'privaterecords',
+  'operationalqueues',
+  'billingkeys',
+  'authtokens',
+  'gatewaysecrets',
+  'credentials',
+  'user_id',
+  'userid',
+  'store_id',
+  'storeid',
+  'business_workspace',
+  'checkout_settings',
+  'config',
+]);
+
+function stripPrivatePublicSiteFieldsApi(rawSite: Record<string, any>): Record<string, any> {
+  const clean: Record<string, any> = {};
+  for (const [key, val] of Object.entries(rawSite || {})) {
+    const lower = key.toLowerCase();
+    if (TENANT_INTERNAL_OR_PRIVATE_SITE_KEYS.has(lower) || TENANT_FORBIDDEN_SECRET_KEYS.has(lower)) {
+      continue;
+    }
+    clean[key] = val;
+  }
+  return clean;
+}
+
 export default async function handler(req: RequestWithQuery, res: ServerResponse) {
   const originHeader = String(req.headers.origin || '').trim();
   const originAllowed = originHeader ? isAllowedCorsOrigin(originHeader) : false;
@@ -589,9 +651,12 @@ export default async function handler(req: RequestWithQuery, res: ServerResponse
         const initialCheckoutSettings = sanitizeCheckoutSettingsPublicApi(
           site.checkoutSettings || site.checkout_settings || meta.checkoutSettings
         );
+        const initialBusinessWorkspace = sanitizeBusinessWorkspacePublicApi(
+          site.businessWorkspace || site.business_workspace || meta.businessWorkspace
+        );
 
         let hydratedSite: Record<string, any> = {
-          ...site,
+          ...stripPrivatePublicSiteFieldsApi(site),
           heroImageUrl: pickText('heroImageUrl'),
           heroCtaText: pickText('heroCtaText'),
           heroCtaLink: pickText('heroCtaLink'),
@@ -627,6 +692,7 @@ export default async function handler(req: RequestWithQuery, res: ServerResponse
           blogConfig: initialBlogConfig,
           blogPosts: initialBlogPosts,
           ...(initialCheckoutSettings ? { checkoutSettings: initialCheckoutSettings } : {}),
+          ...(initialBusinessWorkspace ? { businessWorkspace: initialBusinessWorkspace } : {}),
         };
 
         // Optional read-only server enrichment using SUPABASE_SERVICE_ROLE_KEY (for 20261029 slim RPC + live stock)
@@ -1025,7 +1091,13 @@ export default async function handler(req: RequestWithQuery, res: ServerResponse
                   return tableCheckoutSettings || configCheckoutSettings;
                 })();
 
-                const { store_id: _droppedStoreId, storeId: _droppedCamelStoreId, ...cleanHydrated } = hydratedSite;
+                const resolvedBusinessWorkspace = sanitizeBusinessWorkspacePublicApi(
+                  rowConfig.businessWorkspace ||
+                    rowConfig.socialLinks?.__storefrontMeta?.businessWorkspace ||
+                    initialBusinessWorkspace
+                );
+
+                const cleanHydrated = stripPrivatePublicSiteFieldsApi(hydratedSite);
                 hydratedSite = {
                   ...cleanHydrated,
                   ...(uuidRe.test(resolvedWebsiteId) ? { id: resolvedWebsiteId } : {}),
@@ -1034,6 +1106,7 @@ export default async function handler(req: RequestWithQuery, res: ServerResponse
                   blogConfig: effectiveBlogConfig,
                   blogPosts: liveBlogPosts,
                   ...(resolvedCheckoutSettings ? { checkoutSettings: resolvedCheckoutSettings } : {}),
+                  ...(resolvedBusinessWorkspace ? { businessWorkspace: resolvedBusinessWorkspace } : {}),
                 };
               }
             }

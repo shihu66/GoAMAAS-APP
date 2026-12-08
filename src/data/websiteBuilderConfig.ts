@@ -65,6 +65,42 @@ export const CATEGORY_SPECS: CategorySpec[] = [
     primaryCtaOptions: ['Explore Collection', 'Shop New Arrivals', 'Order via WhatsApp'],
     secondaryCtaOptions: ['View Size Guide', 'Contact Stylist'],
   },
+  {
+    id: 'grocery',
+    label: 'Grocery & Supermarket',
+    group: 'Commerce',
+    shortDesc: 'Fresh daily produce, weight/unit pricing, expiry tracking, and zone delivery.',
+    iconName: 'ShoppingBag',
+    itemTypeLabel: 'Grocery Items',
+    defaultItems: [
+      { name: 'Organic Farm Vegetable Basket (3 kg)', price: '৳490', description: 'Seasonal freshly harvested vegetables packed daily.' },
+      { name: 'Premium Miniket Rice (5 kg Pack)', price: '৳410', description: 'Aged aromatic grain, cleaned and double-sealed.' },
+    ],
+    customFields: [
+      { key: 'deliveryZones', label: 'Same-Day Delivery Zones', type: 'text', placeholder: 'e.g. Dhanmondi, Banani, Gulshan, Uttara', defaultValue: 'Inside City Zones (2 Hours)' },
+      { key: 'minOrderValue', label: 'Minimum Delivery Order', type: 'text', placeholder: 'e.g. ৳300', defaultValue: '৳300' },
+    ],
+    primaryCtaOptions: ['Order Groceries', 'Browse Fresh Stock', 'Order on WhatsApp'],
+    secondaryCtaOptions: ['Check Delivery Zones', 'Call Store'],
+  },
+  {
+    id: 'electronics',
+    label: 'Electronics & Gadgets',
+    group: 'Commerce',
+    shortDesc: 'Verified tech specs, serial warranty coverage, and gadget repair inquiries.',
+    iconName: 'Cpu',
+    itemTypeLabel: 'Devices & Gadgets',
+    defaultItems: [
+      { name: 'Pro ANC Wireless Headphones', price: '৳6,400', description: '40h battery life, Bluetooth 5.3, 12-month official replacement warranty.' },
+      { name: '65W GaN Fast Charger Dock', price: '৳2,150', description: 'Triple USB-C/A PD 3.0 adapter with surge protection.' },
+    ],
+    customFields: [
+      { key: 'warrantyPolicy', label: 'Warranty & Serial Verification', type: 'text', placeholder: 'e.g. 12-Month Official Brand Warranty', defaultValue: 'Official Brand & Shop Warranty Included' },
+      { key: 'repairSupport', label: 'Repair Desk Availability', type: 'text', placeholder: 'e.g. Walk-in & Courier Service Desk Available' },
+    ],
+    primaryCtaOptions: ['Browse Devices', 'Check Specs & Buy', 'Ask Tech Support'],
+    secondaryCtaOptions: ['Warranty Policy', 'Request Repair'],
+  },
 
   // --- Food & Hospitality ---
   {
@@ -103,6 +139,24 @@ export const CATEGORY_SPECS: CategorySpec[] = [
     ],
     primaryCtaOptions: ['View Drink Menu', 'Order Ahead', 'WhatsApp Us'],
     secondaryCtaOptions: ['Location & Hours', 'Find Table'],
+  },
+  {
+    id: 'hotel',
+    label: 'Hotel & Accommodation',
+    group: 'Food & Hospitality',
+    shortDesc: 'Room categories, nightly rates, amenities, check-in/out calendar, and guest bookings.',
+    iconName: 'BedDouble',
+    itemTypeLabel: 'Rooms & Suites',
+    defaultItems: [
+      { name: 'Deluxe King Suite', price: '৳6,800/night', description: 'King bed, city balcony, breakfast included, high-speed Wi-Fi.' },
+      { name: 'Executive Family Suite', price: '৳10,500/night', description: 'Spacious two-room stay for up to 4 guests with lounge access.' },
+    ],
+    customFields: [
+      { key: 'checkInOutTime', label: 'Check-In / Check-Out Policy', type: 'text', placeholder: 'e.g. Check-in 2:00 PM · Check-out 12:00 PM', defaultValue: 'Check-in 2:00 PM · Check-out 12:00 PM' },
+      { key: 'hotelAmenities', label: 'Property Amenities', type: 'text', placeholder: 'e.g. Free Breakfast, Wi-Fi, Parking, Airport Shuttle', defaultValue: 'Breakfast, Wi-Fi & 24h Reception' },
+    ],
+    primaryCtaOptions: ['Book Your Stay', 'Check Room Rates', 'WhatsApp Front Desk'],
+    secondaryCtaOptions: ['View Amenities', 'Call Reception'],
   },
 
   // --- Property & Construction ---
@@ -233,6 +287,42 @@ export const CATEGORY_SPECS: CategorySpec[] = [
     ],
     primaryCtaOptions: ['Book Consultation', 'WhatsApp Me', 'Download Resume'],
     secondaryCtaOptions: ['View Projects', 'Send Email'],
+  },
+  {
+    id: 'education',
+    label: 'Education & Coaching',
+    group: 'Professional Services',
+    shortDesc: 'Courses, syllabi, instructor profiles, batch schedules, student registration & fees.',
+    iconName: 'GraduationCap',
+    itemTypeLabel: 'Courses & Programs',
+    defaultItems: [
+      { name: 'Applied English & IELTS Intensive', price: '৳7,500', description: '10-week guided cohort with weekly mock labs and mentor feedback.' },
+      { name: 'Full-Stack Web Engineering', price: '৳12,000', description: '12-week hands-on TypeScript, React & SQL project cohort.' },
+    ],
+    customFields: [
+      { key: 'classMode', label: 'Teaching Format', type: 'text', placeholder: 'e.g. In-Person Classroom, Live Online & Hybrid', defaultValue: 'Hybrid (Classroom + Live Online)' },
+      { key: 'admissionHotline', label: 'Admission Desk Hours', type: 'text', placeholder: 'e.g. Sat–Thu 10:00 AM – 8:00 PM', defaultValue: '10:00 AM – 8:00 PM (Sat–Thu)' },
+    ],
+    primaryCtaOptions: ['Enroll in a Course', 'View Batch Schedule', 'WhatsApp Admissions'],
+    secondaryCtaOptions: ['Download Syllabus', 'Call Campus'],
+  },
+  {
+    id: 'automotive',
+    label: 'Automotive & Repair',
+    group: 'Professional Services',
+    shortDesc: 'Vehicle servicing, diagnostics, technician roster, and repair job appointments.',
+    iconName: 'Wrench',
+    itemTypeLabel: 'Repair Services',
+    defaultItems: [
+      { name: 'Full Synthetic Oil & Filter Service', price: '৳3,800', description: 'Engine oil replacement, OEM filter, and 24-point vehicle inspection.' },
+      { name: 'Computer Diagnostics & AC Tune-Up', price: '৳2,400', description: 'OBD-II fault scan, cooling pressure test, and cabin hygiene check.' },
+    ],
+    customFields: [
+      { key: 'supportedVehicles', label: 'Vehicle Types Supported', type: 'text', placeholder: 'e.g. Sedans, SUVs, Hybrids, Japanese & European', defaultValue: 'Sedans, SUVs & Hybrid Vehicles' },
+      { key: 'bayHours', label: 'Service Bay Hours', type: 'text', placeholder: 'e.g. 9:30 AM – 8:00 PM (Sat–Thu)', defaultValue: '9:30 AM – 8:00 PM (Sat–Thu)' },
+    ],
+    primaryCtaOptions: ['Book Service Bay', 'Track Repair Status', 'WhatsApp Garage'],
+    secondaryCtaOptions: ['View Service Rates', 'Call Workshop'],
   },
 
   // --- Flexible Categories ---

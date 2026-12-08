@@ -322,18 +322,22 @@ function maskSecretRowToStatus(row: any): Record<string, any> {
   };
 }
 
+const PAYMENT_READ_ROLES = new Set(['owner', 'admin', 'manager', 'staff']);
+const PAYMENT_MANAGE_ROLES = new Set(['owner', 'admin', 'manager']);
+
 async function authorizeMerchantWebsiteAccess(params: {
   supabaseUrl: string;
   dbHeaders: Record<string, string>;
   websiteId: string;
   authUserId: string;
+  requiredAccess: 'read' | 'write';
 }): Promise<{
   allowed: boolean;
   statusCode: number;
   error?: string;
   siteRow?: Record<string, any>;
 }> {
-  const { supabaseUrl, dbHeaders, websiteId, authUserId } = params;
+  const { supabaseUrl, dbHeaders, websiteId, authUserId, requiredAccess } = params;
   const siteResp = await fetch(
     `${supabaseUrl}/rest/v1/subscribed_websites?id=eq.${encodeURIComponent(websiteId)}&select=id,user_id,store_id,config&limit=1`,
     { method: 'GET', headers: dbHeaders }
@@ -358,25 +362,50 @@ async function authorizeMerchantWebsiteAccess(params: {
       `${supabaseUrl}/rest/v1/stores?id=eq.${encodeURIComponent(siteStoreId)}&select=id,owner_id&limit=1`,
       { method: 'GET', headers: dbHeaders }
     );
-    if (storeResp.ok) {
-      const storeRows = (await storeResp.json()) as any[];
-      if (
-        Array.isArray(storeRows) &&
-        storeRows[0] &&
-        String(storeRows[0].owner_id || '').trim() === authUserId
-      ) {
-        return { allowed: true, statusCode: 200, siteRow };
-      }
+    if (!storeResp.ok) {
+      return { allowed: false, statusCode: 502, error: 'Failed to verify store ownership.' };
+    }
+    const storeRows = (await storeResp.json()) as any[];
+    if (
+      Array.isArray(storeRows) &&
+      storeRows[0] &&
+      String(storeRows[0].owner_id || '').trim() === authUserId
+    ) {
+      return { allowed: true, statusCode: 200, siteRow };
     }
 
     const memberResp = await fetch(
-      `${supabaseUrl}/rest/v1/store_members?store_id=eq.${encodeURIComponent(siteStoreId)}&user_id=eq.${encodeURIComponent(authUserId)}&status=eq.active&select=id,role&limit=1`,
+      `${supabaseUrl}/rest/v1/store_members?store_id=eq.${encodeURIComponent(siteStoreId)}&user_id=eq.${encodeURIComponent(authUserId)}&status=eq.active&select=id,role,status&limit=1`,
       { method: 'GET', headers: dbHeaders }
     );
-    if (memberResp.ok) {
-      const memRows = (await memberResp.json()) as any[];
-      if (Array.isArray(memRows) && memRows.length > 0) {
+    if (!memberResp.ok) {
+      return { allowed: false, statusCode: 502, error: 'Failed to verify store member permissions.' };
+    }
+    const memRows = (await memberResp.json()) as any[];
+    const memRow = Array.isArray(memRows) && memRows.length > 0 ? memRows[0] : null;
+    if (memRow) {
+      const hasExplicitStatus = Object.prototype.hasOwnProperty.call(memRow, 'status');
+      const memberStatus = String(memRow.status || '').trim().toLowerCase();
+      if (hasExplicitStatus && memberStatus !== 'active') {
+        return {
+          allowed: false,
+          statusCode: 403,
+          error: 'Unauthorized: Inactive store members cannot access payment settings.',
+        };
+      }
+      const memberRole = String(memRow.role || '').trim().toLowerCase();
+      if (requiredAccess === 'read' && PAYMENT_READ_ROLES.has(memberRole)) {
         return { allowed: true, statusCode: 200, siteRow };
+      }
+      if (requiredAccess === 'write' && PAYMENT_MANAGE_ROLES.has(memberRole)) {
+        return { allowed: true, statusCode: 200, siteRow };
+      }
+      if (PAYMENT_READ_ROLES.has(memberRole)) {
+        return {
+          allowed: false,
+          statusCode: 403,
+          error: 'Forbidden: Only store owners and managers can modify payment or delivery settings.',
+        };
       }
     }
   }
@@ -457,6 +486,7 @@ export default async function handler(req: RequestWithQuery, res: ServerResponse
         dbHeaders,
         websiteId,
         authUserId,
+        requiredAccess: 'read',
       });
       if (!authCheck.allowed || !authCheck.siteRow) {
         sendJson(res, authCheck.statusCode, { ok: false, error: authCheck.error || 'Unauthorized' });
@@ -557,6 +587,7 @@ export default async function handler(req: RequestWithQuery, res: ServerResponse
       dbHeaders,
       websiteId,
       authUserId,
+      requiredAccess: 'write',
     });
     if (!authCheck.allowed || !authCheck.siteRow) {
       sendJson(res, authCheck.statusCode, { ok: false, error: authCheck.error || 'Unauthorized' });

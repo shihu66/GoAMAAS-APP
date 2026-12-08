@@ -4,6 +4,7 @@ import {
   OrderItemMetadata,
   Product,
   ProductCatalogMetaEntry,
+  PublicBusinessWorkspaceConfig,
   SubscribedWebsite,
   WebsiteBlogConfig,
   WebsiteBlogPost,
@@ -12,6 +13,7 @@ import {
   WebsiteSectionConfig,
   WebsiteThemeSettings,
 } from '../types';
+import { sanitizePublicBusinessWorkspace } from '../data/businessCapabilities';
 import {
   isValidCustomerPaymentReference,
   sanitizeCheckoutSettingsForPublic,
@@ -226,6 +228,7 @@ export interface PublicStorefrontMetaEnvelope {
   blogConfig?: SubscribedWebsite['blogConfig'];
   blogPosts?: SubscribedWebsite['blogPosts'];
   checkoutSettings?: MerchantCheckoutSettings;
+  businessWorkspace?: PublicBusinessWorkspaceConfig;
 }
 
 export function sanitizeSocialLinksObject(raw: unknown): SubscribedWebsite['socialLinks'] {
@@ -273,6 +276,9 @@ export function embedPublicStorefrontMetaInConfig(
 
   const rawCheckoutSettings = rawConfig.checkoutSettings ?? existingMeta?.checkoutSettings;
   const resolvedCheckoutSettings = sanitizeCheckoutSettingsForPublic(rawCheckoutSettings);
+  const resolvedBusinessWorkspace = sanitizePublicBusinessWorkspace(
+    rawConfig.businessWorkspace ?? existingMeta?.businessWorkspace
+  );
 
   const meta: PublicStorefrontMetaEnvelope = {
     heroImageUrl: typeof rawConfig.heroImageUrl === 'string' ? rawConfig.heroImageUrl.trim() : '',
@@ -304,6 +310,7 @@ export function embedPublicStorefrontMetaInConfig(
     ...(resolvedMetaBlogConfig ? { blogConfig: resolvedMetaBlogConfig } : {}),
     ...(resolvedMetaBlogPosts !== undefined ? { blogPosts: resolvedMetaBlogPosts } : {}),
     ...(resolvedCheckoutSettings ? { checkoutSettings: resolvedCheckoutSettings } : {}),
+    ...(resolvedBusinessWorkspace ? { businessWorkspace: resolvedBusinessWorkspace } : {}),
   };
 
   return {
@@ -316,6 +323,9 @@ export function embedPublicStorefrontMetaInConfig(
       : {}),
     ...(rawConfig.checkoutSettings !== undefined && resolvedCheckoutSettings
       ? { checkoutSettings: resolvedCheckoutSettings }
+      : {}),
+    ...(rawConfig.businessWorkspace !== undefined && resolvedBusinessWorkspace
+      ? { businessWorkspace: resolvedBusinessWorkspace }
       : {}),
     socialLinks: {
       ...cleanSocials,
@@ -344,6 +354,7 @@ export function extractPublicStorefrontMeta(raw: Record<string, any> | null | un
   blogConfig?: SubscribedWebsite['blogConfig'];
   blogPosts?: SubscribedWebsite['blogPosts'];
   checkoutSettings?: MerchantCheckoutSettings;
+  businessWorkspace?: PublicBusinessWorkspaceConfig;
 } {
   const src = raw && typeof raw === 'object' ? raw : {};
   const cfg = src.config && typeof src.config === 'object' ? src.config : {};
@@ -415,6 +426,9 @@ export function extractPublicStorefrontMeta(raw: Record<string, any> | null | un
   const checkoutSettings = sanitizeCheckoutSettingsForPublic(
     src.checkoutSettings || cfg.checkoutSettings || metaRaw.checkoutSettings
   );
+  const businessWorkspace = sanitizePublicBusinessWorkspace(
+    src.businessWorkspace || cfg.businessWorkspace || metaRaw.businessWorkspace
+  );
 
   return {
     socialLinks: sanitizeSocialLinksObject(rawSocials),
@@ -436,6 +450,7 @@ export function extractPublicStorefrontMeta(raw: Record<string, any> | null | un
     blogConfig,
     blogPosts: blogPosts.filter((p: any) => p && String(p.status || '').trim().toLowerCase() === 'published'),
     ...(checkoutSettings ? { checkoutSettings } : {}),
+    ...(businessWorkspace ? { businessWorkspace } : {}),
   };
 }
 
@@ -469,6 +484,12 @@ export function mapResolvedPublicWebsitePayload(data: Record<string, any>): Subs
       data.checkout_settings ||
       storefrontMeta.checkoutSettings ||
       data.config?.checkoutSettings
+  );
+  const resolvedBusinessWorkspace = sanitizePublicBusinessWorkspace(
+    data.businessWorkspace ||
+      data.business_workspace ||
+      storefrontMeta.businessWorkspace ||
+      data.config?.businessWorkspace
   );
 
   return {
@@ -515,6 +536,7 @@ export function mapResolvedPublicWebsitePayload(data: Record<string, any>): Subs
     blogConfig: resolvedBlogConfig,
     blogPosts: resolvedBlogPosts,
     ...(resolvedCheckoutSettings ? { checkoutSettings: resolvedCheckoutSettings } : {}),
+    ...(resolvedBusinessWorkspace ? { businessWorkspace: resolvedBusinessWorkspace } : {}),
     planName: data.planName || data.plan_tier || 'GoAMAAS Website',
     monthlyFee: Number(data.monthlyFee || data.monthly_fee || 600),
     subscriptionStatus: data.subscriptionStatus || data.status || 'active',
