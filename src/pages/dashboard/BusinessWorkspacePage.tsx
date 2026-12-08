@@ -15,9 +15,11 @@ import {
 } from '../../lib/businessWorkspaceApi';
 import { RestaurantWorkspace } from '../../components/dashboard/modules/RestaurantWorkspace';
 import { BookingWorkspace } from '../../components/dashboard/modules/BookingWorkspace';
+import { HealthcareWorkspace } from '../../components/dashboard/modules/HealthcareWorkspace';
 import { EducationWorkspace } from '../../components/dashboard/modules/EducationWorkspace';
 import { RealEstateWorkspace } from '../../components/dashboard/modules/RealEstateWorkspace';
 import { HospitalityWorkspace } from '../../components/dashboard/modules/HospitalityWorkspace';
+import { SpecializedWorkspaces } from '../../components/dashboard/modules/SpecializedWorkspaces';
 import { CustomBuilderWorkspace } from '../../components/dashboard/modules/CustomBuilderWorkspace';
 import { Globe, Loader2, ArrowUpRight, AlertCircle } from 'lucide-react';
 
@@ -163,11 +165,15 @@ export const BusinessWorkspacePage: React.FC = () => {
     if (section === 'builder') {
       return <CustomBuilderWorkspace {...moduleProps} />;
     }
+    if (['events', 'digital', 'logistics', 'non_profit', 'gym', 'salon'].includes(capabilities.niche)) {
+      return <SpecializedWorkspaces {...moduleProps} niche={capabilities.niche} />;
+    }
     switch (capabilities.primaryModule) {
       case 'restaurant':
         return <RestaurantWorkspace {...moduleProps} />;
-      case 'booking':
       case 'healthcare':
+        return <HealthcareWorkspace {...moduleProps} />;
+      case 'booking':
       case 'automotive':
       case 'services':
         return <BookingWorkspace {...moduleProps} niche={capabilities.niche} />;

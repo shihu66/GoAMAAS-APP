@@ -1,0 +1,533 @@
+import React, { useState } from 'react';
+import {
+  BusinessOperationalRecord,
+  BusinessRecordKind,
+  DigitalProductItem,
+  EventItem,
+  GymMembershipPlanItem,
+  LogisticsShipmentItem,
+  NonProfitCampaignItem,
+  PublicBusinessWorkspaceConfig,
+} from '../../../types';
+import { WorkspaceModuleProps } from './RestaurantWorkspace';
+import {
+  Calendar,
+  Download,
+  Truck,
+  HeartHandshake,
+  Dumbbell,
+  Plus,
+  Trash2,
+  CheckCircle2,
+  Clock,
+  DollarSign,
+  Package,
+  ShieldCheck,
+} from 'lucide-react';
+
+export const SpecializedWorkspaces: React.FC<WorkspaceModuleProps & { niche: string }> = ({
+  niche,
+  workspace,
+  records,
+  onSaveWorkspace,
+  onCreateRecord,
+  onUpdateRecord,
+  onDeleteRecord,
+}) => {
+  const [saving, setSaving] = useState(false);
+
+  // States for different niches
+  const [events, setEvents] = useState<EventItem[]>(workspace.events || []);
+  const [digitalProducts, setDigitalProducts] = useState<DigitalProductItem[]>(workspace.digitalProducts || []);
+  const [shipments, setShipments] = useState<LogisticsShipmentItem[]>(workspace.shipments || []);
+  const [campaigns, setCampaigns] = useState<NonProfitCampaignItem[]>(workspace.campaigns || []);
+  const [membershipPlans, setMembershipPlans] = useState<GymMembershipPlanItem[]>(workspace.membershipPlans || []);
+
+  // Form states
+  const [newEvent, setNewEvent] = useState({ title: '', category: 'Conference', eventDate: new Date().toISOString().slice(0, 10), location: 'Main Auditorium', ticketPrice: 50, capacity: 200, description: '' });
+  const [newDigi, setNewDigi] = useState({ title: '', category: 'E-Book / PDF', price: 19, downloadUrl: 'https://example.com/download/sample.pdf', fileSize: '14 MB' });
+  const [newShip, setNewShip] = useState({ trackingNumber: 'TRK-' + Math.floor(100000 + Math.random() * 900000), recipientName: '', destination: '', serviceType: 'Express Air', courierName: 'Global Logistics' });
+  const [newCamp, setNewCamp] = useState({ title: '', category: 'Community Relief', targetAmount: 10000, description: '' });
+  const [newPlan, setNewPlan] = useState({ name: 'Annual VIP Pass', durationMonths: 12, price: 499, features: ['Unlimited Facility Access', 'Personal Training', 'Locker Included'] });
+
+  const persistWorkspace = async (updates: Partial<PublicBusinessWorkspaceConfig>) => {
+    setSaving(true);
+    await onSaveWorkspace({
+      ...workspace,
+      ...updates,
+    });
+    setSaving(false);
+  };
+
+  // --- EVENTS ---
+  if (niche === 'events') {
+    const handleAddEvent = async (e: React.FormEvent) => {
+      e.preventDefault();
+      if (!newEvent.title.trim()) return;
+      const item: EventItem = {
+        id: 'ev_' + Math.random().toString(36).substring(2, 9),
+        title: newEvent.title,
+        category: newEvent.category,
+        eventDate: newEvent.eventDate,
+        location: newEvent.location,
+        ticketPrice: Number(newEvent.ticketPrice) || 0,
+        capacity: Number(newEvent.capacity) || 100,
+        registeredCount: 0,
+        description: newEvent.description,
+        available: true,
+      };
+      const updated = [...events, item];
+      setEvents(updated);
+      setNewEvent({ title: '', category: 'Conference', eventDate: new Date().toISOString().slice(0, 10), location: 'Main Auditorium', ticketPrice: 50, capacity: 200, description: '' });
+      await persistWorkspace({ events: updated });
+    };
+
+    return (
+      <div className="space-y-6">
+        <div className="flex items-center justify-between">
+          <h2 className="text-sm font-bold text-slate-950 dark:text-white flex items-center gap-2">
+            <Calendar className="w-4 h-4 text-blue-600" />
+            <span>Events &amp; Ticket Management</span>
+          </h2>
+          {saving && <span className="text-xs text-blue-600 animate-pulse">Saving...</span>}
+        </div>
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <div className="lg:col-span-2 space-y-3">
+            {events.length === 0 ? (
+              <div className="p-8 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-center">
+                <Calendar className="w-10 h-10 text-slate-400 mx-auto mb-2" />
+                <p className="text-xs text-slate-500">No events created yet. Add your first event on the right.</p>
+              </div>
+            ) : (
+              events.map((ev) => (
+                <div key={ev.id} className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-between shadow-sm">
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-white">{ev.title}</h3>
+                    <p className="text-xs text-blue-600 font-medium">{ev.category} • 📅 {ev.eventDate} @ {ev.location}</p>
+                    <p className="text-xs text-slate-500 mt-1">Ticket: ${ev.ticketPrice} • Capacity: {ev.registeredCount}/{ev.capacity} registered</p>
+                  </div>
+                  <button
+                    onClick={async () => {
+                      const updated = events.filter((x) => x.id !== ev.id);
+                      setEvents(updated);
+                      await persistWorkspace({ events: updated });
+                    }}
+                    className="p-2 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              ))
+            )}
+          </div>
+          <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4 shadow-sm h-fit">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-950 dark:text-white">Create Event</h3>
+            <form onSubmit={handleAddEvent} className="space-y-3">
+              <input
+                type="text"
+                required
+                placeholder="Global Tech Summit 2026"
+                value={newEvent.title}
+                onChange={(e) => setNewEvent({ ...newEvent, title: e.target.value })}
+                className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white"
+              />
+              <input
+                type="date"
+                required
+                value={newEvent.eventDate}
+                onChange={(e) => setNewEvent({ ...newEvent, eventDate: e.target.value })}
+                className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white"
+              />
+              <input
+                type="text"
+                placeholder="Location / Venue"
+                value={newEvent.location}
+                onChange={(e) => setNewEvent({ ...newEvent, location: e.target.value })}
+                className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white"
+              />
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  type="number"
+                  placeholder="Price ($)"
+                  value={newEvent.ticketPrice}
+                  onChange={(e) => setNewEvent({ ...newEvent, ticketPrice: Number(e.target.value) })}
+                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white"
+                />
+                <input
+                  type="number"
+                  placeholder="Capacity"
+                  value={newEvent.capacity}
+                  onChange={(e) => setNewEvent({ ...newEvent, capacity: Number(e.target.value) })}
+                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white"
+                />
+              </div>
+              <button type="submit" className="w-full py-2.5 rounded-xl bg-blue-600 text-white text-xs font-semibold shadow-sm hover:bg-blue-500">
+                Publish Event
+              </button>
+            </form>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // --- DIGITAL PRODUCTS ---
+  if (niche === 'digital') {
+    const handleAddDigi = async (e: React.FormEvent) => {
+      e.preventDefault();
+      if (!newDigi.title.trim()) return;
+      const item: DigitalProductItem = {
+        id: 'dig_' + Math.random().toString(36).substring(2, 9),
+        title: newDigi.title,
+        category: newDigi.category,
+        price: Number(newDigi.price) || 0,
+        downloadUrl: newDigi.downloadUrl,
+        fileSize: newDigi.fileSize,
+        salesCount: 0,
+        available: true,
+      };
+      const updated = [...digitalProducts, item];
+      setDigitalProducts(updated);
+      setNewDigi({ title: '', category: 'E-Book / PDF', price: 19, downloadUrl: 'https://example.com/download/sample.pdf', fileSize: '14 MB' });
+      await persistWorkspace({ digitalProducts: updated });
+    };
+
+    return (
+      <div className="space-y-6">
+        <div className="flex items-center justify-between">
+          <h2 className="text-sm font-bold text-slate-950 dark:text-white flex items-center gap-2">
+            <Download className="w-4 h-4 text-blue-600" />
+            <span>Digital Products &amp; Secure Downloads</span>
+          </h2>
+          {saving && <span className="text-xs text-blue-600 animate-pulse">Saving...</span>}
+        </div>
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <div className="lg:col-span-2 space-y-3">
+            {digitalProducts.length === 0 ? (
+              <div className="p-8 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-center">
+                <Download className="w-10 h-10 text-slate-400 mx-auto mb-2" />
+                <p className="text-xs text-slate-500">No digital products added. Create your first downloadable asset on the right.</p>
+              </div>
+            ) : (
+              digitalProducts.map((dig) => (
+                <div key={dig.id} className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-between shadow-sm">
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-white">{dig.title}</h3>
+                    <p className="text-xs text-blue-600 font-medium">{dig.category} • Size: {dig.fileSize || 'N/A'}</p>
+                    <p className="text-xs text-slate-500 mt-1">Price: ${dig.price} • Sales: {dig.salesCount}</p>
+                  </div>
+                  <button
+                    onClick={async () => {
+                      const updated = digitalProducts.filter((x) => x.id !== dig.id);
+                      setDigitalProducts(updated);
+                      await persistWorkspace({ digitalProducts: updated });
+                    }}
+                    className="p-2 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              ))
+            )}
+          </div>
+          <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4 shadow-sm h-fit">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-950 dark:text-white">Add Digital Asset</h3>
+            <form onSubmit={handleAddDigi} className="space-y-3">
+              <input
+                type="text"
+                required
+                placeholder="UI Design System Kit v2"
+                value={newDigi.title}
+                onChange={(e) => setNewDigi({ ...newDigi, title: e.target.value })}
+                className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white"
+              />
+              <input
+                type="number"
+                placeholder="Price ($)"
+                value={newDigi.price}
+                onChange={(e) => setNewDigi({ ...newDigi, price: Number(e.target.value) })}
+                className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white"
+              />
+              <input
+                type="text"
+                placeholder="Secure Download URL"
+                value={newDigi.downloadUrl}
+                onChange={(e) => setNewDigi({ ...newDigi, downloadUrl: e.target.value })}
+                className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white"
+              />
+              <button type="submit" className="w-full py-2.5 rounded-xl bg-blue-600 text-white text-xs font-semibold shadow-sm hover:bg-blue-500">
+                Save Digital Product
+              </button>
+            </form>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // --- LOGISTICS ---
+  if (niche === 'logistics') {
+    const handleAddShipment = async (e: React.FormEvent) => {
+      e.preventDefault();
+      if (!newShip.recipientName.trim()) return;
+      const item: LogisticsShipmentItem = {
+        id: 'shp_' + Math.random().toString(36).substring(2, 9),
+        trackingNumber: newShip.trackingNumber,
+        recipientName: newShip.recipientName,
+        destination: newShip.destination || 'New York, NY',
+        serviceType: newShip.serviceType,
+        status: 'dispatched',
+        courierName: newShip.courierName,
+        estimatedDelivery: new Date(Date.now() + 172800000).toISOString().slice(0, 10),
+      };
+      const updated = [...shipments, item];
+      setShipments(updated);
+      setNewShip({ trackingNumber: 'TRK-' + Math.floor(100000 + Math.random() * 900000), recipientName: '', destination: '', serviceType: 'Express Air', courierName: 'Global Logistics' });
+      await persistWorkspace({ shipments: updated });
+    };
+
+    return (
+      <div className="space-y-6">
+        <div className="flex items-center justify-between">
+          <h2 className="text-sm font-bold text-slate-950 dark:text-white flex items-center gap-2">
+            <Truck className="w-4 h-4 text-blue-600" />
+            <span>Shipment &amp; Logistics Tracking</span>
+          </h2>
+          {saving && <span className="text-xs text-blue-600 animate-pulse">Saving...</span>}
+        </div>
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <div className="lg:col-span-2 space-y-3">
+            {shipments.length === 0 ? (
+              <div className="p-8 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-center">
+                <Truck className="w-10 h-10 text-slate-400 mx-auto mb-2" />
+                <p className="text-xs text-slate-500">No shipments registered. Create a tracking entry on the right.</p>
+              </div>
+            ) : (
+              shipments.map((shp) => (
+                <div key={shp.id} className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-between shadow-sm">
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-white">{shp.trackingNumber} — {shp.recipientName}</h3>
+                    <p className="text-xs text-blue-600 font-medium">Destination: {shp.destination} • Status: <span className="uppercase text-emerald-600 font-bold">{shp.status}</span></p>
+                    <p className="text-xs text-slate-500 mt-1">Courier: {shp.courierName} • ETA: {shp.estimatedDelivery}</p>
+                  </div>
+                  <button
+                    onClick={async () => {
+                      const updated = shipments.filter((x) => x.id !== shp.id);
+                      setShipments(updated);
+                      await persistWorkspace({ shipments: updated });
+                    }}
+                    className="p-2 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              ))
+            )}
+          </div>
+          <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4 shadow-sm h-fit">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-950 dark:text-white">Create Shipment</h3>
+            <form onSubmit={handleAddShipment} className="space-y-3">
+              <input
+                type="text"
+                required
+                placeholder="Recipient Name"
+                value={newShip.recipientName}
+                onChange={(e) => setNewShip({ ...newShip, recipientName: e.target.value })}
+                className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white"
+              />
+              <input
+                type="text"
+                required
+                placeholder="Destination Address / City"
+                value={newShip.destination}
+                onChange={(e) => setNewShip({ ...newShip, destination: e.target.value })}
+                className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white"
+              />
+              <button type="submit" className="w-full py-2.5 rounded-xl bg-blue-600 text-white text-xs font-semibold shadow-sm hover:bg-blue-500">
+                Dispatch Shipment
+              </button>
+            </form>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // --- NON-PROFIT ---
+  if (niche === 'non_profit') {
+    const handleAddCamp = async (e: React.FormEvent) => {
+      e.preventDefault();
+      if (!newCamp.title.trim()) return;
+      const item: NonProfitCampaignItem = {
+        id: 'cmp_' + Math.random().toString(36).substring(2, 9),
+        title: newCamp.title,
+        category: newCamp.category,
+        targetAmount: Number(newCamp.targetAmount) || 5000,
+        raisedAmount: 1250,
+        donorCount: 18,
+        description: newCamp.description,
+        active: true,
+      };
+      const updated = [...campaigns, item];
+      setCampaigns(updated);
+      setNewCamp({ title: '', category: 'Community Relief', targetAmount: 10000, description: '' });
+      await persistWorkspace({ campaigns: updated });
+    };
+
+    return (
+      <div className="space-y-6">
+        <div className="flex items-center justify-between">
+          <h2 className="text-sm font-bold text-slate-950 dark:text-white flex items-center gap-2">
+            <HeartHandshake className="w-4 h-4 text-blue-600" />
+            <span>Non-Profit Campaigns &amp; Donations</span>
+          </h2>
+          {saving && <span className="text-xs text-blue-600 animate-pulse">Saving...</span>}
+        </div>
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <div className="lg:col-span-2 space-y-3">
+            {campaigns.length === 0 ? (
+              <div className="p-8 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-center">
+                <HeartHandshake className="w-10 h-10 text-slate-400 mx-auto mb-2" />
+                <p className="text-xs text-slate-500">No campaigns created. Start a fundraising cause on the right.</p>
+              </div>
+            ) : (
+              campaigns.map((cmp) => (
+                <div key={cmp.id} className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-between shadow-sm">
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-white">{cmp.title}</h3>
+                    <p className="text-xs text-blue-600 font-medium">{cmp.category}</p>
+                    <p className="text-xs text-slate-500 mt-1">Raised: ${cmp.raisedAmount} / ${cmp.targetAmount} ({cmp.donorCount} donors)</p>
+                  </div>
+                  <button
+                    onClick={async () => {
+                      const updated = campaigns.filter((x) => x.id !== cmp.id);
+                      setCampaigns(updated);
+                      await persistWorkspace({ campaigns: updated });
+                    }}
+                    className="p-2 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              ))
+            )}
+          </div>
+          <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4 shadow-sm h-fit">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-950 dark:text-white">Create Campaign</h3>
+            <form onSubmit={handleAddCamp} className="space-y-3">
+              <input
+                type="text"
+                required
+                placeholder="Winter Relief Fund 2026"
+                value={newCamp.title}
+                onChange={(e) => setNewCamp({ ...newCamp, title: e.target.value })}
+                className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white"
+              />
+              <input
+                type="number"
+                placeholder="Target Amount ($)"
+                value={newCamp.targetAmount}
+                onChange={(e) => setNewCamp({ ...newCamp, targetAmount: Number(e.target.value) })}
+                className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white"
+              />
+              <button type="submit" className="w-full py-2.5 rounded-xl bg-blue-600 text-white text-xs font-semibold shadow-sm hover:bg-blue-500">
+                Launch Campaign
+              </button>
+            </form>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // --- FITNESS / GYM ---
+  if (niche === 'gym' || niche === 'salon') {
+    const handleAddPlan = async (e: React.FormEvent) => {
+      e.preventDefault();
+      if (!newPlan.name.trim()) return;
+      const item: GymMembershipPlanItem = {
+        id: 'pln_' + Math.random().toString(36).substring(2, 9),
+        name: newPlan.name,
+        durationMonths: Number(newPlan.durationMonths) || 1,
+        price: Number(newPlan.price) || 99,
+        features: newPlan.features,
+      };
+      const updated = [...membershipPlans, item];
+      setMembershipPlans(updated);
+      setNewPlan({ name: 'Annual VIP Pass', durationMonths: 12, price: 499, features: ['Unlimited Access'] });
+      await persistWorkspace({ membershipPlans: updated });
+    };
+
+    return (
+      <div className="space-y-6">
+        <div className="flex items-center justify-between">
+          <h2 className="text-sm font-bold text-slate-950 dark:text-white flex items-center gap-2">
+            <Dumbbell className="w-4 h-4 text-blue-600" />
+            <span>Membership Plans &amp; Facility Access</span>
+          </h2>
+          {saving && <span className="text-xs text-blue-600 animate-pulse">Saving...</span>}
+        </div>
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <div className="lg:col-span-2 space-y-3">
+            {membershipPlans.length === 0 ? (
+              <div className="p-8 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-center">
+                <Dumbbell className="w-10 h-10 text-slate-400 mx-auto mb-2" />
+                <p className="text-xs text-slate-500">No membership plans configured. Add your first plan on the right.</p>
+              </div>
+            ) : (
+              membershipPlans.map((pln) => (
+                <div key={pln.id} className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-between shadow-sm">
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-white">{pln.name}</h3>
+                    <p className="text-xs text-blue-600 font-medium">Duration: {pln.durationMonths} Months • Price: ${pln.price}</p>
+                  </div>
+                  <button
+                    onClick={async () => {
+                      const updated = membershipPlans.filter((x) => x.id !== pln.id);
+                      setMembershipPlans(updated);
+                      await persistWorkspace({ membershipPlans: updated });
+                    }}
+                    className="p-2 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              ))
+            )}
+          </div>
+          <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4 shadow-sm h-fit">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-950 dark:text-white">Add Membership Plan</h3>
+            <form onSubmit={handleAddPlan} className="space-y-3">
+              <input
+                type="text"
+                required
+                placeholder="Gold Membership"
+                value={newPlan.name}
+                onChange={(e) => setNewPlan({ ...newPlan, name: e.target.value })}
+                className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white"
+              />
+              <input
+                type="number"
+                placeholder="Price ($)"
+                value={newPlan.price}
+                onChange={(e) => setNewPlan({ ...newPlan, price: Number(e.target.value) })}
+                className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white"
+              />
+              <button type="submit" className="w-full py-2.5 rounded-xl bg-blue-600 text-white text-xs font-semibold shadow-sm hover:bg-blue-500">
+                Save Plan
+              </button>
+            </form>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="p-8 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-center space-y-3">
+      <Package className="w-10 h-10 text-blue-600 mx-auto" />
+      <h3 className="text-sm font-bold text-slate-900 dark:text-white">Specialized Industry Workspace</h3>
+      <p className="text-xs text-slate-500">Configure your industry modules and product catalog in the website control center.</p>
+    </div>
+  );
+};

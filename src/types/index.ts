@@ -1195,6 +1195,37 @@ export interface StaffProfileItem {
   available: boolean;
 }
 
+export interface DoctorProfileItem {
+  id: string;
+  name: string;
+  qualification: string;
+  specialization: string;
+  consultationFee: number;
+  bio?: string;
+  avatarUrl?: string;
+  available: boolean;
+}
+
+export interface ChamberLocationItem {
+  id: string;
+  name: string;
+  address: string;
+  phone?: string;
+  roomNumber?: string;
+  mapLink?: string;
+}
+
+export interface VisitingScheduleItem {
+  id: string;
+  doctorId: string;
+  chamberId: string;
+  daysOfWeek: string[];
+  startTime: string;
+  endTime: string;
+  slotMinutes: number;
+  maxPatientsPerSlot: number;
+}
+
 export interface AppointmentBookingRecord {
   id: string;
   websiteId: string;
@@ -1394,6 +1425,61 @@ export interface VehicleRepairJobRecord {
   createdAt: string;
 }
 
+export interface EventItem {
+  id: string;
+  title: string;
+  category: string;
+  eventDate: string;
+  location: string;
+  ticketPrice: number;
+  capacity: number;
+  registeredCount: number;
+  description?: string;
+  available: boolean;
+}
+
+export interface DigitalProductItem {
+  id: string;
+  title: string;
+  category: string;
+  price: number;
+  downloadUrl: string;
+  fileSize?: string;
+  salesCount: number;
+  available: boolean;
+}
+
+export interface LogisticsShipmentItem {
+  id: string;
+  trackingNumber: string;
+  recipientName: string;
+  destination: string;
+  serviceType: string;
+  status: 'dispatched' | 'in_transit' | 'out_for_delivery' | 'delivered';
+  courierName?: string;
+  estimatedDelivery?: string;
+}
+
+export interface NonProfitCampaignItem {
+  id: string;
+  title: string;
+  category: string;
+  targetAmount: number;
+  raisedAmount: number;
+  donorCount: number;
+  description?: string;
+  active: boolean;
+}
+
+export interface GymMembershipPlanItem {
+  id: string;
+  name: string;
+  durationMonths: number;
+  price: number;
+  features: string[];
+  popular?: boolean;
+}
+
 // --- Custom Business Builder & Public Submission Envelope ---
 export interface CustomBusinessSectionBlock {
   id: string;
@@ -1440,6 +1526,9 @@ export interface PublicBusinessWorkspaceConfig {
   menuItems?: RestaurantMenuItem[];
   serviceOfferings?: ServiceOfferingItem[];
   staffProfiles?: StaffProfileItem[];
+  doctorProfiles?: DoctorProfileItem[];
+  chamberLocations?: ChamberLocationItem[];
+  visitingSchedules?: VisitingScheduleItem[];
   courses?: CourseProgramItem[];
   batches?: CourseBatchSchedule[];
   properties?: PropertyListingItem[];
@@ -1447,6 +1536,11 @@ export interface PublicBusinessWorkspaceConfig {
   hotelRooms?: HotelRoomItem[];
   agencyProjects?: AgencyProjectItem[];
   vehicleTypesSupported?: string[];
+  events?: EventItem[];
+  digitalProducts?: DigitalProductItem[];
+  shipments?: LogisticsShipmentItem[];
+  campaigns?: NonProfitCampaignItem[];
+  membershipPlans?: GymMembershipPlanItem[];
   customSections?: CustomBusinessSectionBlock[];
   aiSummary?: string;
   updatedAt?: string;
