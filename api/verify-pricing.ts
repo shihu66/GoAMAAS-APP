@@ -545,10 +545,181 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
     }
     hasUserId = true;
 
-    // 2. Parse optional target service parameters from query or JSON body
-    const hostHeader = (req.headers['x-forwarded-host'] as string) || req.headers.host || 'localhost';
-    const cleanHost = hostHeader.split(':')[0].toLowerCase();
-    const parsedUrl = new URL(req.url || '/', `http://${cleanHost}`);
+    // 2. Validate Host / X-Forwarded-Host headers and parse request parameters safely
+    const isKnownPlatformHost = (host: string): boolean => {
+      if (!host || host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]') {
+        return true;
+      }
+      if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) return true;
+      if (host === 'amaas.xyz' || host.endsWith('.amaas.xyz') || host.endsWith('.localhost')) return true;
+      if (
+        host.endsWith('.vercel.app') ||
+        host.endsWith('.run.app') ||
+        host.endsWith('.web.app') ||
+        host.endsWith('.firebaseapp.com') ||
+        host.endsWith('.googleusercontent.com') ||
+        host.endsWith('.aistudio.google.com')
+      ) {
+        return true;
+      }
+      const envAppUrl = String(process.env.APP_URL || '').trim();
+      if (envAppUrl) {
+        try {
+          if (new URL(envAppUrl).hostname.toLowerCase() === host) return true;
+        } catch {}
+      }
+      return false;
+    };
+
+    const validateSingleHostValue = (
+      rawHeader: string | string[] | undefined,
+      label: 'Host' | 'X-Forwarded-Host'
+    ):
+      | { ok: true; provided: boolean; host: string }
+      | { ok: false; status: number; code: string; error: string } => {
+      if (rawHeader === undefined) {
+        return { ok: true, provided: false, host: 'localhost' };
+      }
+      if (Array.isArray(rawHeader)) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'INVALID_HOST_HEADER',
+          error: `Multiple ${label} headers are not permitted.`,
+        };
+      }
+      const trimmed = String(rawHeader).trim();
+      if (!trimmed) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'EMPTY_HOST_HEADER',
+          error: `${label} header cannot be empty.`,
+        };
+      }
+      if (trimmed.includes(',')) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'INVALID_HOST_HEADER',
+          error: `Comma-separated ${label} values are not permitted.`,
+        };
+      }
+      if (trimmed.length > 255) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'OVERSIZED_HOST_HEADER',
+          error: `${label} header exceeds maximum allowed length.`,
+        };
+      }
+      if (/[\u0000-\u0020\u007f@\/\\?#]/.test(trimmed)) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'INVALID_HOST_HEADER',
+          error: `Malformed ${label} header.`,
+        };
+      }
+
+      if (trimmed.startsWith('[')) {
+        const ipv6Match = trimmed.match(/^\[([0-9a-f:]+)\](?::(\d{1,5}))?$/i);
+        if (!ipv6Match) {
+          return { ok: false, status: 400, code: 'INVALID_HOST_HEADER', error: `Malformed ${label} header.` };
+        }
+        if (ipv6Match[2]) {
+          const port = Number(ipv6Match[2]);
+          if (port < 1 || port > 65535) {
+            return { ok: false, status: 400, code: 'INVALID_HOST_HEADER', error: `Invalid ${label} port.` };
+          }
+        }
+        return { ok: true, provided: true, host: `[${ipv6Match[1].toLowerCase()}]` };
+      }
+
+      const colonIdx = trimmed.indexOf(':');
+      let hostOnly = trimmed;
+      if (colonIdx !== -1) {
+        if (trimmed.indexOf(':', colonIdx + 1) !== -1) {
+          return { ok: false, status: 400, code: 'INVALID_HOST_HEADER', error: `Malformed ${label} header.` };
+        }
+        const portStr = trimmed.slice(colonIdx + 1);
+        if (!/^\d{1,5}$/.test(portStr) || Number(portStr) < 1 || Number(portStr) > 65535) {
+          return { ok: false, status: 400, code: 'INVALID_HOST_HEADER', error: `Invalid ${label} port.` };
+        }
+        hostOnly = trimmed.slice(0, colonIdx);
+      }
+
+      hostOnly = hostOnly.replace(/\.$/, '').toLowerCase();
+      if (!hostOnly || hostOnly.length > 253 || hostOnly.includes('..')) {
+        return { ok: false, status: 400, code: 'INVALID_HOST_HEADER', error: `Malformed ${label} hostname.` };
+      }
+
+      const isIpv4 = /^\d{1,3}(\.\d{1,3}){3}$/.test(hostOnly);
+      if (isIpv4) {
+        const validOctets = hostOnly.split('.').every((oct) => Number(oct) <= 255);
+        if (!validOctets) {
+          return { ok: false, status: 400, code: 'INVALID_HOST_HEADER', error: `Invalid IPv4 ${label} address.` };
+        }
+        return { ok: true, provided: true, host: hostOnly };
+      }
+
+      const isHostname =
+        hostOnly === 'localhost' ||
+        /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/.test(hostOnly);
+      if (!isHostname) {
+        return { ok: false, status: 400, code: 'INVALID_HOST_HEADER', error: `Invalid ${label} hostname.` };
+      }
+
+      return { ok: true, provided: true, host: hostOnly };
+    };
+
+    const hostCheck = validateSingleHostValue(req.headers.host, 'Host');
+    if (!hostCheck.ok) {
+      sendJson(res, hostCheck.status, { ok: false, code: hostCheck.code, error: hostCheck.error });
+      return;
+    }
+
+    const fwdCheck = validateSingleHostValue(req.headers['x-forwarded-host'], 'X-Forwarded-Host');
+    if (!fwdCheck.ok) {
+      sendJson(res, fwdCheck.status, { ok: false, code: fwdCheck.code, error: fwdCheck.error });
+      return;
+    }
+
+    const hasTrustedVercelProxy =
+      Boolean(String(req.headers['x-vercel-id'] || '').trim()) || process.env.VERCEL === '1';
+
+    if (fwdCheck.provided) {
+      const fwdAllowed = isKnownPlatformHost(fwdCheck.host);
+      if (!fwdAllowed && !(hasTrustedVercelProxy && hostCheck.provided && hostCheck.host === fwdCheck.host)) {
+        sendJson(res, 403, {
+          ok: false,
+          code: 'UNTRUSTED_FORWARDED_HOST',
+          error: 'Untrusted forwarded host header.',
+        });
+        return;
+      }
+      if (hostCheck.provided && hostCheck.host !== fwdCheck.host && !hasTrustedVercelProxy && !isKnownPlatformHost(hostCheck.host)) {
+        sendJson(res, 403, {
+          ok: false,
+          code: 'UNTRUSTED_FORWARDED_HOST',
+          error: 'Untrusted forwarded host header.',
+        });
+        return;
+      }
+    }
+
+    const requestUrl = String(req.url || '/');
+    if (requestUrl.startsWith('//') || requestUrl.startsWith('/\\')) {
+      sendJson(res, 400, { ok: false, code: 'INVALID_REQUEST_URL', error: 'Malformed request path.' });
+      return;
+    }
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(requestUrl.startsWith('/') ? requestUrl : `/${requestUrl}`, 'http://localhost');
+    } catch {
+      sendJson(res, 400, { ok: false, code: 'INVALID_REQUEST_URL', error: 'Malformed request URL.' });
+      return;
+    }
     let body: Record<string, unknown> = {};
     if (req.method === 'POST') {
       const bodyResult = await readJsonBody(req);

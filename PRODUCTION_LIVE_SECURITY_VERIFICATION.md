@@ -3,7 +3,7 @@
 **Target Production Project:** `rqmgnewipgqgmvzpbrfn`  
 **Production Supabase URL:** `https://rqmgnewipgqgmvzpbrfn.supabase.co`  
 **Production Applications:** `https://app.amaas.xyz` | `https://www.amaas.xyz`  
-**Verification Mode:** Strict read-only repository audit, static code analysis, and local build/type verification. No live mutating requests, live database catalog queries, or authenticated remote API test calls were executed against Production.
+**Verification Mode:** Strict read-only repository audit, static code analysis, and local build/test verification. No automated mutating requests, live API test calls, or remote migration SQL executions were run against Production (user-executed Production read-only helper baseline `SELECT` evidence is tracked separately in Section 2.B).
 
 ---
 
@@ -25,9 +25,9 @@ To ensure complete accuracy and adhere strictly to non-destructive safety constr
 - **Status:** **STATIC PASS / NOT LIVE VERIFIED**
 
 ### B. Database Schema & RLS Catalog Verification
-- **Repository Definition:** Migrations define RLS policies, store authorization functions (`can_access_store`), and cascade rules.
-- **Production Catalog State:** **NOT LIVE VERIFIED** (Repository schema definitions do not guarantee actual deployed Production database state without direct catalog inspection).
-- **Status:** **STATIC PASS / NOT LIVE VERIFIED**
+- **Repository Definition:** Migrations define RLS policies, store authorization functions (`can_access_store`), and cascade rules. The final Blog RLS hardening package (`supabase/migrations/20261213_blog_rls_subscription_hardening*.sql`, detailed in `BLOG_RLS_FINAL_PRODUCTION_READINESS_REPORT.md`) embeds the user-provided verified Production baselines for `is_website_publicly_live(uuid)` and `is_website_subscription_active(uuid)` and is locally validated in `@electric-sql/pglite` (`33/33` tests pass, strict `pg_depend` allowlists, fail-closed helper ACL & baseline `prosrc` assertions with zero silent `REVOKE`/`GRANT` auto-repair, and 3-state `FINAL STATUS` verification).
+- **Production Catalog State:** **Production read-only helper baseline `SELECT`: USER EXECUTED | Production migration execution & write SQL: NOT RUN (`Production migration applied: NO`)**
+- **Status:** **STATIC / LOCAL PGLITE PASS — BLOG RLS PACKAGE: PRODUCTION REVIEW READY (MIGRATION NOT APPLIED)**
 
 ### C. API Authorization & JWT Verification
 - **Static Implementation:** `api/business-workspace.ts`, `api/merchant-payment-settings.ts`, `api/ai-business-config.ts`, `api/resolve-tenant.ts`, and `api/public-business-action.ts` validate Bearer tokens against `${supabaseUrl}/auth/v1/user` and check store memberships. Non-active members (`status !== 'active'`) are explicitly rejected with HTTP 403.

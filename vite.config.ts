@@ -11,7 +11,6 @@ import publicOrderHandler from './api/public-order.ts';
 import publicInquiryHandler from './api/public-inquiry.ts';
 import customerPortalHandler from './api/customer-portal.ts';
 import adminWebsiteActionHandler from './api/admin-website-action.ts';
-import adminDiagnosticHandler from './api/admin-diagnostic.ts';
 import merchantPaymentSettingsHandler from './api/merchant-payment-settings.ts';
 import businessWorkspaceHandler from './api/business-workspace.ts';
 import publicBusinessActionHandler from './api/public-business-action.ts';
@@ -265,22 +264,6 @@ export default defineConfig(({ mode }) => {
                 success: false,
                 code: 'INTERNAL_ADMIN_ACTION_ERROR',
                 error: 'Server error handling administrative website action.',
-              })
-            );
-          }
-          return;
-        }
-        if (pathname === '/api/admin-diagnostic') {
-          try {
-            await adminDiagnosticHandler(req, res);
-          } catch {
-            res.statusCode = 500;
-            res.setHeader('Content-Type', 'application/json');
-            res.end(
-              JSON.stringify({
-                ok: false,
-                code: 'INTERNAL_DIAGNOSTIC_ERROR',
-                error: 'Server error handling admin diagnostic.',
               })
             );
           }

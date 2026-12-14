@@ -1,0 +1,18 @@
+=== REAL POSTGRESQL ENGINE SECURITY & RLS TEST SUITE ===
+[OK] PostgreSQL mock auth environment initialized.
+[OK] Base schema applied successfully to PostgreSQL.
+[OK] Migration applied successfully to PostgreSQL.
+[PASS] Signup trigger ignores user-supplied {"role": "admin"} metadata
+[PASS] Normal merchant can update allowed fields without RLS recursion
+[PASS] Merchant attempting self-promotion to admin fails at PostgreSQL engine level
+[PASS] Cross-tenant isolation: User B cannot view Store A products
+[PASS] Cross-tenant write: User B cannot insert product into Store A
+[PASS] Manager cannot invite another member with role "admin" or "owner"
+[PASS] Manager can invite a staff member with role "staff"
+[PASS] Manager cannot self-promote to admin or owner role
+[PASS] Store Owner can promote staff to manager or admin
+[PASS] Subscribed websites default to "deploying" and zero resource telemetry
+
+========================================
+POSTGRESQL ENGINE RESULTS: 10/10 TESTS PASSED
+========================================

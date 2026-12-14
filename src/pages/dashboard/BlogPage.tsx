@@ -4,6 +4,7 @@ import { useApp } from '../../context/AppContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { WebsiteBlogPost, WebsiteBlogConfig, WebsiteBlogPostDraftInput } from '../../types';
 import { slugifyBlogTitle } from '../../lib/storefrontSync';
+import { sanitizeImageUrl, validateImageFileBinaryAndExtension } from '../../lib/security';
 import {
   BLOG_SUBSCRIPTION_REQUIRED_MESSAGE,
   evaluateWebsiteBlogSubscriptionAccess,
@@ -252,6 +253,12 @@ export const BlogPage: React.FC = () => {
     const file = e.target.files?.[0];
     if (!file || !activeWebsite) return;
 
+    const binaryCheck = await validateImageFileBinaryAndExtension(file);
+    if (!binaryCheck.ok) {
+      showToast(binaryCheck.error, 'error');
+      return;
+    }
+
     setIsUploadingImage(true);
     try {
       const res = await uploadWebsiteAsset({
@@ -259,12 +266,19 @@ export const BlogPage: React.FC = () => {
         folder: 'blog',
         websiteId: activeWebsite.id,
       });
-      if (res.publicUrl) {
-        if (target === 'post') {
-          setFormData((prev) => ({ ...prev, coverImageUrl: res.publicUrl || '' }));
-        } else {
-          setSettingsData((prev) => ({ ...prev, coverImageUrl: res.publicUrl || '' }));
+      if (res.publicUrl && !res.error) {
+        const safeUrl = sanitizeImageUrl(res.publicUrl);
+        if (!safeUrl) {
+          showToast('Blocked unsafe image URL.', 'error');
+          return;
         }
+        if (target === 'post') {
+          setFormData((prev) => ({ ...prev, coverImageUrl: safeUrl }));
+        } else {
+          setSettingsData((prev) => ({ ...prev, coverImageUrl: safeUrl }));
+        }
+      } else if (res.error) {
+        showToast(res.error.message || 'Could not upload cover image.', 'error');
       }
     } finally {
       setIsUploadingImage(false);
@@ -304,7 +318,7 @@ export const BlogPage: React.FC = () => {
         slug: effectiveSlug,
         excerpt: formData.excerpt.trim() || undefined,
         content: formData.content,
-        coverImageUrl: formData.coverImageUrl.trim() || undefined,
+        coverImageUrl: sanitizeImageUrl(formData.coverImageUrl.trim()) || undefined,
         category: formData.category.trim() || undefined,
         status: effectiveStatus,
         authorName: formData.authorName.trim() || activeWebsite.ownerName || 'Editor',
@@ -350,6 +364,7 @@ export const BlogPage: React.FC = () => {
     try {
       await updateBlogConfig(activeWebsite.id, {
         ...settingsData,
+        coverImageUrl: sanitizeImageUrl(settingsData.coverImageUrl) || undefined,
         explicitlyDisabled: !settingsData.enabled,
       });
       setIsSettingsOpen(false);
@@ -1007,7 +1022,7 @@ export const BlogPage: React.FC = () => {
                         <span>{isUploadingImage ? 'Uploading...' : 'Upload Image'}</span>
                         <input
                           type="file"
-                          accept="image/*"
+                          accept="image/png,image/jpeg,image/webp,image/gif,image/avif"
                           onChange={(e) => handleImageUpload(e, 'post')}
                           className="hidden"
                           disabled={isUploadingImage}
@@ -1015,9 +1030,9 @@ export const BlogPage: React.FC = () => {
                       </label>
                     </div>
 
-                    {formData.coverImageUrl && (
+                    {sanitizeImageUrl(formData.coverImageUrl) && (
                       <div className="mt-2.5 relative h-28 w-48 rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700">
-                        <img src={formData.coverImageUrl} alt="Cover" className="w-full h-full object-cover" />
+                        <img src={sanitizeImageUrl(formData.coverImageUrl)} alt="Cover" className="w-full h-full object-cover" />
                         <button
                           type="button"
                           onClick={() => setFormData((prev) => ({ ...prev, coverImageUrl: '' }))}
@@ -1187,7 +1202,7 @@ export const BlogPage: React.FC = () => {
                     <span>Upload</span>
                     <input
                       type="file"
-                      accept="image/*"
+                      accept="image/png,image/jpeg,image/webp,image/gif,image/avif"
                       onChange={(e) => handleImageUpload(e, 'settings')}
                       className="hidden"
                     />

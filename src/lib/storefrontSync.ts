@@ -545,7 +545,11 @@ export function mapResolvedPublicWebsitePayload(data: Record<string, any>): Subs
     sslStatus: 'active',
     subscribedAt: data.subscribedAt || data.subscribed_at || undefined,
     currentPeriodEnd: data.currentPeriodEnd || data.current_period_end || undefined,
-    nextBillingDate: data.nextBillingDate || data.next_billing_date || '',
+    nextBillingDate:
+      data.nextBillingDate ||
+      (data.currentPeriodEnd || data.current_period_end
+        ? new Date(data.currentPeriodEnd || data.current_period_end).toISOString().split('T')[0]
+        : ''),
     createdAt: data.createdAt || data.created_at || new Date().toISOString(),
     lastUpdatedAt: data.lastUpdatedAt || data.updated_at || new Date().toISOString(),
     resourceUsage: data.resourceUsage || data.resource_usage || {

@@ -163,7 +163,7 @@ function sanitizePaymentMethodPublic(raw: any, index: number): Record<string, an
     provider,
     label: String(raw.label || defaultLabelMap[provider] || provider).trim().slice(0, 80),
     mode,
-    enabled: raw.enabled === true,
+    enabled: mode === 'api' ? false : raw.enabled === true,
     ...(receivingNum ? { receivingNumber: receivingNum } : {}),
     ...(mode === 'manual' && (provider === 'bkash' || provider === 'nagad' || provider === 'rocket')
       ? { walletType: normalizedWalletType }
@@ -186,7 +186,7 @@ function sanitizePaymentMethodPublic(raw: any, index: number): Record<string, an
     requiresTransactionId,
     ...(mode === 'api'
       ? {
-          apiConfigured: Boolean(cleaned.apiConfigured),
+          apiConfigured: false,
           apiProviderVerified: false,
           ...(typeof cleaned.apiMerchantAccount === 'string' && cleaned.apiMerchantAccount.trim()
             ? { apiMerchantAccount: cleaned.apiMerchantAccount.trim().slice(0, 64) }
@@ -294,32 +294,25 @@ function pickPreferNewerCheckoutSettings(
   return tableSettings!;
 }
 
-function maskSecretRowToStatus(row: any): Record<string, any> {
-  const provider = String(row?.provider || '').trim().toLowerCase();
-  const hasAppKey = Boolean(String(row?.app_key_encrypted ?? row?.app_key ?? '').trim());
-  const hasAppSecret = Boolean(String(row?.app_secret_encrypted ?? row?.app_secret ?? '').trim());
-  const hasUsername = Boolean(String(row?.username_encrypted ?? row?.username ?? '').trim());
-  const hasPassword = Boolean(String(row?.password_encrypted ?? row?.password ?? '').trim());
-  const hasStoreId = Boolean(String(row?.merchant_id ?? row?.store_id_gateway ?? '').trim());
-  const hasStorePassword = Boolean(
-    String(row?.store_password_encrypted ?? row?.store_password ?? '').trim()
-  );
-  return {
-    provider,
-    configured: Boolean(
-      hasAppKey || hasAppSecret || hasUsername || hasPassword || hasStoreId || hasStorePassword
-    ),
-    providerVerified: false,
-    environment: row?.environment === 'live' ? 'live' : 'sandbox',
-    ...(row?.merchant_account ? { merchantAccount: String(row.merchant_account) } : {}),
-    hasAppKey,
-    hasAppSecret,
-    hasUsername,
-    hasPassword,
-    hasStoreId,
-    hasStorePassword,
-    updatedAt: row?.updated_at || undefined,
-  };
+function hasRequestedActiveApiGateway(rawCheckoutSettings: any): boolean {
+  if (!rawCheckoutSettings || typeof rawCheckoutSettings !== 'object') return false;
+  const rawMethods = Array.isArray(rawCheckoutSettings.paymentMethods)
+    ? rawCheckoutSettings.paymentMethods
+    : [];
+  return rawMethods.some((m: any) => {
+    if (!m || typeof m !== 'object' || Array.isArray(m)) return false;
+    const provider = String(m.provider || '').trim().toLowerCase();
+    const mode =
+      provider === 'sslcommerz'
+        ? 'api'
+        : provider === 'cod' || provider === 'bank_transfer'
+        ? 'manual'
+        : m.mode === 'api'
+        ? 'api'
+        : 'manual';
+    if (mode !== 'api') return false;
+    return m.enabled === true || m.apiConfigured === true;
+  });
 }
 
 const PAYMENT_READ_ROLES = new Set(['owner', 'admin', 'manager', 'staff']);
@@ -533,36 +526,11 @@ export default async function handler(req: RequestWithQuery, res: ServerResponse
       );
 
       const apiSecretStatuses: Record<string, any> = {};
-      if (serviceRoleKey) {
-        try {
-          const secretResp = await fetch(
-            `${supabaseUrl}/rest/v1/merchant_payment_gateway_secrets?website_id=eq.${encodeURIComponent(websiteId)}&select=provider,merchant_account,merchant_id,app_key_encrypted,app_secret_encrypted,username_encrypted,password_encrypted,store_password_encrypted,provider_verified,updated_at`,
-            {
-              method: 'GET',
-              headers: {
-                apikey: serviceRoleKey,
-                Authorization: `Bearer ${serviceRoleKey}`,
-                'Content-Type': 'application/json',
-              },
-            }
-          );
-          if (secretResp.ok) {
-            const secretRows = (await secretResp.json()) as any[];
-            for (const row of secretRows || []) {
-              const masked = maskSecretRowToStatus(row);
-              if (masked.provider) {
-                apiSecretStatuses[masked.provider] = masked;
-              }
-            }
-          }
-        } catch {
-          // Optional additive table may not exist before SQL migration
-        }
-      }
 
       sendJson(res, 200, {
         ok: true,
         apiIntegrationLive: false,
+        apiGatewaySavingEnabled: false,
         checkoutSettings: resolvedSettings,
         apiSecretStatuses,
       });
@@ -594,9 +562,7 @@ export default async function handler(req: RequestWithQuery, res: ServerResponse
       return;
     }
 
-    const sanitizedSettings = sanitizeCheckoutSettingsForStorage(body.checkoutSettings);
-
-    // Handle optional gateway API secrets STRICTLY server-side (never written into config JSON or returned)
+    // Fail closed: Do NOT persist gateway secrets in plaintext into *_encrypted columns.
     const apiSecretStatuses: Record<string, any> = {};
     const gatewaySecretsRaw: Record<string, any> = {};
     if (Array.isArray(body.gatewaySecrets)) {
@@ -617,90 +583,36 @@ export default async function handler(req: RequestWithQuery, res: ServerResponse
           String(entry.username || '').trim() ||
           String(entry.password || '').trim() ||
           String(entry.storeId || '').trim() ||
-          String(entry.storePassword || '').trim()
+          String(entry.storePassword || '').trim() ||
+          String(entry.merchantAccount || '').trim()
       );
     });
 
     if (secretProviderKeys.length > 0) {
-      if (!serviceRoleKey) {
-        sendJson(res, 503, {
-          ok: false,
-          code: 'SECRETS_VAULT_UNAVAILABLE',
-          error:
-            'Server-side payment gateway credentials storage requires SUPABASE_SERVICE_ROLE_KEY to isolate secrets securely. Please configure the environment key or use Personal / Manual payment mode.',
-        });
-        return;
-      }
-
-      const secretAdminHeaders = {
-        apikey: serviceRoleKey,
-        Authorization: `Bearer ${serviceRoleKey}`,
-        'Content-Type': 'application/json',
-        Prefer: 'resolution=merge-duplicates,return=representation',
-      };
-
-      for (const providerKey of secretProviderKeys) {
-        const cleanProvider = providerKey.trim().toLowerCase();
-        if (!['bkash', 'nagad', 'rocket', 'sslcommerz'].includes(cleanProvider)) continue;
-        const entry = gatewaySecretsRaw[providerKey] || {};
-        const storeIdValue = UUID_REGEX.test(String(authCheck.siteRow.store_id || '').trim())
-          ? String(authCheck.siteRow.store_id).trim()
-          : null;
-
-        const secretPayload: Record<string, any> = {
-          website_id: websiteId,
-          store_id: storeIdValue,
-          provider: cleanProvider,
-          provider_verified: false,
-          updated_by: authUserId,
-          updated_at: sanitizedSettings.updatedAt,
-        };
-        if (String(entry.merchantAccount || '').trim()) {
-          secretPayload.merchant_account = String(entry.merchantAccount).trim();
-        }
-        if (String(entry.appKey || '').trim()) {
-          secretPayload.app_key_encrypted = String(entry.appKey).trim();
-        }
-        if (String(entry.appSecret || '').trim()) {
-          secretPayload.app_secret_encrypted = String(entry.appSecret).trim();
-        }
-        if (String(entry.username || '').trim()) {
-          secretPayload.username_encrypted = String(entry.username).trim();
-        }
-        if (String(entry.password || '').trim()) {
-          secretPayload.password_encrypted = String(entry.password).trim();
-        }
-        if (String(entry.storeId || '').trim()) {
-          secretPayload.merchant_id = String(entry.storeId).trim();
-        }
-        if (String(entry.storePassword || '').trim()) {
-          secretPayload.store_password_encrypted = String(entry.storePassword).trim();
-        }
-
-        const upsertSecretResp = await fetch(
-          `${supabaseUrl}/rest/v1/merchant_payment_gateway_secrets?on_conflict=website_id,provider`,
-          {
-            method: 'POST',
-            headers: secretAdminHeaders,
-            body: JSON.stringify(secretPayload),
-          }
-        );
-
-        if (!upsertSecretResp.ok) {
-          sendJson(res, 503, {
-            ok: false,
-            code: 'SECRETS_TABLE_UNAVAILABLE',
-            error:
-              'Server-side gateway credentials table (merchant_payment_gateway_secrets) is not yet applied on the database. Run the proposed additive SQL migration before saving API credentials.',
-          });
-          return;
-        }
-
-        const savedRows = (await upsertSecretResp.json().catch(() => [])) as any[];
-        const savedRow = Array.isArray(savedRows) ? savedRows[0] : secretPayload;
-        apiSecretStatuses[cleanProvider] = maskSecretRowToStatus(savedRow);
-      }
+      sendJson(res, 501, {
+        ok: false,
+        code: 'GATEWAY_CREDENTIAL_STORAGE_DISABLED',
+        error:
+          'Automated payment gateway credential storage is currently disabled until encrypted server-side key management and live webhook verification are enabled. Please configure Personal / Manual payment methods or Cash on Delivery.',
+        apiIntegrationLive: false,
+        apiGatewaySavingEnabled: false,
+      });
+      return;
     }
+
+    if (hasRequestedActiveApiGateway(body.checkoutSettings)) {
+      sendJson(res, 422, {
+        ok: false,
+        code: 'API_GATEWAY_CHECKOUT_DISABLED',
+        error:
+          'Automated payment gateways (bKash/Nagad/Rocket Merchant API and SSLCommerz) cannot be enabled yet. Please use Personal / Manual payment methods or Cash on Delivery.',
+        apiIntegrationLive: false,
+        apiGatewaySavingEnabled: false,
+      });
+      return;
+    }
+
+    const sanitizedSettings = sanitizeCheckoutSettingsForStorage(body.checkoutSettings);
 
     // Persist public-safe settings in merchant_checkout_settings if table exists
     try {
@@ -789,6 +701,7 @@ export default async function handler(req: RequestWithQuery, res: ServerResponse
     sendJson(res, 200, {
       ok: true,
       apiIntegrationLive: false,
+      apiGatewaySavingEnabled: false,
       checkoutSettings: sanitizedSettings,
       apiSecretStatuses,
     });

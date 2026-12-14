@@ -8,6 +8,7 @@ import {
 } from '../../data/websiteTemplates';
 import { WebsitePreviewRenderer } from '../website/WebsitePreviewRenderer';
 import { validateAndNormalizeGoogleMapsUrl } from '../../lib/storefrontSync';
+import { sanitizeImageUrl, validateImageFileBinaryAndExtension } from '../../lib/security';
 import { compressImageFileToCompactDataUrl, isSupabaseConfigured, UUID_REGEX } from '../../lib/supabase';
 import { AIBusinessSetupPanel } from './AIBusinessSetupPanel';
 import { DynamicCategorySetupStep } from './DynamicCategorySetupStep';
@@ -236,8 +237,18 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
     setBrandColor(tpl.brandColor);
   };
 
+  const canUsePreAuthCompactFallback = (uploadError?: Error | null) =>
+    !isSupabaseConfigured ||
+    !user?.id ||
+    /authentication required|please sign in/i.test(uploadError?.message || '');
+
   const handleLogoUpload = async (file: File | undefined) => {
     if (!file) return;
+    const binaryCheck = await validateImageFileBinaryAndExtension(file);
+    if (!binaryCheck.ok) {
+      showToast(binaryCheck.error, 'error');
+      return;
+    }
     setLogoUploading(true);
     try {
       const { publicUrl, error } = await uploadWebsiteAsset({
@@ -245,14 +256,24 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
         folder: 'logos',
       });
       if (publicUrl && !error) {
-        setLogoUrl(publicUrl);
+        const safeUrl = sanitizeImageUrl(publicUrl);
+        if (!safeUrl) {
+          showToast('Blocked unsafe logo image URL.', 'error');
+          return;
+        }
+        setLogoUrl(safeUrl);
         return;
       }
-      // Safe compact fallback if offline/unauthenticated preview
-      const fallback = await compressImageFileToCompactDataUrl(file);
-      if (fallback) setLogoUrl(fallback);
-    } catch {
-      showToast('Could not process logo image.', 'error');
+      if (canUsePreAuthCompactFallback(error)) {
+        const fallback = sanitizeImageUrl(await compressImageFileToCompactDataUrl(file));
+        if (fallback) {
+          setLogoUrl(fallback);
+          return;
+        }
+      }
+      showToast(error?.message || 'Could not process logo image.', 'error');
+    } catch (err: any) {
+      showToast(err?.message || 'Could not process logo image.', 'error');
     } finally {
       setLogoUploading(false);
     }
@@ -260,6 +281,11 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
 
   const handleProductPhotoUpload = async (itemId: string, file: File | undefined) => {
     if (!file) return;
+    const binaryCheck = await validateImageFileBinaryAndExtension(file);
+    if (!binaryCheck.ok) {
+      showToast(binaryCheck.error, 'error');
+      return;
+    }
     setUploadingItemId(itemId);
     try {
       const { publicUrl, error } = await uploadWebsiteAsset({
@@ -267,19 +293,28 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
         folder: 'products',
       });
       if (publicUrl && !error) {
+        const safeUrl = sanitizeImageUrl(publicUrl);
+        if (!safeUrl) {
+          showToast('Blocked unsafe product image URL.', 'error');
+          return;
+        }
         setItems((prev) =>
-          prev.map((it) => (it.id === itemId ? { ...it, imageUrl: publicUrl } : it))
+          prev.map((it) => (it.id === itemId ? { ...it, imageUrl: safeUrl } : it))
         );
         return;
       }
-      const fallback = await compressImageFileToCompactDataUrl(file);
-      if (fallback) {
-        setItems((prev) =>
-          prev.map((it) => (it.id === itemId ? { ...it, imageUrl: fallback } : it))
-        );
+      if (canUsePreAuthCompactFallback(error)) {
+        const fallback = sanitizeImageUrl(await compressImageFileToCompactDataUrl(file));
+        if (fallback) {
+          setItems((prev) =>
+            prev.map((it) => (it.id === itemId ? { ...it, imageUrl: fallback } : it))
+          );
+          return;
+        }
       }
-    } catch {
-      showToast('Could not upload product photo.', 'error');
+      showToast(error?.message || 'Could not upload product photo.', 'error');
+    } catch (err: any) {
+      showToast(err?.message || 'Could not upload product photo.', 'error');
     } finally {
       setUploadingItemId(null);
     }
@@ -287,6 +322,11 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
 
   const handleBlogCoverUpload = async (file: File | undefined) => {
     if (!file) return;
+    const binaryCheck = await validateImageFileBinaryAndExtension(file);
+    if (!binaryCheck.ok) {
+      showToast(binaryCheck.error, 'error');
+      return;
+    }
     setUploadingBlogCover(true);
     try {
       const { publicUrl, error } = await uploadWebsiteAsset({
@@ -294,13 +334,24 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
         folder: 'blog',
       });
       if (publicUrl && !error) {
-        setBlogCoverImageUrl(publicUrl);
+        const safeUrl = sanitizeImageUrl(publicUrl);
+        if (!safeUrl) {
+          showToast('Blocked unsafe blog cover image URL.', 'error');
+          return;
+        }
+        setBlogCoverImageUrl(safeUrl);
         return;
       }
-      const fallback = await compressImageFileToCompactDataUrl(file);
-      if (fallback) setBlogCoverImageUrl(fallback);
-    } catch {
-      showToast('Could not upload blog cover image.', 'error');
+      if (canUsePreAuthCompactFallback(error)) {
+        const fallback = sanitizeImageUrl(await compressImageFileToCompactDataUrl(file));
+        if (fallback) {
+          setBlogCoverImageUrl(fallback);
+          return;
+        }
+      }
+      showToast(error?.message || 'Could not upload blog cover image.', 'error');
+    } catch (err: any) {
+      showToast(err?.message || 'Could not upload blog cover image.', 'error');
     } finally {
       setUploadingBlogCover(false);
     }
@@ -339,7 +390,7 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
             price: numeric > 0 ? `৳${numeric.toLocaleString()}` : it.price || '৳500',
             priceNumeric: numeric || 500,
             description: it.description.trim() || 'Quality product from our store.',
-            imageUrl: it.imageUrl,
+            imageUrl: sanitizeImageUrl(it.imageUrl) || undefined,
             category: selectedCategory.label,
             isVisible: true,
             sortOrder: idx,
@@ -384,13 +435,14 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
         : undefined,
     };
 
+    const safeBlogCoverUrl = sanitizeImageUrl(blogCoverImageUrl.trim()) || undefined;
     const resolvedBlogConfig: WebsiteBlogConfig = includeBlog
       ? {
           enabled: true,
           title: blogTitle.trim() || `${displayTitle} Blog`,
           description:
             blogDescription.trim() || 'Stories, guides, and official announcements.',
-          coverImageUrl: blogCoverImageUrl.trim() || undefined,
+          coverImageUrl: safeBlogCoverUrl,
         }
       : { enabled: false };
 
@@ -410,7 +462,7 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
               content:
                 initialBlogPostContent.trim() ||
                 `Welcome to ${displayTitle}! Stay tuned for upcoming articles, guides, and announcements.`,
-              coverImageUrl: blogCoverImageUrl.trim() || undefined,
+              coverImageUrl: safeBlogCoverUrl,
               category: 'Welcome',
               status: 'published',
               authorName: user?.name || displayTitle,
@@ -440,7 +492,7 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
       subdomain: cleanSub,
       fullDomainUrl: `${cleanSub}.amaas.xyz`,
       brandColor,
-      logoUrl: logoUrl || undefined,
+      logoUrl: sanitizeImageUrl(logoUrl) || undefined,
       headline: displayTitle,
       subheadline: shortDescription.trim() || selectedCapabilityDef.defaultSubheadline,
       aboutText:
@@ -641,7 +693,7 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
             lowStockThreshold: 5,
             status: 'active',
             description: it.description.trim() || `${it.name.trim()} available at ${businessName.trim()}`,
-            image: it.imageUrl,
+            image: sanitizeImageUrl(it.imageUrl) || undefined,
             websiteId: created.id,
             isVisible: true,
             sortOrder: i,
@@ -806,8 +858,8 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
             <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div className="flex items-center gap-3.5">
                 <div className="w-14 h-14 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 flex items-center justify-center overflow-hidden shrink-0">
-                  {logoUrl ? (
-                    <img src={logoUrl} alt="Logo preview" className="w-full h-full object-contain p-1" />
+                  {sanitizeImageUrl(logoUrl) ? (
+                    <img src={sanitizeImageUrl(logoUrl)} alt="Logo preview" className="w-full h-full object-contain p-1" />
                   ) : (
                     <ImageIcon className="w-6 h-6 text-slate-400" />
                   )}
@@ -817,7 +869,7 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
                     {ob.logoUploadLabel}
                   </p>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    PNG, JPG or WebP — square or horizontal works best.
+                    PNG, JPG, WebP, GIF, or AVIF — square or horizontal works best.
                   </p>
                 </div>
               </div>
@@ -829,10 +881,10 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
                   ) : (
                     <Upload className="w-3.5 h-3.5" />
                   )}
-                  <span>{logoUrl ? ob.logoReplaceBtn : ob.logoUploadBtn}</span>
+                  <span>{sanitizeImageUrl(logoUrl) ? ob.logoReplaceBtn : ob.logoUploadBtn}</span>
                   <input
                     type="file"
-                    accept="image/*"
+                    accept="image/png,image/jpeg,image/webp,image/gif,image/avif"
                     className="hidden"
                     onChange={(e) => void handleLogoUpload(e.target.files?.[0])}
                   />
@@ -1058,7 +1110,7 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
                         <span>Upload</span>
                         <input
                           type="file"
-                          accept="image/*"
+                          accept="image/png,image/jpeg,image/webp,image/gif,image/avif"
                           className="hidden"
                           onChange={(e) => void handleBlogCoverUpload(e.target.files?.[0])}
                         />
@@ -1138,9 +1190,9 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
                         {/* Photo */}
                         <div className="shrink-0">
                           <label className="w-24 h-24 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 flex flex-col items-center justify-center gap-1 cursor-pointer overflow-hidden hover:border-blue-500 transition-colors">
-                            {item.imageUrl ? (
+                            {sanitizeImageUrl(item.imageUrl) ? (
                               <img
-                                src={item.imageUrl}
+                                src={sanitizeImageUrl(item.imageUrl)}
                                 alt={item.name || 'Product'}
                                 className="w-full h-full object-cover"
                               />
@@ -1156,7 +1208,7 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
                             )}
                             <input
                               type="file"
-                              accept="image/*"
+                              accept="image/png,image/jpeg,image/webp,image/gif,image/avif"
                               className="hidden"
                               onChange={(e) =>
                                 void handleProductPhotoUpload(item.id, e.target.files?.[0])

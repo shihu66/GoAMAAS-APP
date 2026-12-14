@@ -1,0 +1,56 @@
+=== BLOG POST AUTHORIZATION & DIAGNOSTICS REGRESSION SUITE ===
+✓ Test 1 Passed: Direct website owner successfully creates blog post
+✓ Test 2 Passed: Store owner succeeds without store_members row
+✓ Test 3 Passed: Active store member successfully creates blog post
+[GoAMAAS Blog Authorization Diagnostic] {
+  reasonCode: 'MEMBERSHIP_NOT_FOUND',
+  websiteFound: true,
+  userIdMatch: false,
+  storeIdPresent: true,
+  storeOwnerMatch: false,
+  membershipMatch: false,
+  queryErrorCode: null
+}
+✓ Test 4 Passed: Unrelated user with null website user_id is rejected with MEMBERSHIP_NOT_FOUND diagnostic
+[GoAMAAS Blog Authorization Diagnostic] {
+  reasonCode: 'OWNER_MISMATCH',
+  websiteFound: true,
+  userIdMatch: false,
+  storeIdPresent: false,
+  storeOwnerMatch: false,
+  membershipMatch: false,
+  queryErrorCode: null
+}
+✓ Test 5 Passed: Website with null store_id rejects mismatched user with OWNER_MISMATCH
+[GoAMAAS Blog Authorization Diagnostic] {
+  reasonCode: 'STORE_NOT_FOUND',
+  websiteFound: true,
+  userIdMatch: false,
+  storeIdPresent: true,
+  storeOwnerMatch: false,
+  membershipMatch: false,
+  queryErrorCode: null
+}
+✓ Test 6 Passed: Missing store produces STORE_NOT_FOUND diagnostic
+[GoAMAAS Blog Authorization Diagnostic] {
+  reasonCode: 'OWNERSHIP_QUERY_ERROR',
+  websiteFound: true,
+  userIdMatch: false,
+  storeIdPresent: true,
+  storeOwnerMatch: false,
+  membershipMatch: false,
+  queryErrorCode: 'PGRST500'
+}
+✓ Test 7 Passed: Query failure logs OWNERSHIP_QUERY_ERROR with query error code
+[GoAMAAS Blog Authorization Diagnostic] {
+  reasonCode: 'WEBSITE_NOT_FOUND',
+  websiteFound: false,
+  userIdMatch: false,
+  storeIdPresent: false,
+  storeOwnerMatch: false,
+  membershipMatch: false,
+  queryErrorCode: null
+}
+✓ Test 8 Passed: Missing website row produces WEBSITE_NOT_FOUND diagnostic
+✓ Test 9 Passed: Unauthenticated caller is rejected
+ALL 9 BLOG POST AUTHORIZATION & DIAGNOSTICS REGRESSION TESTS PASSED!

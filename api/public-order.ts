@@ -1096,6 +1096,32 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
     let paymentVerificationStatusToSave: 'pending' | 'not_required' = 'not_required';
 
     if (authoritativeCheckoutSettings) {
+      const normInput = paymentMethodRaw.toLowerCase();
+      const rawMatchedAnyMethod =
+        authoritativeCheckoutSettings.paymentMethods.find((m) => {
+          if (paymentMethodIdRaw && m.id === paymentMethodIdRaw) return true;
+          const canon = (ORDER_PROVIDER_TO_CANONICAL_METHOD[m.provider] || m.label).toLowerCase();
+          return (
+            m.id.toLowerCase() === normInput ||
+            m.label.toLowerCase() === normInput ||
+            m.provider.toLowerCase() === normInput ||
+            canon === normInput
+          );
+        }) || null;
+
+      if (
+        rawMatchedAnyMethod?.mode === 'api' ||
+        normInput === 'sslcommerz' ||
+        normInput.includes('sslcommerz')
+      ) {
+        sendJson(res, 422, {
+          ok: false,
+          code: 'GATEWAY_VERIFICATION_UNAVAILABLE',
+          error: `${rawMatchedAnyMethod?.label || 'Automated gateway'} automated API gateway verification is currently disabled and not connected. Please choose an enabled manual payment method.`,
+        });
+        return;
+      }
+
       const enabledMethods = authoritativeCheckoutSettings.paymentMethods.filter((m) => m.enabled === true);
       if (enabledMethods.length === 0) {
         sendJson(res, 422, {
@@ -1116,7 +1142,6 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
         return;
       }
 
-      const normInput = paymentMethodRaw.toLowerCase();
       matchedCheckoutMethod =
         enabledMethods.find((m) => {
           if (paymentMethodIdRaw && m.id === paymentMethodIdRaw) return true;
@@ -1164,6 +1189,17 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
       } else {
         paymentVerificationStatusToSave = 'not_required';
       }
+    } else if (
+      paymentMethod === 'SSLCommerz' ||
+      paymentMethodRaw.toLowerCase().includes('sslcommerz')
+    ) {
+      sendJson(res, 422, {
+        ok: false,
+        code: 'GATEWAY_VERIFICATION_UNAVAILABLE',
+        error:
+          'Automated payment gateway verification is currently disabled. Please choose an enabled Personal / Manual payment method or Cash on Delivery.',
+      });
+      return;
     }
 
     let deliverySpec = legacyDeliverySpec;

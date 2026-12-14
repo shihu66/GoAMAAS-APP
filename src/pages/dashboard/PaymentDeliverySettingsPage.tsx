@@ -23,8 +23,6 @@ import {
   MerchantCheckoutSettings,
   MerchantDeliverySettings,
   MerchantDeliveryZone,
-  MerchantGatewaySecretInput,
-  MerchantGatewaySecretStatus,
   MerchantPaymentMethodConfig,
   MerchantPaymentMode,
   MerchantPaymentProvider,
@@ -68,12 +66,6 @@ export const PaymentDeliverySettingsPage: React.FC = () => {
     paymentMethods: [],
     deliverySettings: { ...DEFAULT_MERCHANT_DELIVERY_SETTINGS },
   });
-  const [secretStatuses, setSecretStatuses] = useState<
-    Record<string, MerchantGatewaySecretStatus>
-  >({});
-  const [pendingSecrets, setPendingSecrets] = useState<
-    Record<string, MerchantGatewaySecretInput>
-  >({});
   const [isLoadingSettings, setIsLoadingSettings] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
@@ -95,16 +87,6 @@ export const PaymentDeliverySettingsPage: React.FC = () => {
   const [draftRoutingNumber, setDraftRoutingNumber] = useState('');
   const [draftInstructions, setDraftInstructions] = useState('');
   const [draftRequiresTrxId, setDraftRequiresTrxId] = useState(true);
-
-  // Temporary gateway secret inputs inside modal (sent straight to server on Save; cleared immediately)
-  const [draftApiEnvironment, setDraftApiEnvironment] = useState<'sandbox' | 'live'>('sandbox');
-  const [draftApiMerchantAccount, setDraftApiMerchantAccount] = useState('');
-  const [draftApiAppKey, setDraftApiAppKey] = useState('');
-  const [draftApiAppSecret, setDraftApiAppSecret] = useState('');
-  const [draftApiUsername, setDraftApiUsername] = useState('');
-  const [draftApiPassword, setDraftApiPassword] = useState('');
-  const [draftApiStoreId, setDraftApiStoreId] = useState('');
-  const [draftApiStorePassword, setDraftApiStorePassword] = useState('');
 
   const [methodToDelete, setMethodToDelete] = useState<MerchantPaymentMethodConfig | null>(null);
 
@@ -134,7 +116,7 @@ export const PaymentDeliverySettingsPage: React.FC = () => {
     [subscribedWebsites, selectedWebsiteId]
   );
 
-  // Load saved checkout settings and masked server secret status for selected website
+  // Load saved checkout settings for selected website
   useEffect(() => {
     let cancelled = false;
     if (!activeWebsite) {
@@ -143,8 +125,6 @@ export const PaymentDeliverySettingsPage: React.FC = () => {
         paymentMethods: [],
         deliverySettings: { ...DEFAULT_MERCHANT_DELIVERY_SETTINGS },
       });
-      setSecretStatuses({});
-      setPendingSecrets({});
       return;
     }
 
@@ -153,7 +133,6 @@ export const PaymentDeliverySettingsPage: React.FC = () => {
       ...fallback,
       configured: true,
     });
-    setPendingSecrets({});
     setHasUnsavedChanges(false);
 
     const hydrateFromServer = async () => {
@@ -168,7 +147,6 @@ export const PaymentDeliverySettingsPage: React.FC = () => {
           });
           setHasUnsavedChanges(false);
         }
-        setSecretStatuses(res.apiSecretStatuses || {});
       } finally {
         if (!cancelled) setIsLoadingSettings(false);
       }
@@ -200,14 +178,6 @@ export const PaymentDeliverySettingsPage: React.FC = () => {
       'Send money to the bKash number shown below and enter your Transaction ID (TrxID).'
     );
     setDraftRequiresTrxId(true);
-    setDraftApiEnvironment('sandbox');
-    setDraftApiMerchantAccount('');
-    setDraftApiAppKey('');
-    setDraftApiAppSecret('');
-    setDraftApiUsername('');
-    setDraftApiPassword('');
-    setDraftApiStoreId('');
-    setDraftApiStorePassword('');
     setIsMethodModalOpen(true);
   };
 
@@ -225,20 +195,6 @@ export const PaymentDeliverySettingsPage: React.FC = () => {
     setDraftRoutingNumber(method.routingNumber || '');
     setDraftInstructions(method.instructions || '');
     setDraftRequiresTrxId(method.requiresTransactionId !== false);
-
-    const existingPending = pendingSecrets[method.provider];
-    setDraftApiEnvironment(
-      existingPending?.environment || secretStatuses[method.provider]?.environment || 'sandbox'
-    );
-    setDraftApiMerchantAccount(
-      existingPending?.merchantAccount || method.apiMerchantAccount || ''
-    );
-    setDraftApiAppKey(existingPending?.appKey || '');
-    setDraftApiAppSecret(existingPending?.appSecret || '');
-    setDraftApiUsername(existingPending?.username || '');
-    setDraftApiPassword(existingPending?.password || '');
-    setDraftApiStoreId(existingPending?.storeId || '');
-    setDraftApiStorePassword(existingPending?.storePassword || '');
     setIsMethodModalOpen(true);
   };
 
@@ -288,48 +244,12 @@ export const PaymentDeliverySettingsPage: React.FC = () => {
       }
     }
 
-    const existingServerSecret = Boolean(secretStatuses[draftProvider]?.configured);
-    const hasNewApiInputs = Boolean(
-      draftApiAppKey.trim() ||
-        draftApiAppSecret.trim() ||
-        draftApiUsername.trim() ||
-        draftApiPassword.trim() ||
-        draftApiStoreId.trim() ||
-        draftApiStorePassword.trim()
-    );
-
     if (enforcedMode === 'api') {
-      if (!existingServerSecret && !hasNewApiInputs) {
-        showToast(
-          `Enter ${desc.label} merchant API credentials or switch to Personal / Manual mode.`,
-          'warning'
-        );
-        return;
-      }
-
-      if (
-        (hasNewApiInputs || draftApiMerchantAccount.trim()) &&
-        (draftProvider === 'bkash' ||
-          draftProvider === 'nagad' ||
-          draftProvider === 'rocket' ||
-          draftProvider === 'sslcommerz')
-      ) {
-        const apiProvider = draftProvider;
-        setPendingSecrets((prev) => ({
-          ...prev,
-          [apiProvider]: {
-            provider: apiProvider,
-            environment: draftApiEnvironment,
-            merchantAccount: draftApiMerchantAccount.trim() || undefined,
-            appKey: draftApiAppKey.trim() || undefined,
-            appSecret: draftApiAppSecret.trim() || undefined,
-            username: draftApiUsername.trim() || undefined,
-            password: draftApiPassword.trim() || undefined,
-            storeId: draftApiStoreId.trim() || undefined,
-            storePassword: draftApiStorePassword.trim() || undefined,
-          },
-        }));
-      }
+      showToast(
+        `${desc.label} Merchant API mode & credential saving are currently disabled until server encryption and live webhooks are configured. Please use Personal / Manual mode or Cash on Delivery.`,
+        'warning'
+      );
+      return;
     }
 
     const nextMethod: MerchantPaymentMethodConfig = {
@@ -356,14 +276,6 @@ export const PaymentDeliverySettingsPage: React.FC = () => {
       instructions: draftInstructions.trim() || undefined,
       requiresTransactionId:
         draftProvider === 'cod' ? false : enforcedMode === 'manual' ? draftRequiresTrxId : false,
-      ...(enforcedMode === 'api'
-        ? {
-            apiConfigured: existingServerSecret || hasNewApiInputs,
-            apiProviderVerified: false,
-            apiMerchantAccount: draftApiMerchantAccount.trim() || undefined,
-            apiNotice: desc.apiIntegrationStatusNote,
-          }
-        : {}),
       sortOrder: editingMethodId
         ? settingsState.paymentMethods.find((m) => m.id === editingMethodId)?.sortOrder ?? 0
         : settingsState.paymentMethods.length,
@@ -386,6 +298,14 @@ export const PaymentDeliverySettingsPage: React.FC = () => {
   };
 
   const handleToggleMethodEnabled = (methodId: string) => {
+    const target = settingsState.paymentMethods.find((m) => m.id === methodId);
+    if (target?.mode === 'api' && !target.enabled) {
+      showToast(
+        `${target.label} automated API gateway checkout is currently disabled. Please use a Personal / Manual payment method or COD.`,
+        'warning'
+      );
+      return;
+    }
     setSettingsState((prev) => ({
       ...prev,
       configured: true,
@@ -493,12 +413,9 @@ export const PaymentDeliverySettingsPage: React.FC = () => {
       const res = await saveWebsiteCheckoutSettings({
         websiteId: activeWebsite.id,
         checkoutSettings: sanitized,
-        gatewaySecrets: pendingSecrets,
       });
       if (res.success && res.checkoutSettings) {
         setSettingsState(res.checkoutSettings);
-        setSecretStatuses(res.apiSecretStatuses || {});
-        setPendingSecrets({});
         setHasUnsavedChanges(false);
       }
     } finally {
@@ -647,10 +564,10 @@ export const PaymentDeliverySettingsPage: React.FC = () => {
             <ShieldCheck className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
             <div className="space-y-1 text-slate-600 dark:text-slate-300 leading-relaxed">
               <p className="font-semibold text-slate-900 dark:text-white">
-                Manual Transfers Ready Immediately · Automated Gateway Verification Kept Separate
+                Manual Transfers Ready Immediately · Automated Gateway APIs Temporarily Disabled
               </p>
               <p>
-                Personal / Manual methods (bKash, Nagad, Rocket, Bank Transfer, and Cash on Delivery) work immediately on your live storefront; customers submit their Transaction ID for you to verify inside Orders. Automated provider APIs (bKash PGW, Nagad PGW, Rocket API, SSLCommerz) store credentials server-side only and are marked unverified until live provider webhooks are connected.
+                Personal / Manual methods (bKash, Nagad, Rocket, Bank Transfer, and Cash on Delivery) work immediately on your live storefront; customers submit their Transaction ID for you to verify inside Orders. Automated provider APIs (bKash PGW, Nagad PGW, Rocket API, SSLCommerz) and API credential storage remain disabled until encrypted server-side key management and live provider webhooks are activated.
               </p>
             </div>
           </div>
@@ -711,11 +628,6 @@ export const PaymentDeliverySettingsPage: React.FC = () => {
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
                   {settingsState.paymentMethods.map((method) => {
                     const Icon = getProviderIcon(method.provider);
-                    const serverSecretConfigured = Boolean(
-                      secretStatuses[method.provider]?.configured ||
-                        pendingSecrets[method.provider] ||
-                        method.apiConfigured
-                    );
 
                     return (
                       <div
@@ -754,12 +666,19 @@ export const PaymentDeliverySettingsPage: React.FC = () => {
                               </div>
                             </div>
 
-                            <label className="inline-flex items-center gap-1.5 cursor-pointer shrink-0">
+                            <label
+                              className={`inline-flex items-center gap-1.5 shrink-0 ${
+                                method.mode === 'api' && !method.enabled
+                                  ? 'cursor-not-allowed opacity-60'
+                                  : 'cursor-pointer'
+                              }`}
+                            >
                               <input
                                 type="checkbox"
                                 checked={method.enabled}
+                                disabled={method.mode === 'api' && !method.enabled}
                                 onChange={() => handleToggleMethodEnabled(method.id)}
-                                className="w-4 h-4 accent-blue-600 rounded cursor-pointer"
+                                className="w-4 h-4 accent-blue-600 rounded cursor-pointer disabled:cursor-not-allowed"
                               />
                               <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
                                 {method.enabled ? 'Enabled' : 'Disabled'}
@@ -793,14 +712,10 @@ export const PaymentDeliverySettingsPage: React.FC = () => {
                             <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-800 space-y-1 text-[11px]">
                               <div className="flex items-center gap-1.5 text-slate-700 dark:text-slate-300">
                                 <Lock className="w-3 h-3 text-slate-500 shrink-0" />
-                                <span>
-                                  {serverSecretConfigured
-                                    ? 'API credentials saved securely on server (secrets masked)'
-                                    : 'No server credentials stored yet'}
-                                </span>
+                                <span>Automated API gateway credential storage is disabled</span>
                               </div>
                               <p className="text-amber-700 dark:text-amber-300">
-                                Live automated payment verification is not connected yet.
+                                Live encrypted gateway storage and webhook verification are not active yet. Use Personal / Manual mode or COD.
                               </p>
                             </div>
                           )}
@@ -1156,16 +1071,13 @@ export const PaymentDeliverySettingsPage: React.FC = () => {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setDraftMode('api')}
-                  className={`p-3 rounded-lg border text-left transition-colors cursor-pointer ${
-                    draftMode === 'api'
-                      ? 'border-blue-600 bg-blue-50/70 dark:bg-blue-950/40 text-slate-900 dark:text-white'
-                      : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
-                  }`}
+                  disabled
+                  title="Automated Merchant API gateway storage is disabled until encrypted key management is active."
+                  className="p-3 rounded-lg border border-slate-200 dark:border-slate-700 text-left opacity-60 cursor-not-allowed text-slate-500 dark:text-slate-400"
                 >
-                  <span className="font-bold block">Merchant API (Server-side)</span>
+                  <span className="font-bold block">Merchant API (Disabled)</span>
                   <span className="text-[11px] text-slate-500">
-                    Store credentials safely · Webhook verification pending
+                    Disabled pending encrypted credential vault &amp; live webhooks
                   </span>
                 </button>
               </div>
@@ -1304,142 +1216,16 @@ export const PaymentDeliverySettingsPage: React.FC = () => {
             </div>
           )}
 
-          {/* Merchant API Credentials (Stored strictly on server) */}
+          {/* Merchant API Mode Disabled Notice */}
           {draftMode === 'api' && (
-            <div className="p-4 rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/60 space-y-3">
+            <div className="p-4 rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/60 space-y-2">
               <div className="flex items-start gap-2 text-amber-900 dark:text-amber-200">
                 <Lock className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
-                <p className="text-[11px] leading-relaxed">
-                  {activeProviderDescriptor?.apiIntegrationStatusNote}
-                </p>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    Environment
-                  </label>
-                  <select
-                    value={draftApiEnvironment}
-                    onChange={(e) =>
-                      setDraftApiEnvironment(e.target.value === 'live' ? 'live' : 'sandbox')
-                    }
-                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
-                  >
-                    <option value="sandbox">Sandbox / Test</option>
-                    <option value="live">Production / Live</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    Merchant Account / Wallet
-                  </label>
-                  <input
-                    type="text"
-                    value={draftApiMerchantAccount}
-                    onChange={(e) => setDraftApiMerchantAccount(e.target.value)}
-                    placeholder="01XXXXXXXXX or Merchant Code"
-                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-mono"
-                  />
+                <div className="space-y-1 text-[11px] leading-relaxed">
+                  <p className="font-bold">Automated API Gateway Credential Storage Disabled</p>
+                  <p>{activeProviderDescriptor?.apiIntegrationStatusNote}</p>
                 </div>
               </div>
-
-              {draftProvider === 'sslcommerz' ? (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      SSLCommerz Store ID
-                    </label>
-                    <input
-                      type="text"
-                      value={draftApiStoreId}
-                      onChange={(e) => setDraftApiStoreId(e.target.value)}
-                      placeholder={
-                        secretStatuses[draftProvider]?.configured
-                          ? 'Saved on server (leave blank to keep)'
-                          : 'Enter Store ID'
-                      }
-                      className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      SSLCommerz Store Password
-                    </label>
-                    <input
-                      type="password"
-                      value={draftApiStorePassword}
-                      onChange={(e) => setDraftApiStorePassword(e.target.value)}
-                      placeholder={
-                        secretStatuses[draftProvider]?.configured
-                          ? 'Saved on server (leave blank to keep)'
-                          : 'Enter Store Password'
-                      }
-                      className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-mono"
-                    />
-                  </div>
-                </div>
-              ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      App Key / Merchant ID
-                    </label>
-                    <input
-                      type="text"
-                      value={draftApiAppKey}
-                      onChange={(e) => setDraftApiAppKey(e.target.value)}
-                      placeholder={
-                        secretStatuses[draftProvider]?.configured
-                          ? 'Saved on server (leave blank to keep)'
-                          : 'Enter App Key'
-                      }
-                      className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      App Secret
-                    </label>
-                    <input
-                      type="password"
-                      value={draftApiAppSecret}
-                      onChange={(e) => setDraftApiAppSecret(e.target.value)}
-                      placeholder={
-                        secretStatuses[draftProvider]?.configured
-                          ? 'Saved on server (leave blank to keep)'
-                          : 'Enter App Secret'
-                      }
-                      className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      API Username (Optional)
-                    </label>
-                    <input
-                      type="text"
-                      value={draftApiUsername}
-                      onChange={(e) => setDraftApiUsername(e.target.value)}
-                      placeholder="Optional"
-                      className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      API Password (Optional)
-                    </label>
-                    <input
-                      type="password"
-                      value={draftApiPassword}
-                      onChange={(e) => setDraftApiPassword(e.target.value)}
-                      placeholder="Optional"
-                      className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-mono"
-                    />
-                  </div>
-                </div>
-              )}
             </div>
           )}
 
@@ -1456,10 +1242,15 @@ export const PaymentDeliverySettingsPage: React.FC = () => {
             />
           </div>
 
-          <label className="inline-flex items-center gap-2 cursor-pointer">
+          <label
+            className={`inline-flex items-center gap-2 ${
+              draftMode === 'api' ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'
+            }`}
+          >
             <input
               type="checkbox"
-              checked={draftEnabled}
+              disabled={draftMode === 'api'}
+              checked={draftMode === 'api' ? false : draftEnabled}
               onChange={(e) => setDraftEnabled(e.target.checked)}
               className="w-4 h-4 accent-blue-600 rounded"
             />
@@ -1478,7 +1269,8 @@ export const PaymentDeliverySettingsPage: React.FC = () => {
             </button>
             <button
               type="submit"
-              className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold cursor-pointer"
+              disabled={draftMode === 'api'}
+              className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed text-white font-semibold cursor-pointer"
             >
               {editingMethodId ? 'Update Payment Method' : 'Add Payment Method'}
             </button>

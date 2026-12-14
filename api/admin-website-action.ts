@@ -6,7 +6,15 @@ interface RequestWithBody extends IncomingMessage {
   url?: string;
 }
 
-type AdminWebsiteAction = 'suspend' | 'reactivate' | 'renew' | 'delete' | 'retry_storage_cleanup';
+type AdminWebsiteAction =
+  | 'suspend'
+  | 'reactivate'
+  | 'renew'
+  | 'delete'
+  | 'retry_storage_cleanup'
+  | 'approve_payment'
+  | 'reject_payment'
+  | 'update_payment_gateway_config';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const AUTHORIZED_ADMIN_EMAIL = 'official.amaas.dev@gmail.com';
@@ -48,12 +56,7 @@ export function isAllowedAdminOrigin(originRaw: string): boolean {
     const host = parsed.hostname.toLowerCase();
     if (parsed.protocol === 'https:' && parsed.port === '' && host.endsWith('.amaas.xyz')) {
       const sub = host.slice(0, -'.amaas.xyz'.length);
-      if (
-        sub.length > 0 &&
-        !sub.includes('.') &&
-        !sub.startsWith('xn--') &&
-        SINGLE_LABEL_SUBDOMAIN_REGEX.test(sub)
-      ) {
+      if (['app', 'admin', 'staging', 'www'].includes(sub)) {
         return true;
       }
     }
@@ -1171,6 +1174,7 @@ async function removeStorageObjectsBatch(
           deletedCount += 1;
         }
       } else if (resp.status >= 500) {
+        failedPaths.push(...safeChunk);
         unverifiedPaths.push(...safeChunk);
         warning = `Storage service returned HTTP ${resp.status}; because the external DELETE request cannot be proven terminated, affected objects remain quarantined in manual review indefinitely.`;
       } else {
@@ -1553,22 +1557,58 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
   const rawBody = bodyRes.body;
   const action = String(rawBody.action || '').trim().toLowerCase() as AdminWebsiteAction;
   const websiteId = String(rawBody.websiteId || '').trim();
+  const requestId = String(rawBody.requestId || '').trim();
   const reason = String(rawBody.reason || '').trim().slice(0, 600);
+  const notes = typeof rawBody.notes === 'string' ? rawBody.notes.trim().slice(0, 1000) : '';
+  const gatewayId = String(rawBody.gatewayId || '').trim().toLowerCase();
+  const gatewayUpdates =
+    rawBody.updates && typeof rawBody.updates === 'object' && !Array.isArray(rawBody.updates)
+      ? (rawBody.updates as Record<string, unknown>)
+      : null;
   const confirmSubdomain = String(rawBody.confirmSubdomain || '').trim().toLowerCase();
   const explicitConfirmed = rawBody.explicitConfirmed === true;
 
-  if (!['suspend', 'reactivate', 'renew', 'delete', 'retry_storage_cleanup'].includes(action)) {
+  const isWebsiteTargetedAction =
+    action === 'suspend' ||
+    action === 'reactivate' ||
+    action === 'renew' ||
+    action === 'delete' ||
+    action === 'retry_storage_cleanup';
+  const isPaymentAction = action === 'approve_payment' || action === 'reject_payment';
+  const isGatewayConfigAction = action === 'update_payment_gateway_config';
+
+  if (!isWebsiteTargetedAction && !isPaymentAction && !isGatewayConfigAction) {
     sendJson(res, 400, {
       code: 'INVALID_ACTION',
-      error: 'Unsupported action. Expected suspend, reactivate, renew, delete, or retry_storage_cleanup.',
+      error:
+        'Unsupported action. Expected suspend, reactivate, renew, delete, retry_storage_cleanup, approve_payment, reject_payment, or update_payment_gateway_config.',
     });
     return;
   }
 
-  if (!UUID_REGEX.test(websiteId)) {
+  if (isWebsiteTargetedAction && !UUID_REGEX.test(websiteId)) {
     sendJson(res, 400, {
       code: 'INVALID_WEBSITE_ID',
       error: 'A valid website UUID is required.',
+    });
+    return;
+  }
+
+  if (isPaymentAction && !UUID_REGEX.test(requestId)) {
+    sendJson(res, 400, {
+      code: 'INVALID_REQUEST_ID',
+      error: 'A valid payment request UUID is required.',
+    });
+    return;
+  }
+
+  if (
+    isGatewayConfigAction &&
+    (!['bkash', 'nagad', 'bank_transfer', 'whatsapp_support'].includes(gatewayId) || !gatewayUpdates)
+  ) {
+    sendJson(res, 400, {
+      code: 'INVALID_GATEWAY_CONFIG',
+      error: 'A valid gatewayId and updates object are required.',
     });
     return;
   }
@@ -1577,6 +1617,14 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
     sendJson(res, 400, {
       code: 'REASON_REQUIRED',
       error: 'An explicit administrative reason is required for this lifecycle action.',
+    });
+    return;
+  }
+
+  if (action === 'reject_payment' && !reason) {
+    sendJson(res, 400, {
+      code: 'REASON_REQUIRED',
+      error: 'Please provide a reason for rejecting this payment request.',
     });
     return;
   }
@@ -1646,25 +1694,16 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
       return;
     }
 
-    // 2. Enforce AAL2 TOTP MFA: unconditionally required for permanent deletion / storage cleanup;
-    //    required for suspend/reactivate/renew whenever verified TOTP factor is enrolled.
+    // 2. Enforce AAL2 TOTP MFA unconditionally for ALL administrative actions.
     const hasVerifiedTotp = Array.isArray(authUser?.factors)
       ? authUser.factors.some((f) => f?.factor_type === 'totp' && f?.status === 'verified')
       : false;
     const isAal2 = jwtClaims?.aal === 'aal2';
-    if (action === 'delete' || action === 'retry_storage_cleanup') {
-      if (!hasVerifiedTotp || !isAal2) {
-        sendJson(res, 403, {
-          code: 'MFA_REQUIRED',
-          error:
-            'Verified TOTP multi-factor authenticator verification (AAL2) is required for permanent deletion and storage cleanup actions.',
-        });
-        return;
-      }
-    } else if (hasVerifiedTotp && !isAal2) {
+    if (!hasVerifiedTotp || !isAal2) {
       sendJson(res, 403, {
         code: 'MFA_REQUIRED',
-        error: 'Multi-factor authenticator verification (AAL2) is required.',
+        error:
+          'Verified TOTP multi-factor authenticator verification (AAL2) is required for all administrative actions.',
       });
       return;
     }
@@ -1699,6 +1738,204 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
       sendJson(res, 403, {
         code: 'FORBIDDEN_ADMIN_REQUIRED',
         error: 'Access denied. Administrator role is required.',
+      });
+      return;
+    }
+
+    const callerRpcHeaders: Record<string, string> = {
+      apikey: env.anonKey || env.serviceRoleKey,
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    };
+
+    if (action === 'approve_payment') {
+      const rpcResp = await fetchWithTimeout(
+        `${env.supabaseUrl}/rest/v1/rpc/admin_approve_payment_request`,
+        {
+          method: 'POST',
+          headers: callerRpcHeaders,
+          body: JSON.stringify({
+            p_request_id: requestId,
+            p_admin_notes: notes || null,
+          }),
+        },
+        15_000
+      );
+
+      if (!rpcResp.ok) {
+        const errBody = (await rpcResp.json().catch(() => null)) as {
+          message?: string;
+          error?: string;
+        } | null;
+        const statusOut = rpcResp.status === 401 || rpcResp.status === 403 ? 403 : 502;
+        sendJson(res, statusOut, {
+          code: statusOut === 403 ? 'FORBIDDEN_ADMIN_REQUIRED' : 'RPC_ERROR',
+          error:
+            errBody?.message ||
+            errBody?.error ||
+            'RPC admin_approve_payment_request failed.',
+        });
+        return;
+      }
+
+      const rpcPayload = (await rpcResp.json().catch(() => null)) as {
+        success?: boolean;
+        code?: string;
+        message?: string;
+        requestId?: string;
+        request_id?: string;
+        website_id?: string;
+        auto_published?: boolean;
+        deployment_status?: string;
+        current_period_end?: string;
+        grace_period_end?: string;
+      } | null;
+
+      if (!rpcPayload || typeof rpcPayload !== 'object' || rpcPayload.success !== true) {
+        const failCode = String(rpcPayload?.code || 'APPROVE_FAILED');
+        const statusOut = failCode === 'ALREADY_SETTLED' || failCode === 'SUBSCRIPTION_CANCELLED' ? 409 : 400;
+        sendJson(res, statusOut, {
+          code: failCode,
+          error: rpcPayload?.message || 'Payment approval failed.',
+        });
+        return;
+      }
+
+      sendJson(res, 200, {
+        ok: true,
+        success: true,
+        code: rpcPayload.code || 'APPROVED',
+        message: rpcPayload.message || 'Payment approved successfully.',
+        requestId: rpcPayload.request_id || rpcPayload.requestId || requestId,
+        websiteId: rpcPayload.website_id,
+        autoPublished: rpcPayload.auto_published,
+        deploymentStatus: rpcPayload.deployment_status,
+        currentPeriodEnd: rpcPayload.current_period_end,
+        gracePeriodEnd: rpcPayload.grace_period_end,
+      });
+      return;
+    }
+
+    if (action === 'reject_payment') {
+      const rpcResp = await fetchWithTimeout(
+        `${env.supabaseUrl}/rest/v1/rpc/admin_reject_payment_request`,
+        {
+          method: 'POST',
+          headers: callerRpcHeaders,
+          body: JSON.stringify({
+            p_request_id: requestId,
+            p_reason: reason,
+          }),
+        },
+        15_000
+      );
+
+      if (!rpcResp.ok) {
+        const errBody = (await rpcResp.json().catch(() => null)) as {
+          message?: string;
+          error?: string;
+        } | null;
+        const statusOut = rpcResp.status === 401 || rpcResp.status === 403 ? 403 : 502;
+        sendJson(res, statusOut, {
+          code: statusOut === 403 ? 'FORBIDDEN_ADMIN_REQUIRED' : 'RPC_ERROR',
+          error:
+            errBody?.message ||
+            errBody?.error ||
+            'RPC admin_reject_payment_request failed.',
+        });
+        return;
+      }
+
+      const rpcPayload = (await rpcResp.json().catch(() => null)) as {
+        success?: boolean;
+        code?: string;
+        message?: string;
+        requestId?: string;
+      } | null;
+
+      if (!rpcPayload || typeof rpcPayload !== 'object' || rpcPayload.success !== true) {
+        const failCode = String(rpcPayload?.code || 'REJECT_FAILED');
+        const statusOut = failCode === 'ALREADY_SETTLED' ? 409 : 400;
+        sendJson(res, statusOut, {
+          code: failCode,
+          error: rpcPayload?.message || 'Payment rejection failed.',
+        });
+        return;
+      }
+
+      sendJson(res, 200, {
+        ok: true,
+        success: true,
+        code: rpcPayload.code || 'REJECTED',
+        message: rpcPayload.message || 'Payment request rejected.',
+        requestId: rpcPayload.requestId || requestId,
+      });
+      return;
+    }
+
+    if (action === 'update_payment_gateway_config') {
+      const rpcResp = await fetchWithTimeout(
+        `${env.supabaseUrl}/rest/v1/rpc/admin_update_payment_gateway_config`,
+        {
+          method: 'POST',
+          headers: callerRpcHeaders,
+          body: JSON.stringify({
+            p_gateway_id: gatewayId,
+            p_is_enabled:
+              gatewayUpdates?.isEnabled !== undefined ? Boolean(gatewayUpdates.isEnabled) : null,
+            p_account_number:
+              gatewayUpdates?.accountNumber !== undefined ? gatewayUpdates.accountNumber : null,
+            p_account_name:
+              gatewayUpdates?.accountName !== undefined ? gatewayUpdates.accountName : null,
+            p_bank_name: gatewayUpdates?.bankName !== undefined ? gatewayUpdates.bankName : null,
+            p_branch_name:
+              gatewayUpdates?.branchName !== undefined ? gatewayUpdates.branchName : null,
+            p_routing_number:
+              gatewayUpdates?.routingNumber !== undefined ? gatewayUpdates.routingNumber : null,
+            p_instructions:
+              gatewayUpdates?.instructions !== undefined ? gatewayUpdates.instructions : null,
+          }),
+        },
+        15_000
+      );
+
+      if (!rpcResp.ok) {
+        const errBody = (await rpcResp.json().catch(() => null)) as {
+          message?: string;
+          error?: string;
+        } | null;
+        const statusOut = rpcResp.status === 401 || rpcResp.status === 403 ? 403 : 502;
+        sendJson(res, statusOut, {
+          code: statusOut === 403 ? 'FORBIDDEN_ADMIN_REQUIRED' : 'RPC_ERROR',
+          error:
+            errBody?.message ||
+            errBody?.error ||
+            'Failed to update payment gateway configuration.',
+        });
+        return;
+      }
+
+      const rpcPayload = (await rpcResp.json().catch(() => null)) as {
+        success?: boolean;
+        code?: string;
+        message?: string;
+        config?: Record<string, unknown>;
+      } | null;
+
+      if (!rpcPayload || typeof rpcPayload !== 'object' || rpcPayload.success !== true) {
+        sendJson(res, 400, {
+          code: String(rpcPayload?.code || 'GATEWAY_UPDATE_FAILED'),
+          error: rpcPayload?.message || 'Failed to update payment gateway configuration.',
+        });
+        return;
+      }
+
+      sendJson(res, 200, {
+        ok: true,
+        success: true,
+        code: rpcPayload.code || 'UPDATED',
+        message: rpcPayload.message || 'Payment gateway configuration updated.',
+        config: rpcPayload.config,
       });
       return;
     }

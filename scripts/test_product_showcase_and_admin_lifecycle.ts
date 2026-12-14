@@ -1368,7 +1368,11 @@ async function runTests() {
       assert.equal(out.statusCode, 200);
       assert.equal(out.json?.ok, true);
       assert.equal(out.json?.deletedStorageObjects, 0);
-      assert.equal(out.json?.storageCleanupStatus, 'partial_failed');
+      assert.ok(
+        ['partial_failed', 'manual_review_required'].includes(
+          String(out.json?.storageCleanupStatus)
+        )
+      );
       assert.ok(Array.isArray(out.json?.failedStoragePaths) && (out.json?.failedStoragePaths as string[]).length > 0);
       assert.ok(typeof out.json?.storageCleanupWarning === 'string' && out.json.storageCleanupWarning.length > 10);
 

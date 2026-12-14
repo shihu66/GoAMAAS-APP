@@ -28,7 +28,7 @@ import {
   MerchantGatewaySecretInput,
   MerchantGatewaySecretStatus,
 } from '../types';
-import { validateImageFileBinaryAndExtension } from './security';
+import { sanitizeImageUrl, validateImageFileBinaryAndExtension } from './security';
 import {
   AI_AUTOMATION_PACKAGES,
   DASHBOARD_SUBSCRIPTION_PLANS,
@@ -2988,48 +2988,62 @@ export async function adminApprovePaymentInDb(
     return { success: false, code: 'INVALID_REQUEST_ID', message: err.message, error: err };
   }
   try {
-    const { data, error } = await supabase.rpc('admin_approve_payment_request', {
-      p_request_id: cleanRequestId,
-      p_admin_notes: (notes || '').trim() || null,
+    const { revalidateAdminBeforeAction } = await import('./adminSecurity');
+    const precheck = await revalidateAdminBeforeAction({
+      action: 'admin_approve_payment',
+      targetType: 'payment_request',
+      targetId: cleanRequestId,
+      requireAal2: true,
     });
-    if (error) {
-      const err = new Error(error.message || 'RPC admin_approve_payment_request failed');
-      return { success: false, code: 'RPC_ERROR', message: err.message, error: err };
+    if (!precheck.allowed) {
+      const msg =
+        precheck.errorMessage ||
+        'Verified TOTP multi-factor authenticator verification (AAL2) is required.';
+      const code =
+        precheck.mfaRequirement === 'mfa_setup_required'
+          ? 'MFA_SETUP_REQUIRED'
+          : precheck.mfaRequirement === 'mfa_aal2_required'
+            ? 'MFA_REQUIRED'
+            : 'FORBIDDEN_ADMIN_REQUIRED';
+      return { success: false, code, message: msg, error: new Error(msg) };
     }
-    const res = data as {
-      success?: boolean;
-      message?: string;
-      code?: string;
-      requestId?: string;
-      request_id?: string;
-      website_id?: string;
-      auto_published?: boolean;
-      deployment_status?: SubscribedWebsite['deploymentStatus'];
-      current_period_end?: string;
-      grace_period_end?: string;
-    } | null;
 
-    if (!res || typeof res !== 'object' || !res.success) {
-      const msg = res?.message || 'Payment approval failed';
+    const apiRes = await callServerAdminWebsiteActionApi({
+      action: 'approve_payment',
+      requestId: cleanRequestId,
+      notes: (notes || '').trim() || undefined,
+    });
+    if (apiRes.handled) {
+      if (!apiRes.success) {
+        return {
+          success: false,
+          code: apiRes.code || 'APPROVE_FAILED',
+          message: apiRes.message,
+          error: new Error(apiRes.message),
+        };
+      }
       return {
-        success: false,
-        code: res?.code,
-        message: msg,
-        error: new Error(msg),
+        success: true,
+        code: apiRes.code || 'APPROVED',
+        message: apiRes.message || 'Payment approved successfully.',
+        requestId: apiRes.requestId || cleanRequestId,
+        websiteId: apiRes.websiteId,
+        autoPublished: apiRes.autoPublished,
+        deploymentStatus: apiRes.deploymentStatus as SubscribedWebsite['deploymentStatus'],
+        currentPeriodEnd: apiRes.currentPeriodEnd,
+        gracePeriodEnd: apiRes.gracePeriodEnd,
+        error: null,
       };
     }
 
+    const failClosedMsg =
+      apiRes.message ||
+      'Server-side administrative action endpoint (/api/admin-website-action) is unavailable. Payment approval aborted fail-closed.';
     return {
-      success: true,
-      code: res.code || 'APPROVED',
-      message: res.message || 'Payment approved successfully.',
-      requestId: res.request_id || res.requestId || cleanRequestId,
-      websiteId: res.website_id,
-      autoPublished: res.auto_published,
-      deploymentStatus: res.deployment_status,
-      currentPeriodEnd: res.current_period_end,
-      gracePeriodEnd: res.grace_period_end,
-      error: null,
+      success: false,
+      code: apiRes.code || 'ADMIN_API_UNREACHABLE',
+      message: failClosedMsg,
+      error: new Error(failClosedMsg),
     };
   } catch (err: unknown) {
     const error = err instanceof Error ? err : new Error('Failed to approve payment');
@@ -3050,18 +3064,42 @@ export async function adminRejectPaymentInDb(requestId: string, reason: string):
     return { success: false, error: new Error('Please provide a reason for rejecting this payment request.') };
   }
   try {
-    const { data, error } = await supabase.rpc('admin_reject_payment_request', {
-      p_request_id: cleanRequestId,
-      p_reason: cleanReason,
+    const { revalidateAdminBeforeAction } = await import('./adminSecurity');
+    const precheck = await revalidateAdminBeforeAction({
+      action: 'admin_reject_payment',
+      targetType: 'payment_request',
+      targetId: cleanRequestId,
+      requireAal2: true,
     });
-    if (error) {
-      return { success: false, error: new Error(error.message || 'RPC admin_reject_payment_request failed') };
+    if (!precheck.allowed) {
+      return {
+        success: false,
+        error: new Error(
+          precheck.errorMessage ||
+            'Verified TOTP multi-factor authenticator verification (AAL2) is required.'
+        ),
+      };
     }
-    const res = data as { success?: boolean; message?: string; code?: string } | null;
-    if (!res || typeof res !== 'object' || !res.success) {
-      return { success: false, error: new Error(res?.message || 'Payment rejection failed') };
+
+    const apiRes = await callServerAdminWebsiteActionApi({
+      action: 'reject_payment',
+      requestId: cleanRequestId,
+      reason: cleanReason,
+    });
+    if (apiRes.handled) {
+      return {
+        success: apiRes.success,
+        error: apiRes.success ? null : new Error(apiRes.message),
+      };
     }
-    return { success: true, error: null };
+
+    return {
+      success: false,
+      error: new Error(
+        apiRes.message ||
+          'Server-side administrative action endpoint (/api/admin-website-action) is unavailable. Payment rejection aborted fail-closed.'
+      ),
+    };
   } catch (err: unknown) {
     return { success: false, error: err instanceof Error ? err : new Error('Failed to reject payment') };
   }
@@ -3106,7 +3144,14 @@ export async function compressImageFileToCompactDataUrl(
   file: File,
   opts?: { maxWidth?: number; maxHeight?: number; maxChars?: number }
 ): Promise<string> {
-  const rawDataUrl = await readFileAsDataUrl(file);
+  const binaryCheck = await validateImageFileBinaryAndExtension(file, 10 * 1024 * 1024);
+  if (!binaryCheck.ok) {
+    throw new Error(binaryCheck.error);
+  }
+  const rawDataUrl = sanitizeImageUrl(await readFileAsDataUrl(file));
+  if (!rawDataUrl) {
+    throw new Error('Blocked unsafe or non-raster image data URI.');
+  }
   if (typeof document === 'undefined' || typeof Image === 'undefined') {
     return rawDataUrl;
   }
@@ -3147,7 +3192,8 @@ export async function compressImageFileToCompactDataUrl(
           candidate = canvas.toDataURL('image/jpeg', quality);
         }
 
-        resolve(candidate.length < rawDataUrl.length ? candidate : rawDataUrl);
+        const safeCandidate = sanitizeImageUrl(candidate);
+        resolve(safeCandidate && safeCandidate.length < rawDataUrl.length ? safeCandidate : rawDataUrl);
       } catch {
         resolve(rawDataUrl);
       }
@@ -3669,9 +3715,9 @@ export function mapDatabaseRowToSubscribedWebsite(row: any): SubscribedWebsite {
     currentPeriodEnd: row.current_period_end
       ? new Date(row.current_period_end).toISOString()
       : undefined,
-    nextBillingDate:
-      row.next_billing_date ||
-      (row.current_period_end ? new Date(row.current_period_end).toISOString().split('T')[0] : ''),
+    nextBillingDate: row.current_period_end
+      ? new Date(row.current_period_end).toISOString().split('T')[0]
+      : '',
     gracePeriodEndsAt: row.grace_period_end ? new Date(row.grace_period_end).toISOString() : undefined,
     createdAt: row.created_at
       ? new Date(row.created_at).toISOString().split('T')[0]
@@ -4254,7 +4300,7 @@ export async function updateClientWebsiteInDb(
 
     const { data: current, error: fetchErr } = await supabase
       .from('subscribed_websites')
-      .select('id, user_id, store_id, config, business_name, status, payment_status, deployment_status, current_period_end, next_billing_date')
+      .select('id, user_id, store_id, config, business_name, status, payment_status, deployment_status, current_period_end')
       .eq('id', websiteId)
       .maybeSingle();
 
@@ -4272,7 +4318,9 @@ export async function updateClientWebsiteInDb(
         paymentStatus: (current as any).payment_status,
         deploymentStatus: (current as any).deployment_status,
         currentPeriodEnd: (current as any).current_period_end,
-        nextBillingDate: (current as any).next_billing_date,
+        nextBillingDate: (current as any).current_period_end
+          ? new Date((current as any).current_period_end).toISOString().split('T')[0]
+          : '',
       });
       if (!blogGate.allowed) {
         return { success: false, error: new Error(BLOG_SUBSCRIPTION_REQUIRED_MESSAGE) };
@@ -4560,7 +4608,7 @@ async function authorizeWebsiteBlogWrite(
 
   const { data: siteRow, error: siteErr } = await supabase
     .from('subscribed_websites')
-    .select('id, user_id, store_id, status, payment_status, deployment_status, current_period_end, next_billing_date')
+    .select('id, user_id, store_id, status, payment_status, deployment_status, current_period_end')
     .eq('id', cleanWebsiteId)
     .maybeSingle();
 
@@ -4667,7 +4715,9 @@ async function authorizeWebsiteBlogWrite(
     paymentStatus: (siteRow as any).payment_status,
     deploymentStatus: (siteRow as any).deployment_status,
     currentPeriodEnd: (siteRow as any).current_period_end,
-    nextBillingDate: (siteRow as any).next_billing_date,
+    nextBillingDate: (siteRow as any).current_period_end
+      ? new Date((siteRow as any).current_period_end).toISOString().split('T')[0]
+      : '',
   });
 
   if (!subscriptionAccess.allowed) {
@@ -4874,6 +4924,11 @@ interface AdminWebsiteActionApiResult {
   message: string;
   auditLogId?: string;
   websiteId?: string;
+  requestId?: string;
+  autoPublished?: boolean;
+  deploymentStatus?: string;
+  currentPeriodEnd?: string;
+  gracePeriodEnd?: string;
   deletedWebsiteId?: string;
   deletedStoreId?: string | null;
   preservedStoreId?: string | null;
@@ -4902,9 +4957,21 @@ interface AdminWebsiteActionApiResult {
 }
 
 async function callServerAdminWebsiteActionApi(payload: {
-  action: 'suspend' | 'reactivate' | 'renew' | 'delete' | 'retry_storage_cleanup';
-  websiteId: string;
+  action:
+    | 'suspend'
+    | 'reactivate'
+    | 'renew'
+    | 'delete'
+    | 'retry_storage_cleanup'
+    | 'approve_payment'
+    | 'reject_payment'
+    | 'update_payment_gateway_config';
+  websiteId?: string;
+  requestId?: string;
   reason?: string;
+  notes?: string;
+  gatewayId?: PaymentGatewayConfig['id'];
+  updates?: Partial<PaymentGatewayConfig>;
   confirmSubdomain?: string;
   explicitConfirmed?: boolean;
 }): Promise<AdminWebsiteActionApiResult> {
@@ -4955,6 +5022,11 @@ async function callServerAdminWebsiteActionApi(payload: {
       error?: string;
       auditLogId?: string;
       websiteId?: string;
+      requestId?: string;
+      autoPublished?: boolean;
+      deploymentStatus?: string;
+      currentPeriodEnd?: string;
+      gracePeriodEnd?: string;
       deletedWebsiteId?: string;
       deletedStoreId?: string | null;
       preservedStoreId?: string | null;
@@ -4992,6 +5064,11 @@ async function callServerAdminWebsiteActionApi(payload: {
         (isOk ? 'Administrative action completed.' : 'Administrative action failed.'),
       auditLogId: body?.auditLogId,
       websiteId: body?.websiteId,
+      requestId: body?.requestId,
+      autoPublished: body?.autoPublished,
+      deploymentStatus: body?.deploymentStatus,
+      currentPeriodEnd: body?.currentPeriodEnd,
+      gracePeriodEnd: body?.gracePeriodEnd,
       deletedWebsiteId: body?.deletedWebsiteId,
       deletedStoreId: body?.deletedStoreId ?? null,
       preservedStoreId: body?.preservedStoreId ?? null,
@@ -5143,6 +5220,20 @@ export async function adminUpdateWebsiteLifecycleInDb(
     return { success: false, message: 'Invalid website ID format', error: new Error('Invalid website ID format') };
   }
   try {
+    const { revalidateAdminBeforeAction } = await import('./adminSecurity');
+    const precheck = await revalidateAdminBeforeAction({
+      action: `admin_lifecycle_${action}`,
+      targetType: 'website',
+      targetId: cleanId,
+      requireAal2: true,
+    });
+    if (!precheck.allowed) {
+      const msg =
+        precheck.errorMessage ||
+        'Verified TOTP multi-factor authenticator verification (AAL2) is required.';
+      return { success: false, message: msg, error: new Error(msg) };
+    }
+
     const apiRes = await callServerAdminWebsiteActionApi({
       action,
       websiteId: cleanId,
@@ -5157,28 +5248,13 @@ export async function adminUpdateWebsiteLifecycleInDb(
       };
     }
 
-    const { data, error } = await supabase.rpc('admin_update_website_lifecycle', {
-      p_website_id: cleanId,
-      p_action: action,
-      p_reason: cleanReason,
-    });
-    if (error) {
-      return {
-        success: false,
-        message: error.message || `Failed to ${action} website`,
-        error: new Error(error.message || `Failed to ${action} website`),
-      };
-    }
-    const res = data as { success?: boolean; message?: string; auditLogId?: string } | null;
-    if (!res || typeof res !== 'object' || !res.success) {
-      const msg = res?.message || `Website ${action} failed`;
-      return { success: false, message: msg, error: new Error(msg) };
-    }
+    const failClosedMsg =
+      apiRes.message ||
+      'Server-side administrative action endpoint (/api/admin-website-action) is unavailable. Lifecycle update aborted fail-closed.';
     return {
-      success: true,
-      message: res.message || `Website ${action} completed`,
-      auditLogId: res.auditLogId,
-      error: null,
+      success: false,
+      message: failClosedMsg,
+      error: new Error(failClosedMsg),
     };
   } catch (err: unknown) {
     const error = err instanceof Error ? err : new Error(`Failed to ${action} website`);
@@ -5649,32 +5725,37 @@ export async function adminUpdatePaymentGatewayConfigInDb(
     return { success: true, message: 'Saved locally', error: null };
   }
   try {
-    const { data, error } = await supabase.rpc('admin_update_payment_gateway_config', {
-      p_gateway_id: gatewayId,
-      p_is_enabled: updates.isEnabled !== undefined ? Boolean(updates.isEnabled) : null,
-      p_account_number: updates.accountNumber !== undefined ? updates.accountNumber : null,
-      p_account_name: updates.accountName !== undefined ? updates.accountName : null,
-      p_bank_name: updates.bankName !== undefined ? updates.bankName : null,
-      p_branch_name: updates.branchName !== undefined ? updates.branchName : null,
-      p_routing_number: updates.routingNumber !== undefined ? updates.routingNumber : null,
-      p_instructions: updates.instructions !== undefined ? updates.instructions : null,
+    const { revalidateAdminBeforeAction } = await import('./adminSecurity');
+    const precheck = await revalidateAdminBeforeAction({
+      action: 'admin_update_payment_gateway_config',
+      targetType: 'gateway',
+      targetId: gatewayId,
+      requireAal2: true,
     });
-
-    if (error) {
-      return {
-        success: false,
-        message: error.message || 'Failed to update payment gateway configuration',
-        error: new Error(error.message || 'Failed to update payment gateway configuration'),
-      };
-    }
-
-    const res = data as { success?: boolean; message?: string } | null;
-    if (!res || typeof res !== 'object' || !res.success) {
-      const msg = res?.message || 'Failed to update payment gateway configuration';
+    if (!precheck.allowed) {
+      const msg =
+        precheck.errorMessage ||
+        'Verified TOTP multi-factor authenticator verification (AAL2) is required.';
       return { success: false, message: msg, error: new Error(msg) };
     }
 
-    return { success: true, message: res.message || 'Payment gateway configuration updated.', error: null };
+    const apiRes = await callServerAdminWebsiteActionApi({
+      action: 'update_payment_gateway_config',
+      gatewayId,
+      updates,
+    });
+    if (apiRes.handled) {
+      return {
+        success: apiRes.success,
+        message: apiRes.message,
+        error: apiRes.success ? null : new Error(apiRes.message),
+      };
+    }
+
+    const failClosedMsg =
+      apiRes.message ||
+      'Server-side administrative action endpoint (/api/admin-website-action) is unavailable. Gateway update aborted fail-closed.';
+    return { success: false, message: failClosedMsg, error: new Error(failClosedMsg) };
   } catch (err: unknown) {
     const error = err instanceof Error ? err : new Error('Failed to update payment gateway configuration');
     return { success: false, message: error.message, error };
@@ -6281,7 +6362,11 @@ export async function updateProductInDb(
   if (!isSupabaseConfigured || !supabase || !UUID_REGEX.test(productId)) {
     return { data: null, error: new Error('Invalid product ID') };
   }
-  const scopedStoreId = storeId && UUID_REGEX.test(storeId.trim()) ? storeId.trim() : undefined;
+  const hasExplicitStoreId = storeId !== undefined && storeId !== '';
+  if (hasExplicitStoreId && !UUID_REGEX.test(storeId.trim())) {
+    return { data: null, error: new Error('Invalid store ID') };
+  }
+  const scopedStoreId = hasExplicitStoreId ? storeId.trim() : undefined;
   try {
     const basePayload: Record<string, unknown> = {};
     if (updates.name !== undefined) basePayload.name = updates.name.trim();
@@ -6318,7 +6403,9 @@ export async function updateProductInDb(
     }
 
     if (Object.keys(extendedPayload).length === 0) {
-      const existing = await supabase.from('products').select('*').eq('id', productId).single();
+      let existingQuery = supabase.from('products').select('*').eq('id', productId);
+      if (scopedStoreId) existingQuery = existingQuery.eq('store_id', scopedStoreId);
+      const existing = await existingQuery.single();
       if (existing.error || !existing.data) {
         return { data: null, error: new Error(existing.error?.message || 'Product not found') };
       }

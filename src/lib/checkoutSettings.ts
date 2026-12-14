@@ -29,10 +29,10 @@ export const SUPPORTED_PAYMENT_PROVIDERS: SupportedPaymentProviderDescriptor[] =
     supportedModes: ['manual', 'api'],
     defaultMode: 'manual',
     description: 'Accept bKash Send Money / Payment manually with TrxID verification or connect merchant API credentials.',
-    supportsApiCredentials: true,
+    supportsApiCredentials: false,
     apiIntegrationLive: false,
     apiIntegrationStatusNote:
-      'Automated bKash Tokenized Checkout requires official bKash Merchant API onboarding, app credentials, and live server webhook verification (not active yet). Personal / Manual Payment is ready immediately.',
+      'Automated bKash Tokenized Checkout & API credential storage are currently disabled until encrypted key management and live webhook verification are active. Personal / Manual Payment is ready immediately.',
   },
   {
     provider: 'nagad',
@@ -40,11 +40,11 @@ export const SUPPORTED_PAYMENT_PROVIDERS: SupportedPaymentProviderDescriptor[] =
     orderPaymentMethod: 'Nagad',
     supportedModes: ['manual', 'api'],
     defaultMode: 'manual',
-    description: 'Accept Nagad wallet transfers manually with TrxID verification or store merchant gateway details.',
-    supportsApiCredentials: true,
+    description: 'Accept Nagad wallet transfers manually with TrxID verification.',
+    supportsApiCredentials: false,
     apiIntegrationLive: false,
     apiIntegrationStatusNote:
-      'Automated Nagad PGW requires official Nagad merchant onboarding, RSA keys, and callback verification (not active yet). Personal / Manual Payment is ready immediately.',
+      'Automated Nagad PGW & API credential storage are currently disabled until encrypted key management and callback verification are active. Personal / Manual Payment is ready immediately.',
   },
   {
     provider: 'rocket',
@@ -52,11 +52,11 @@ export const SUPPORTED_PAYMENT_PROVIDERS: SupportedPaymentProviderDescriptor[] =
     orderPaymentMethod: 'Rocket',
     supportedModes: ['manual', 'api'],
     defaultMode: 'manual',
-    description: 'Accept Dutch-Bangla Rocket transfers manually with TrxID verification or configure merchant credentials.',
-    supportsApiCredentials: true,
+    description: 'Accept Dutch-Bangla Rocket transfers manually with TrxID verification.',
+    supportsApiCredentials: false,
     apiIntegrationLive: false,
     apiIntegrationStatusNote:
-      'Automated Rocket Gateway requires official DBBL/Rocket merchant API approval and server callback integration (not active yet). Personal / Manual Payment is ready immediately.',
+      'Automated Rocket Gateway & API credential storage are currently disabled until encrypted key management and server callback verification are active. Personal / Manual Payment is ready immediately.',
   },
   {
     provider: 'bank_transfer',
@@ -86,11 +86,11 @@ export const SUPPORTED_PAYMENT_PROVIDERS: SupportedPaymentProviderDescriptor[] =
     orderPaymentMethod: 'SSLCommerz',
     supportedModes: ['api'],
     defaultMode: 'api',
-    description: 'Card, MFS, and netbanking gateway via SSLCommerz merchant store.',
-    supportsApiCredentials: true,
+    description: 'Card, MFS, and netbanking gateway via SSLCommerz (currently disabled).',
+    supportsApiCredentials: false,
     apiIntegrationLive: false,
     apiIntegrationStatusNote:
-      'Automated SSLCommerz checkout requires live Store ID, Store Password, and server-side IPN validation (not connected yet).',
+      'Automated SSLCommerz checkout and API credential storage are currently disabled until encrypted key management and live IPN validation are active.',
   },
 ];
 
@@ -276,7 +276,7 @@ export function sanitizePaymentMethodForPublic(raw: any, index = 0): MerchantPay
     provider,
     mode,
     label: String(raw.label || descriptor.label).trim().slice(0, 64) || descriptor.label,
-    enabled: raw.enabled === true,
+    enabled: mode === 'api' ? Boolean(descriptor.apiIntegrationLive && raw.enabled === true) : raw.enabled === true,
     receivingNumber: String(raw.receivingNumber || raw.accountNumber || '').trim().slice(0, 64) || undefined,
     walletType: provider === 'bkash' || provider === 'nagad' || provider === 'rocket' ? walletType : undefined,
     accountName: String(raw.accountName || '').trim().slice(0, 120) || undefined,
@@ -288,7 +288,7 @@ export function sanitizePaymentMethodForPublic(raw: any, index = 0): MerchantPay
     requiresTransactionId,
     ...(mode === 'api'
       ? {
-          apiConfigured: Boolean(raw.apiConfigured),
+          apiConfigured: false,
           apiProviderVerified,
           apiMerchantAccount: String(raw.apiMerchantAccount || '').trim().slice(0, 64) || undefined,
           apiNotice: descriptor.apiIntegrationStatusNote,

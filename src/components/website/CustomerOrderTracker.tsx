@@ -8,6 +8,11 @@ import {
   StorefrontLang,
 } from '../../lib/customerPortal';
 import {
+  sanitizeImageUrl,
+  sanitizePhoneHref,
+  sanitizeEmailHref,
+} from '../../lib/security';
+import {
   CheckCircle2,
   Clock,
   Package,
@@ -473,69 +478,79 @@ export const CustomerOrderTracker: React.FC<CustomerOrderTrackerProps> = ({
       <div className="p-4 rounded-xl bg-white border border-slate-200 space-y-2.5">
         <div className="font-bold text-slate-900">{t.itemsTitle}</div>
         <div className="divide-y divide-slate-100">
-          {order.items.map((it, i) => (
-            <div
-              key={`${it.productId}-${i}`}
-              className="py-2 flex items-center justify-between gap-3"
-            >
-              <div className="flex items-center gap-3 min-w-0">
-                {it.imageUrl && (
-                  <img
-                    src={it.imageUrl}
-                    alt={it.name}
-                    referrerPolicy="no-referrer"
-                    className="w-10 h-10 rounded-lg object-cover border border-slate-200 shrink-0"
-                  />
-                )}
-                <div className="min-w-0">
-                  <p className="font-semibold text-slate-900 truncate">{it.name}</p>
-                  <p className="text-[11px] font-mono text-slate-500">
-                    ৳{Number(it.price || 0).toLocaleString()} × {it.quantity}
-                  </p>
+          {order.items.map((it, i) => {
+            const safeItemImg = sanitizeImageUrl(it.imageUrl);
+            return (
+              <div
+                key={`${it.productId}-${i}`}
+                className="py-2 flex items-center justify-between gap-3"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  {safeItemImg && (
+                    <img
+                      src={safeItemImg}
+                      alt={it.name}
+                      referrerPolicy="no-referrer"
+                      className="w-10 h-10 rounded-lg object-cover border border-slate-200 shrink-0"
+                    />
+                  )}
+                  <div className="min-w-0">
+                    <p className="font-semibold text-slate-900 truncate">{it.name}</p>
+                    <p className="text-[11px] font-mono text-slate-500">
+                      ৳{Number(it.price || 0).toLocaleString()} × {it.quantity}
+                    </p>
+                  </div>
                 </div>
+                <span className="font-mono font-bold tabular-nums text-slate-900 shrink-0">
+                  ৳{(Number(it.price || 0) * Number(it.quantity || 1)).toLocaleString()}
+                </span>
               </div>
-              <span className="font-mono font-bold tabular-nums text-slate-900 shrink-0">
-                ৳{(Number(it.price || 0) * Number(it.quantity || 1)).toLocaleString()}
-              </span>
-            </div>
-          ))}
+            );
+          })}
         </div>
       </div>
 
       {/* Merchant Contact Info */}
-      {(branding.phone || branding.email || branding.address) && (
-        <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">
-          <div className="font-bold text-slate-900">
-            {t.supportTitle} — {branding.businessName}
+      {(() => {
+        const safePhoneHref = sanitizePhoneHref(branding.phone);
+        const safeEmailHref = sanitizeEmailHref(branding.email);
+        if (!safePhoneHref && !safeEmailHref && !branding.address) {
+          return null;
+        }
+        return (
+          <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">
+            <div className="font-bold text-slate-900">
+              {t.supportTitle} — {branding.businessName}
+            </div>
+            <div className="flex flex-wrap gap-4 text-[11px] text-slate-600">
+              {branding.phone && safePhoneHref && (
+                <a
+                  href={safePhoneHref}
+                  className="inline-flex items-center gap-1.5 hover:text-slate-900 font-mono"
+                >
+                  <Phone className="w-3.5 h-3.5" style={{ color: accent }} />
+                  <span>{branding.phone}</span>
+                </a>
+              )}
+              {branding.email && safeEmailHref && (
+                <a
+                  href={safeEmailHref}
+                  className="inline-flex items-center gap-1.5 hover:text-slate-900"
+                >
+                  <Mail className="w-3.5 h-3.5" style={{ color: accent }} />
+                  <span>{branding.email}</span>
+                </a>
+              )}
+              {branding.address && (
+                <span className="inline-flex items-center gap-1.5">
+                  <MapPin className="w-3.5 h-3.5" style={{ color: accent }} />
+                  <span>{branding.address}</span>
+                </span>
+              )}
+            </div>
           </div>
-          <div className="flex flex-wrap gap-4 text-[11px] text-slate-600">
-            {branding.phone && (
-              <a
-                href={`tel:${branding.phone}`}
-                className="inline-flex items-center gap-1.5 hover:text-slate-900 font-mono"
-              >
-                <Phone className="w-3.5 h-3.5" style={{ color: accent }} />
-                <span>{branding.phone}</span>
-              </a>
-            )}
-            {branding.email && (
-              <a
-                href={`mailto:${branding.email}`}
-                className="inline-flex items-center gap-1.5 hover:text-slate-900"
-              >
-                <Mail className="w-3.5 h-3.5" style={{ color: accent }} />
-                <span>{branding.email}</span>
-              </a>
-            )}
-            {branding.address && (
-              <span className="inline-flex items-center gap-1.5">
-                <MapPin className="w-3.5 h-3.5" style={{ color: accent }} />
-                <span>{branding.address}</span>
-              </span>
-            )}
-          </div>
-        </div>
-      )}
+        );
+      })()}
     </div>
   );
 };

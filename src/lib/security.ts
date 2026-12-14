@@ -108,9 +108,14 @@ export function sanitizeImageUrl(rawUrl?: string | null): string {
 }
 
 export function sanitizePhoneHref(rawPhone?: string | null): string {
-  const cleaned = String(rawPhone || '')
+  const trimmed = String(rawPhone || '')
     .replace(CONTROL_CHARS_RE, '')
-    .trim()
+    .trim();
+  if (!trimmed) return '';
+  if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed) && !/^tel:/i.test(trimmed)) {
+    return '';
+  }
+  const cleaned = trimmed
     .replace(/^tel:/i, '')
     .replace(/[^0-9+*#()-]/g, '');
   if (!cleaned || cleaned.replace(/[^0-9]/g, '').length < 3) return '';
@@ -118,11 +123,19 @@ export function sanitizePhoneHref(rawPhone?: string | null): string {
 }
 
 export function sanitizeEmailHref(rawEmail?: string | null): string {
-  const cleaned = String(rawEmail || '')
+  const trimmed = String(rawEmail || '')
     .replace(CONTROL_CHARS_RE, '')
-    .trim()
-    .replace(/^mailto:/i, '');
-  if (!cleaned || !/^[^\s@<>()[\]\\,;:"']+@[^\s@<>()[\]\\,;:"']+\.[^\s@<>()[\]\\,;:"']+$/.test(cleaned)) {
+    .trim();
+  if (!trimmed) return '';
+  if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed) && !/^mailto:/i.test(trimmed)) {
+    return '';
+  }
+  const cleaned = trimmed.replace(/^mailto:/i, '').trim();
+  if (
+    !cleaned ||
+    cleaned.includes(':') ||
+    !/^[^\s@<>()[\]\\,;:"']+@[^\s@<>()[\]\\,;:"']+\.[^\s@<>()[\]\\,;:"']+$/.test(cleaned)
+  ) {
     return '';
   }
   return `mailto:${cleaned}`;
@@ -138,6 +151,9 @@ export const ALLOWED_RASTER_IMAGE_MIMES = [
 ] as const;
 
 export const ALLOWED_RASTER_IMAGE_EXTS = ['png', 'jpg', 'jpeg', 'webp', 'gif', 'avif'] as const;
+
+export const ALLOWED_RASTER_IMAGE_ACCEPT =
+  'image/png,image/jpeg,image/webp,image/gif,image/avif';
 
 export async function validateImageFileBinaryAndExtension(
   file: File,
@@ -161,7 +177,7 @@ export async function validateImageFileBinaryAndExtension(
   const rawName = String(file.name || '').trim();
   const extMatch = rawName.toLowerCase().match(/\.([a-z0-9]{2,10})$/);
   const fileExt = extMatch ? extMatch[1] : '';
-  if (fileExt && !ALLOWED_RASTER_IMAGE_EXTS.includes(fileExt as (typeof ALLOWED_RASTER_IMAGE_EXTS)[number])) {
+  if (!fileExt || !ALLOWED_RASTER_IMAGE_EXTS.includes(fileExt as (typeof ALLOWED_RASTER_IMAGE_EXTS)[number])) {
     return {
       ok: false,
       error: 'Unsupported image file extension. Please upload a PNG, JPG, WebP, GIF, or AVIF file.',
@@ -170,7 +186,7 @@ export async function validateImageFileBinaryAndExtension(
 
   // Read magic bytes from header slice when binary API is available to reject spoofed SVG/HTML/script files
   if (typeof file.slice === 'function') {
-    const slice = file.slice(0, 256);
+    const slice = file.slice(0, 512);
     if (slice && typeof slice.arrayBuffer === 'function') {
       const buf = new Uint8Array(await slice.arrayBuffer());
       if (buf.byteLength < 4) {
@@ -179,7 +195,7 @@ export async function validateImageFileBinaryAndExtension(
 
       // Reject text-based XML / SVG / HTML / script payloads disguised with image MIME or extension
       let asciiPrefix = '';
-      for (let i = 0; i < Math.min(buf.byteLength, 128); i++) {
+      for (let i = 0; i < Math.min(buf.byteLength, 512); i++) {
         asciiPrefix += String.fromCharCode(buf[i]);
       }
       const trimmedPrefix = asciiPrefix.replace(/^\uFEFF/, '').trimStart().toLowerCase();
@@ -188,7 +204,12 @@ export async function validateImageFileBinaryAndExtension(
         trimmedPrefix.startsWith('<?xml') ||
         trimmedPrefix.startsWith('<html') ||
         trimmedPrefix.startsWith('<!doctype') ||
-        trimmedPrefix.startsWith('<script')
+        trimmedPrefix.startsWith('<script') ||
+        trimmedPrefix.startsWith('<!--') && (
+          trimmedPrefix.includes('<svg') ||
+          trimmedPrefix.includes('<html') ||
+          trimmedPrefix.includes('<script')
+        )
       ) {
         return {
           ok: false,

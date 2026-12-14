@@ -2061,11 +2061,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
 
     if (isSupabaseConfigured && user?.id && UUID_REGEX.test(productId)) {
-      const { data, error } = await updateProductInDb(productId, {
-        status: 'active',
-        isVisible: true,
-        websiteId: targetSite.id,
-      });
+      const targetStoreId =
+        prod.storeId && UUID_REGEX.test(prod.storeId) ? prod.storeId : activeStore.id;
+      const { data, error } = await updateProductInDb(
+        productId,
+        {
+          status: 'active',
+          isVisible: true,
+          websiteId: targetSite.id,
+        },
+        targetStoreId
+      );
       if (error || !data) {
         const msg = error?.message || 'Failed to update product status before publishing.';
         setProductSyncStatusMap((prev) => ({ ...prev, [productId]: 'error' }));
@@ -2120,9 +2126,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
 
     if (isSupabaseConfigured && user?.id && UUID_REGEX.test(productId)) {
-      const { data, error } = await updateProductInDb(productId, {
-        isVisible: false,
-      });
+      const targetStoreId =
+        prod.storeId && UUID_REGEX.test(prod.storeId) ? prod.storeId : activeStore.id;
+      const { data, error } = await updateProductInDb(
+        productId,
+        {
+          isVisible: false,
+        },
+        targetStoreId
+      );
       if (error || !data) {
         const msg = error?.message || 'Failed to unpublish product.';
         showToast(msg, 'error');
@@ -2184,6 +2196,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!prod) return;
     if (delta === 0) return;
 
+    const hasProdStore = Boolean(prod.storeId && UUID_REGEX.test(prod.storeId));
+    const hasActiveStore = Boolean(activeStore?.id && UUID_REGEX.test(activeStore.id));
+    if (hasProdStore && hasActiveStore && prod.storeId !== activeStore.id) {
+      showToast('Access denied: Product does not belong to the active store.', 'error');
+      return;
+    }
+
     const previousStock = prod.stock;
     if (delta < 0 && previousStock + delta < 0) {
       showToast(
@@ -2200,13 +2219,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       prev.map((p) => (p.id === id ? updatedLocalProd : p))
     );
 
-    const targetStoreId =
-      prod.storeId && UUID_REGEX.test(prod.storeId) ? prod.storeId : activeStore.id;
+    const targetStoreId = hasProdStore ? (prod.storeId as string) : activeStore.id;
 
     if (isSupabaseConfigured && user?.id && UUID_REGEX.test(targetStoreId) && UUID_REGEX.test(id)) {
       void (async () => {
         setProductSyncStatusMap((prev) => ({ ...prev, [id]: 'saving' }));
-        const { error: prodErr } = await updateProductInDb(id, { stock: newStock });
+        const { error: prodErr } = await updateProductInDb(id, { stock: newStock }, targetStoreId);
         if (prodErr) {
           setProducts((prev) => prev.map((p) => (p.id === id ? { ...p, stock: previousStock } : p)));
           setProductSyncStatusMap((prev) => ({ ...prev, [id]: 'error' }));
@@ -4334,8 +4352,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     if (isSupabaseConfigured) {
-      if (role !== 'admin' || user?.role !== 'admin') {
-        const msg = 'Unauthorized: Only verified administrators can manually renew subscriptions.';
+      const serverCheck = await verifyServerAdminSession();
+      if (
+        serverCheck.status !== 'authorized' ||
+        !serverCheck.admin ||
+        !isAuthorizedAdminEmail(serverCheck.admin.email)
+      ) {
+        const msg =
+          serverCheck.message ||
+          'Unauthorized: Verified platform administrator role with TOTP MFA is required to renew subscriptions.';
         showToast(msg, 'error');
         return { success: false, message: msg };
       }
@@ -4396,8 +4421,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     if (isSupabaseConfigured) {
-      if (role !== 'admin' || user?.role !== 'admin') {
-        const msg = 'Unauthorized: Only verified administrators can suspend websites.';
+      const serverCheck = await verifyServerAdminSession();
+      if (
+        serverCheck.status !== 'authorized' ||
+        !serverCheck.admin ||
+        !isAuthorizedAdminEmail(serverCheck.admin.email)
+      ) {
+        const msg =
+          serverCheck.message ||
+          'Unauthorized: Verified platform administrator role with TOTP MFA is required to suspend websites.';
         showToast(msg, 'error');
         return { success: false, message: msg };
       }
@@ -4457,8 +4489,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     if (isSupabaseConfigured) {
-      if (role !== 'admin' || user?.role !== 'admin') {
-        const msg = 'Unauthorized: Only verified administrators can reactivate websites.';
+      const serverCheck = await verifyServerAdminSession();
+      if (
+        serverCheck.status !== 'authorized' ||
+        !serverCheck.admin ||
+        !isAuthorizedAdminEmail(serverCheck.admin.email)
+      ) {
+        const msg =
+          serverCheck.message ||
+          'Unauthorized: Verified platform administrator role with TOTP MFA is required to reactivate websites.';
         showToast(msg, 'error');
         return { success: false, message: msg };
       }
@@ -4502,12 +4541,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const retryWebsiteStorageCleanup = async (
     websiteId: string
   ): Promise<AdminStorageCleanupRetryResult> => {
-    if (role !== 'admin' || (isSupabaseConfigured && user?.role !== 'admin')) {
-      const msg = 'Unauthorized: Only verified administrators can retry storage cleanup.';
-      showToast(msg, 'error');
-      return { success: false, message: msg };
-    }
     if (!isSupabaseConfigured) {
+      if (role !== 'admin') {
+        const msg = 'Unauthorized: Only verified administrators can retry storage cleanup.';
+        showToast(msg, 'error');
+        return { success: false, message: msg };
+      }
       const msg =
         'Supabase is not configured. Storage cleanup retry requires a live server connection.';
       showToast(msg, 'error');
@@ -4516,6 +4555,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         code: 'SUPABASE_NOT_CONFIGURED',
         message: msg,
       };
+    }
+
+    const serverCheck = await verifyServerAdminSession();
+    if (
+      serverCheck.status !== 'authorized' ||
+      !serverCheck.admin ||
+      !isAuthorizedAdminEmail(serverCheck.admin.email)
+    ) {
+      const msg =
+        serverCheck.message ||
+        'Unauthorized: Verified platform administrator role with TOTP MFA is required.';
+      showToast(msg, 'error');
+      return { success: false, message: msg };
     }
 
     const res = await adminRetryWebsiteStorageCleanupInDb(websiteId);
@@ -4543,7 +4595,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     id: string,
     confirm?: { confirmSubdomain?: string; explicitConfirmed?: boolean; reason?: string }
   ): Promise<AdminWebsiteDeleteResult> => {
-    if (role !== 'admin' || (isSupabaseConfigured && user?.role !== 'admin')) {
+    if (isSupabaseConfigured) {
+      const serverCheck = await verifyServerAdminSession();
+      if (
+        serverCheck.status !== 'authorized' ||
+        !serverCheck.admin ||
+        !isAuthorizedAdminEmail(serverCheck.admin.email)
+      ) {
+        const msg =
+          serverCheck.message ||
+          'Unauthorized: Verified platform administrator role with TOTP MFA is required to delete websites.';
+        showToast(msg, 'error');
+        return { success: false, message: msg };
+      }
+    } else if (role !== 'admin') {
       const msg = 'Unauthorized: Only verified administrators can delete websites.';
       showToast(msg, 'error');
       return { success: false, message: msg };
@@ -5046,7 +5111,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     id: string,
     updates: Partial<PaymentGatewayConfig>
   ): Promise<boolean> => {
-    if (isSupabaseConfigured && (role !== 'admin' || user?.role !== 'admin')) {
+    if (isSupabaseConfigured) {
+      const serverCheck = await verifyServerAdminSession();
+      if (
+        serverCheck.status !== 'authorized' ||
+        !serverCheck.admin ||
+        !isAuthorizedAdminEmail(serverCheck.admin.email)
+      ) {
+        showToast(
+          serverCheck.message ||
+            'Unauthorized: Verified platform administrator role with TOTP MFA is required to update payment gateway settings.',
+          'error'
+        );
+        return false;
+      }
+    } else if (role !== 'admin') {
       showToast('Unauthorized: Only verified administrators can update payment gateway settings.', 'error');
       return false;
     }
@@ -6111,8 +6190,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     requestId: string,
     reason: string
   ): Promise<{ success: boolean; message: string }> => {
-    let isCallerVerifiedAdmin = role === 'admin' && (!isSupabaseConfigured || user?.role === 'admin');
-    if (!isCallerVerifiedAdmin && isSupabaseConfigured) {
+    let isCallerVerifiedAdmin = false;
+    if (isSupabaseConfigured) {
       const serverCheck = await verifyServerAdminSession();
       if (
         serverCheck.status === 'authorized' &&
@@ -6120,14 +6199,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         isAuthorizedAdminEmail(serverCheck.admin.email)
       ) {
         isCallerVerifiedAdmin = true;
-        setAuthenticatedUser({
-          id: serverCheck.admin.id,
-          name: serverCheck.admin.name,
-          email: AUTHORIZED_ADMIN_EMAIL,
-          role: 'admin',
-          storeId: '',
-        });
+        if (user?.id !== serverCheck.admin.id || user?.role !== 'admin') {
+          setAuthenticatedUser({
+            id: serverCheck.admin.id,
+            name: serverCheck.admin.name,
+            email: AUTHORIZED_ADMIN_EMAIL,
+            role: 'admin',
+            storeId: '',
+          });
+        }
+      } else {
+        const failMsg =
+          serverCheck.message ||
+          'Unauthorized: Verified platform administrator role with TOTP MFA is required.';
+        showToast(failMsg, 'error');
+        return { success: false, message: failMsg };
       }
+    } else {
+      isCallerVerifiedAdmin = role === 'admin';
     }
     if (!isCallerVerifiedAdmin) {
       return { success: false, message: 'Unauthorized. Admin role required.' };

@@ -1533,7 +1533,16 @@ async function runTests(): Promise<void> {
       }),
       ownerSecretPut.res
     );
-    assert.equal(ownerSecretPut.res.statusCode, 200, 'U: Owner PUT with gatewaySecrets succeeds');
+    assert.equal(
+      ownerSecretPut.res.statusCode,
+      501,
+      'U: Owner PUT with plaintext gatewaySecrets fails closed with 501 GATEWAY_CREDENTIAL_STORAGE_DISABLED'
+    );
+    assert.equal(
+      ownerSecretPut.getJson()?.code,
+      'GATEWAY_CREDENTIAL_STORAGE_DISABLED',
+      'U: Response returns GATEWAY_CREDENTIAL_STORAGE_DISABLED'
+    );
     const secretPutText = JSON.stringify(ownerSecretPut.getJson());
     const patchedConfigText = JSON.stringify(lastWebsitePatchBody || {});
     assert.ok(

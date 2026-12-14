@@ -754,7 +754,75 @@ async function runTests(): Promise<void> {
     });
     assert.equal(strangerSave.statusCode, 403);
 
-    // Owner A configures bKash Manual + SSLCommerz API secret + custom Delivery Settings (inside ৳75, outside ৳150, pickup disabled, free over ৳2500)
+    // Fail closed: plaintext gatewaySecrets submission must be rejected (501) and never written to DB!
+    const rejectedSecretsSave = await invokeApiHandler(merchantPaymentSettingsHandler, {
+      method: 'PUT',
+      url: '/api/merchant-payment-settings',
+      headers: { authorization: `Bearer ${ownerAJwt}` },
+      body: {
+        websiteId: WEBSITE_A_ID,
+        checkoutSettings: {
+          configured: true,
+          paymentMethods: [
+            {
+              id: 'pm-bkash-manual',
+              provider: 'bkash',
+              mode: 'manual',
+              label: 'bKash Personal',
+              enabled: true,
+              receivingNumber: '01700000111',
+              walletType: 'personal',
+              instructions: 'Send money and enter TrxID.',
+              requiresTransactionId: true,
+            },
+          ],
+          deliverySettings: { enabled: true },
+        },
+        gatewaySecrets: [
+          {
+            provider: 'sslcommerz',
+            environment: 'sandbox',
+            storeId: 'secret_store_id_abc',
+            storePassword: 'super_secret_password_xyz',
+          },
+        ],
+      },
+    });
+    assert.equal(rejectedSecretsSave.statusCode, 501);
+    assert.equal(rejectedSecretsSave.body.code, 'GATEWAY_CREDENTIAL_STORAGE_DISABLED');
+    assert.equal(
+      dbState.secretRows[`${WEBSITE_A_ID}:sslcommerz`],
+      undefined,
+      'Fail-closed policy: plaintext gateway secrets must NEVER be persisted into merchant_payment_gateway_secrets'
+    );
+
+    // Fail closed: enabling an unverified API gateway method must be rejected (422)
+    const rejectedApiEnableSave = await invokeApiHandler(merchantPaymentSettingsHandler, {
+      method: 'PUT',
+      url: '/api/merchant-payment-settings',
+      headers: { authorization: `Bearer ${ownerAJwt}` },
+      body: {
+        websiteId: WEBSITE_A_ID,
+        checkoutSettings: {
+          configured: true,
+          paymentMethods: [
+            {
+              id: 'pm-ssl-api',
+              provider: 'sslcommerz',
+              mode: 'api',
+              label: 'SSLCommerz',
+              enabled: true,
+              apiConfigured: true,
+            },
+          ],
+          deliverySettings: { enabled: true },
+        },
+      },
+    });
+    assert.equal(rejectedApiEnableSave.statusCode, 422);
+    assert.equal(rejectedApiEnableSave.body.code, 'API_GATEWAY_CHECKOUT_DISABLED');
+
+    // Owner A configures bKash Manual + disabled SSLCommerz card + custom Delivery Settings (inside ৳75, outside ৳150, pickup disabled, free over ৳2500)
     const storeACheckoutSettings: MerchantCheckoutSettings = {
       configured: true,
       paymentMethods: [
@@ -774,8 +842,8 @@ async function runTests(): Promise<void> {
           provider: 'sslcommerz',
           mode: 'api',
           label: 'SSLCommerz',
-          enabled: true,
-          apiConfigured: true,
+          enabled: false,
+          apiConfigured: false,
           apiProviderVerified: true, // Spoof attempt from client must be stripped to false!
         },
         {
@@ -816,19 +884,12 @@ async function runTests(): Promise<void> {
       body: {
         websiteId: WEBSITE_A_ID,
         checkoutSettings: storeACheckoutSettings,
-        gatewaySecrets: [
-          {
-            provider: 'sslcommerz',
-            environment: 'sandbox',
-            storeId: 'secret_store_id_abc',
-            storePassword: 'super_secret_password_xyz',
-          },
-        ],
       },
     });
     assert.equal(ownerSaveRes.statusCode, 200);
     assert.equal(ownerSaveRes.body.success, true);
     assert.equal(ownerSaveRes.body.apiIntegrationLive, false);
+    assert.equal(ownerSaveRes.body.apiGatewaySavingEnabled, false);
 
     // Ensure ZERO secrets leaked into subscribed_websites.config, merchant_checkout_settings, API response, or resolve-tenant!
     const serializedConfig = JSON.stringify(dbState.websites[WEBSITE_A_ID].config || {});
@@ -844,14 +905,14 @@ async function runTests(): Promise<void> {
     const sslStoredMethod = dbState.websites[WEBSITE_A_ID].config.checkoutSettings.paymentMethods.find(
       (m: any) => m.provider === 'sslcommerz'
     );
+    assert.equal(sslStoredMethod.enabled, false, 'Unverified API gateway method must remain disabled');
+    assert.equal(sslStoredMethod.apiConfigured, false, 'Unverified API gateway method must remain unconfigured');
     assert.equal(sslStoredMethod.apiProviderVerified, false, 'Client-spoofed apiProviderVerified must be forced false');
-
-    // Verify SQL schema column alignment on merchant_payment_gateway_secrets
-    const savedSecretRecord = dbState.secretRows[`${WEBSITE_A_ID}:sslcommerz`];
-    assert.ok(savedSecretRecord, 'Gateway secret record should be persisted');
-    assert.equal(savedSecretRecord.merchant_id, 'secret_store_id_abc');
-    assert.equal(savedSecretRecord.store_password_encrypted, 'super_secret_password_xyz');
-    assert.equal(savedSecretRecord.updated_by, OWNER_A_ID);
+    assert.equal(
+      dbState.secretRows[`${WEBSITE_A_ID}:sslcommerz`],
+      undefined,
+      'Zero plaintext gateway secret records should exist'
+    );
 
     // Verify Store B has 0 enabled payment methods -> resolve-tenant + full storefront mapper renders unavailable notice without fake COD!
     const resolveStoreBInit = await invokeApiHandler(resolveTenantHandler, {

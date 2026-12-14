@@ -6620,17 +6620,41 @@ DECLARE
   v_site_user_id UUID;
   v_store_owner_id UUID;
   v_clean_img TEXT;
+  v_norm_img TEXT;
 BEGIN
   IF TG_OP = 'UPDATE' AND NEW.store_id IS DISTINCT FROM OLD.store_id THEN
     RAISE EXCEPTION 'Access denied: Cannot reassign store_id or transfer records between stores.';
   END IF;
 
   IF NEW.image_url IS NOT NULL THEN
-    v_clean_img := pg_catalog.lower(pg_catalog.btrim(NEW.image_url));
-    IF v_clean_img LIKE 'javascript:%'
-       OR v_clean_img LIKE 'vbscript:%'
-       OR v_clean_img LIKE 'data:text/%' THEN
-      RAISE EXCEPTION 'Invalid image_url: Unsafe URI scheme is not permitted.';
+    v_clean_img := pg_catalog.btrim(NEW.image_url);
+    IF v_clean_img <> '' THEN
+      v_norm_img := pg_catalog.lower(
+        pg_catalog.regexp_replace(v_clean_img, '[[:cntrl:][:space:]]+', '', 'g')
+      );
+
+      IF pg_catalog.left(v_norm_img, 2) = '//'
+         OR pg_catalog.left(v_norm_img, 2) = '/\'
+         OR pg_catalog.left(v_norm_img, 1) = '\'
+         OR v_norm_img LIKE 'javascript:%'
+         OR v_norm_img LIKE 'vbscript:%'
+         OR v_norm_img LIKE 'file:%'
+         OR v_norm_img LIKE 'blob:%'
+         OR v_norm_img LIKE 'data:image/svg%'
+         OR v_norm_img LIKE 'data:text/%'
+         OR v_norm_img ~ '\.svgz?([?#]|$)' THEN
+        RAISE EXCEPTION 'Invalid image_url: Unsafe URI scheme or SVG image content is not permitted.';
+      END IF;
+
+      IF v_norm_img LIKE 'data:%'
+         AND v_norm_img !~ '^data:image/(png|jpeg|jpg|webp|gif|avif);base64,[a-z0-9+/=]+$' THEN
+        RAISE EXCEPTION 'Invalid image_url: Only raster PNG, JPEG, WebP, GIF, or AVIF base64 data URIs are permitted.';
+      END IF;
+
+      IF v_norm_img ~ '^[a-z][a-z0-9+.-]*:'
+         AND v_norm_img !~ '^(https?://|data:image/(png|jpeg|jpg|webp|gif|avif);base64,)' THEN
+        RAISE EXCEPTION 'Invalid image_url: Unsafe URI scheme is not permitted.';
+      END IF;
     END IF;
   END IF;
 

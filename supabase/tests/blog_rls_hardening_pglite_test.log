@@ -1,0 +1,36 @@
+=== BLOG RLS HARDENING REPRODUCIBLE PGLITE STAGING TEST SUITE ===
+[PASS] PRE-01: verify.sql detects BASELINE (11 policies) & PASS (24/0/0) on exact verified Production baseline
+[PASS] NEG-BASE-01: forward preflight 0.4 fails closed on baseline body, language, or argname mismatch before any mutation
+[PASS] NEG-BASE-02: verify.sql reports FAIL when baseline helper body or language drifts from verified Production baseline
+[PASS] NEG-01: forward preflight 0.2 rejects role drift on Blog posts owner read policy
+[PASS] NEG-02a: forward preflight 0.4 rejects unexpected dependent VIEW (pg_rewrite)
+[PASS] NEG-02b: forward preflight 0.4 rejects unexpected BEGIN ATOMIC pg_proc dependent
+[PASS] NEG-02c: forward preflight 0.4 rejects cross-table pg_policy dependent
+[PASS] NEG-03: forward preflight 0.4 fails closed on NULL proacl (zero auto-repair) and PUBLIC/missing-anon ACLs
+[PASS] NEG-04: forward preflight rejects can_author_website_blog drift and unexpected table grant
+[PASS] FWD-01 & VER-02: forward migration runs standalone without external GUCs, removes next_billing_date, & verify.sql reports PASS (20/0/0)
+[PASS] VER-DEP & VER-MIX: verify.sql reports FINAL STATUS = FAIL on unexpected VIEW and on mixed policy state
+[PASS] NEG-RBK: rollback preflight rejects unexpected VIEW, PUBLIC ACL, WITH GRANT OPTION, tampered helper body, & anon INSERT grant
+[PASS] RBK-01 & VER-03 & RT-01: full Forward -> Rollback -> Verify (24/0/0) -> Forward round-trip restores exact plpgsql/sql baselines & 11/7 policies
+[PASS] TC-01: anon reads published post on live + paid + active + future grace_period_end site
+[PASS] TC-02: anon cannot read draft post on live active site
+[PASS] TC-03: anon cannot read published post on ready (non-live) site
+[PASS] TC-04: expired grace_period_end denies public read & author writes while retaining author read
+[PASS] TC-05: exact expiry boundary (grace_period_end = NOW() inside same tx) returns FALSE
+[PASS] TC-06: grace_period_end IS NULL denies public read and author write
+[PASS] TC-07: unpaid subscription (payment_status=pending) denies public read and author write
+[PASS] TC-08: canceled subscription denies public read and author write
+[PASS] TC-09: grace_period + paid + live + future grace_period_end allows public read & author writes
+[PASS] TC-10: author writes succeed on ready/deploying/maintenance/provisioning active sites; public read stays denied
+[PASS] TC-11: suspended and failed deployment_status deny public read & author writes while keeping author read
+[PASS] TC-12: direct user_id owner & store owner author on active sites cleanly
+[PASS] TC-13: active store_member allowed vs invited store_member denied drafts & writes
+[PASS] TC-14: cross-tenant unrelated authenticated user denied drafts and writes
+[PASS] TC-15: platform admin reads all drafts/blocked posts; INSERT/UPDATE/DELETE denied without authorship
+[PASS] TC-16: anon INSERT/UPDATE/DELETE denied by table privileges
+[PASS] TC-17: service_role performs full CRUD bypass across all websites
+[PASS] TC-18: authenticated non-owner reads published live post only (drafts denied)
+[PASS] TC-19: UPDATE WITH CHECK blocks author moving post from active site to expired site
+[PASS] TC-20: UPDATE WITH CHECK blocks unrelated user moving own post onto another user active site
+
+=== SUMMARY: 33/33 TEST CASES PASSED ===
