@@ -20,6 +20,7 @@ import {
   Stethoscope,
   SlidersHorizontal,
   ShoppingBag,
+  Navigation,
 } from 'lucide-react';
 import {
   BusinessRecordKind,
@@ -30,7 +31,7 @@ import {
 import { ResolvedBusinessCapabilities } from '../../data/businessCapabilities';
 import { submitPublicBusinessAction } from '../../lib/businessWorkspaceApi';
 import { sanitizeImageUrl } from '../../lib/security';
-import { GoogleMapsPreview } from './GoogleMapsPreview';
+import { buildGoogleMapsDirectionsUrl } from '../../lib/googleMapsEmbed';
 
 export interface PublicBusinessSectionRenderProps {
   section: WebsiteSectionConfig;
@@ -1135,27 +1136,43 @@ export function usePublicBusinessSections({
             </div>
 
             {isDoctorSection &&
-              locationSettings?.showMap !== false &&
-              Boolean(
-                (locationSettings?.address || siteAddress || '').trim() ||
-                  (locationSettings?.mapsShareUrl || '').trim() ||
-                  (typeof locationSettings?.latitude === 'number' &&
-                    typeof locationSettings?.longitude === 'number')
-              ) && (
-                <div className="p-5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
-                  <GoogleMapsPreview
-                    variant="compact"
-                    height={220}
-                    location={locationSettings}
-                    address={siteAddress}
-                    businessName={businessName}
-                    placeName={locationSettings?.placeName}
-                    brandColor={brandColor}
-                    buttonRadiusClass={buttonRadiusClass}
-                    lang={lang}
-                  />
-                </div>
-              )}
+              (() => {
+                const effectiveAddr = (locationSettings?.address || siteAddress || '').trim();
+                const dirUrl = buildGoogleMapsDirectionsUrl({
+                  address: effectiveAddr,
+                  mapsShareUrl: locationSettings?.mapsShareUrl,
+                  resolvedMapUrl: locationSettings?.resolvedMapUrl,
+                  businessName,
+                  placeName: locationSettings?.placeName,
+                  latitude: locationSettings?.latitude,
+                  longitude: locationSettings?.longitude,
+                });
+                if (!effectiveAddr && !dirUrl) return null;
+                return (
+                  <div className="p-4 sm:p-5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="flex items-start gap-2.5 text-xs text-slate-600 dark:text-slate-300">
+                      <MapPin className="w-4 h-4 shrink-0 mt-0.5" style={{ color: brandColor }} />
+                      <div>
+                        <p className="font-bold text-slate-900 dark:text-white">
+                          {locationSettings?.placeName || businessName}
+                        </p>
+                        {effectiveAddr && <p>{effectiveAddr}</p>}
+                      </div>
+                    </div>
+                    {dirUrl && (
+                      <a
+                        href={dirUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className={`inline-flex items-center justify-center gap-1.5 px-3.5 py-2 ${buttonRadiusClass} border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 shrink-0`}
+                      >
+                        <Navigation className="w-3.5 h-3.5" style={{ color: brandColor }} />
+                        <span>{lang === 'bn' ? 'দিকনির্দেশনা পান' : 'Get Directions'}</span>
+                      </a>
+                    )}
+                  </div>
+                );
+              })()}
           </section>
         );
       }
@@ -1387,9 +1404,31 @@ export function usePublicBusinessSections({
                         <h4 className="text-base font-bold text-slate-900 dark:text-white">
                           {prop.title}
                         </h4>
-                        <div className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
-                          <MapPin className="w-3.5 h-3.5 shrink-0" />
-                          <span>{prop.location}</span>
+                        <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <MapPin className="w-3.5 h-3.5 shrink-0" />
+                            <span className="truncate">{prop.location}</span>
+                          </div>
+                          {(() => {
+                            const propDirUrl = buildGoogleMapsDirectionsUrl({
+                              address: prop.location,
+                              businessName: prop.title,
+                            });
+                            if (!propDirUrl) return null;
+                            return (
+                              <a
+                                href={propDirUrl}
+                                target="_blank"
+                                rel="noreferrer"
+                                onClick={(e) => e.stopPropagation()}
+                                className="inline-flex items-center gap-1 text-[11px] font-semibold hover:underline shrink-0"
+                                style={{ color: brandColor }}
+                              >
+                                <Navigation className="w-3 h-3" />
+                                <span>{lang === 'bn' ? 'দিকনির্দেশনা' : 'Directions'}</span>
+                              </a>
+                            );
+                          })()}
                         </div>
                         <div className="flex flex-wrap items-center gap-3 text-xs font-mono tabular-nums text-slate-700 dark:text-slate-300 pt-1">
                           {typeof prop.bedrooms === 'number' && prop.bedrooms > 0 && (
@@ -1407,23 +1446,6 @@ export function usePublicBusinessSections({
                             {prop.description}
                           </p>
                         )}
-                        {locationSettings?.showMap !== false &&
-                          Boolean(prop.location && prop.location.trim().length >= 3) && (
-                            <div className="pt-2">
-                              <GoogleMapsPreview
-                                variant="compact"
-                                height={180}
-                                address={prop.location}
-                                businessName={prop.title}
-                                brandColor={brandColor}
-                                buttonRadiusClass={buttonRadiusClass}
-                                showHeader={false}
-                                showAddressText={false}
-                                showDirectionsButton={false}
-                                lang={lang}
-                              />
-                            </div>
-                          )}
                       </div>
                     </div>
 
@@ -1613,27 +1635,43 @@ export function usePublicBusinessSections({
               })}
             </div>
 
-            {locationSettings?.showMap !== false &&
-              Boolean(
-                (locationSettings?.address || siteAddress || '').trim() ||
-                  (locationSettings?.mapsShareUrl || '').trim() ||
-                  (typeof locationSettings?.latitude === 'number' &&
-                    typeof locationSettings?.longitude === 'number')
-              ) && (
-                <div className="p-5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
-                  <GoogleMapsPreview
-                    variant="compact"
-                    height={220}
-                    location={locationSettings}
-                    address={siteAddress}
-                    businessName={businessName}
-                    placeName={locationSettings?.placeName}
-                    brandColor={brandColor}
-                    buttonRadiusClass={buttonRadiusClass}
-                    lang={lang}
-                  />
+            {(() => {
+              const effectiveAddr = (locationSettings?.address || siteAddress || '').trim();
+              const dirUrl = buildGoogleMapsDirectionsUrl({
+                address: effectiveAddr,
+                mapsShareUrl: locationSettings?.mapsShareUrl,
+                resolvedMapUrl: locationSettings?.resolvedMapUrl,
+                businessName,
+                placeName: locationSettings?.placeName,
+                latitude: locationSettings?.latitude,
+                longitude: locationSettings?.longitude,
+              });
+              if (!effectiveAddr && !dirUrl) return null;
+              return (
+                <div className="p-4 sm:p-5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-start gap-2.5 text-xs text-slate-600 dark:text-slate-300">
+                    <MapPin className="w-4 h-4 shrink-0 mt-0.5" style={{ color: brandColor }} />
+                    <div>
+                      <p className="font-bold text-slate-900 dark:text-white">
+                        {locationSettings?.placeName || businessName}
+                      </p>
+                      {effectiveAddr && <p>{effectiveAddr}</p>}
+                    </div>
+                  </div>
+                  {dirUrl && (
+                    <a
+                      href={dirUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className={`inline-flex items-center justify-center gap-1.5 px-3.5 py-2 ${buttonRadiusClass} border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 shrink-0`}
+                    >
+                      <Navigation className="w-3.5 h-3.5" style={{ color: brandColor }} />
+                      <span>{lang === 'bn' ? 'দিকনির্দেশনা পান' : 'Get Directions'}</span>
+                    </a>
+                  )}
                 </div>
-              )}
+              );
+            })()}
           </section>
         );
       }

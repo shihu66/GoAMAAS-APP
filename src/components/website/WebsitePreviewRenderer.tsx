@@ -283,6 +283,20 @@ function buildDefaultSections(site: Partial<SubscribedWebsite>): WebsiteSectionC
     });
   }
 
+  if (
+    capabilities.definition.usesEcommerceProductsPrimary &&
+    capabilities.definition.defaultSectionTypes.includes('location')
+  ) {
+    sections.push({
+      id: 'sec-location',
+      type: 'location',
+      title: 'Find Us',
+      subtitle: 'Address & visiting directions',
+      enabled: true,
+      order: 4.9,
+    });
+  }
+
   sections.push({
     id: 'sec-contact',
     type: 'contact',
@@ -1434,7 +1448,15 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
       });
     }
 
-    return secs.sort((a, b) => a.order - b.order);
+    const sorted = secs.sort((a, b) => a.order - b.order);
+    let seenCanonicalLocation = false;
+    return sorted.filter((sec) => {
+      if (sec.type === 'location') {
+        if (seenCanonicalLocation) return false;
+        seenCanonicalLocation = true;
+      }
+      return true;
+    });
   }, [
     site.sections,
     site.headline,
@@ -2131,30 +2153,6 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
                       </span>
                     </div>
                   </div>
-                  {!hasLocationSection &&
-                    !hasContactSection &&
-                    themeSettings.location?.showMap !== false &&
-                    Boolean(
-                      (themeSettings.location?.address || address || '').trim() ||
-                        (themeSettings.location?.mapsShareUrl || '').trim() ||
-                        (typeof themeSettings.location?.latitude === 'number' &&
-                          typeof themeSettings.location?.longitude === 'number')
-                    ) && (
-                      <div className="pt-2 border-t border-slate-200/80">
-                        <GoogleMapsPreview
-                          variant="compact"
-                          height={200}
-                          location={themeSettings.location}
-                          address={address}
-                          businessName={businessName}
-                          brandColor={brandColor}
-                          buttonRadiusClass={buttonRadiusClass}
-                          showHeader={false}
-                          showAddressText={false}
-                          lang={lang}
-                        />
-                      </div>
-                    )}
                 </div>
               ) : null}
             </div>
@@ -3636,49 +3634,36 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
                 <div
                   className="rounded-2xl border border-slate-200 overflow-hidden flex flex-col justify-between p-6 space-y-4 shadow-xs bg-white"
                 >
-                  {locConfig?.showMap !== false ? (
-                    <GoogleMapsPreview
-                      variant="card"
-                      location={locConfig}
-                      address={effectiveAddr}
-                      businessName={businessName}
-                      placeName={locConfig?.placeName}
-                      brandColor={brandColor}
-                      buttonRadiusClass={buttonRadiusClass}
-                      lang={lang}
-                    />
-                  ) : (
-                    <div className="space-y-4">
-                      <div className="flex items-center gap-3">
-                        <div
-                          className="w-10 h-10 rounded-xl flex items-center justify-center text-white shadow-xs shrink-0"
-                          style={{ backgroundColor: brandColor }}
-                        >
-                          <MapPin className="w-5 h-5" />
-                        </div>
-                        <div className="min-w-0">
-                          <h4 className="text-sm font-bold text-slate-900 truncate">
-                            {locConfig?.placeName || 'Store / Office Location'}
-                          </h4>
-                          <p className="text-xs text-slate-600 leading-relaxed">
-                            {effectiveAddr || 'Visit us during regular business hours.'}
-                          </p>
-                        </div>
+                  <div className="space-y-4">
+                    <div className="flex items-center gap-3">
+                      <div
+                        className="w-10 h-10 rounded-xl flex items-center justify-center text-white shadow-xs shrink-0"
+                        style={{ backgroundColor: brandColor }}
+                      >
+                        <MapPin className="w-5 h-5" />
                       </div>
-                      {dirUrl && (
-                        <a
-                          href={dirUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          className={`w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 ${buttonRadiusClass} text-white font-semibold text-xs shadow-xs hover:opacity-90 transition-opacity`}
-                          style={{ backgroundColor: brandColor }}
-                        >
-                          <Navigation className="w-3.5 h-3.5" />
-                          <span>{lang === 'bn' ? 'দিকনির্দেশনা পান' : 'Get Directions'}</span>
-                        </a>
-                      )}
+                      <div className="min-w-0">
+                        <h4 className="text-sm font-bold text-slate-900 truncate">
+                          {locConfig?.placeName || 'Store / Office Location'}
+                        </h4>
+                        <p className="text-xs text-slate-600 leading-relaxed">
+                          {effectiveAddr || 'Visit us during regular business hours.'}
+                        </p>
+                      </div>
                     </div>
-                  )}
+                    {dirUrl && (
+                      <a
+                        href={dirUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className={`w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 ${buttonRadiusClass} text-white font-semibold text-xs shadow-xs hover:opacity-90 transition-opacity`}
+                        style={{ backgroundColor: brandColor }}
+                      >
+                        <Navigation className="w-3.5 h-3.5" />
+                        <span>{lang === 'bn' ? 'দিকনির্দেশনা পান' : 'Get Directions'}</span>
+                      </a>
+                    )}
+                  </div>
 
                   {branchList.length > 0 && (
                     <div className="pt-3 border-t border-slate-100 space-y-1.5 text-left">
@@ -3734,7 +3719,7 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
           <section key={section.id} id="location" className={`py-12 px-4 sm:px-6 max-w-5xl mx-auto space-y-6 ${animRevealClass}`}>
             <div className="text-center space-y-1">
               <h3 className="text-xl sm:text-2xl font-extrabold tracking-tight" style={{ color: textColor }}>
-                {section.title || 'Store & Office Location'}
+                {section.title || 'Find Us'}
               </h3>
               {section.subtitle && <p className="text-xs text-slate-500">{section.subtitle}</p>}
             </div>
@@ -4983,27 +4968,6 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
                     </div>
                   )}
                 </div>
-
-                {themeSettings.location?.showMap !== false &&
-                  Boolean(
-                    (themeSettings.location?.address || address || '').trim() ||
-                      (themeSettings.location?.mapsShareUrl || '').trim() ||
-                      (typeof themeSettings.location?.latitude === 'number' &&
-                        typeof themeSettings.location?.longitude === 'number')
-                  ) && (
-                    <div className="w-full md:w-72 shrink-0">
-                      <GoogleMapsPreview
-                        variant="footer"
-                        height={175}
-                        location={themeSettings.location}
-                        address={address}
-                        businessName={businessName}
-                        brandColor={brandColor}
-                        buttonRadiusClass={buttonRadiusClass}
-                        lang={lang}
-                      />
-                    </div>
-                  )}
 
                 <div className="flex flex-col items-start md:items-end gap-3">
                   {isPublicView && (

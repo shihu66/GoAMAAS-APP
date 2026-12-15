@@ -193,7 +193,7 @@ const SECTION_TYPE_LABELS: Record<WebsiteSectionType, string> = {
   testimonials: 'Customer Testimonials',
   faq: 'FAQ Accordion',
   contact: 'Contact & Details',
-  location: 'Google Maps & Location',
+  location: 'Find Us (Google Maps)',
 };
 
 const MODULE_ADDON_OPTIONS: Array<{ id: BusinessAddonId; label: string; desc: string }> = [
@@ -1129,8 +1129,8 @@ export const SubscribedWebsitePage: React.FC = () => {
       if (!editBannerTitle) setEditBannerTitle(defaultTitle);
       if (!editBannerSubtitle) setEditBannerSubtitle(defaultSub);
     } else if (type === 'location') {
-      defaultTitle = 'Store & Office Location';
-      defaultSub = 'Visit us during our regular business hours or get directions.';
+      defaultTitle = 'Find Us';
+      defaultSub = 'Address & visiting directions';
     } else if (type === 'blog') {
       defaultTitle = editBlogConfig.title?.trim() || 'Stories & Updates';
       defaultSub = editBlogConfig.description?.trim() || 'Read our latest news, product insights, and updates.';
@@ -4068,7 +4068,7 @@ export const SubscribedWebsitePage: React.FC = () => {
                     Location, Branches &amp; Google Maps Preview
                   </h3>
                   <p className="text-[11px] text-slate-500">
-                    Configure your primary location and any branch offices. All standard Google Maps links, share links, and coordinates automatically render an inline interactive map on your published website.
+                    Configure your primary location and any branch offices. When your Find Us section is enabled, all supported Google Maps links and coordinates render an interactive map there.
                   </p>
                 </div>
 

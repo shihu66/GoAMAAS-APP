@@ -235,7 +235,7 @@ async function runTests() {
   assert.match(previewHtml, /loading="lazy"/);
   assert.match(previewHtml, /referrerPolicy="no-referrer-when-downgrade"|referrerpolicy="no-referrer-when-downgrade"/);
 
-  // 2) WebsitePreviewRenderer: Contact, Location, Branches, Footer, About
+  // 2) WebsitePreviewRenderer: Canonical "Find Us" ONLY rule
   const multiBranchSite = makeMerchantWebsite({
     businessName: 'Horizon Retailers',
     subdomain: 'horizon',
@@ -243,7 +243,7 @@ async function runTests() {
     address: 'Plot 10, Kemal Ataturk Ave, Dhaka',
     sections: [
       { id: 's-about', type: 'about', title: 'About', content: 'Multi-branch business', enabled: true, order: 0 },
-      { id: 's-loc', type: 'location', title: 'Visit Us', enabled: true, order: 1 },
+      { id: 's-loc', type: 'location', title: 'Find Us', enabled: true, order: 1 },
       { id: 's-contact', type: 'contact', title: 'Contact Us', enabled: true, order: 2 },
     ],
     themeSettings: {
@@ -285,18 +285,60 @@ async function runTests() {
     })
   );
   const fullSrcs = extractIframeSrcs(fullStorefrontHtml);
-  // Expect: 1 primary in Location section + 2 branches in Location section + 1 primary in Contact + 1 compact in Footer = 5 iframes
-  assert.equal(fullSrcs.length, 5, `Expected 5 iframes (location + 2 branches + contact + footer), got ${fullSrcs.length}`);
+  // Expect ONLY Find Us maps: 1 primary + 2 branches = 3 iframes (0 in Contact, 0 in Footer, 0 in About)
+  assert.equal(fullSrcs.length, 3, `Expected 3 iframes (1 Find Us primary + 2 branches), got ${fullSrcs.length}`);
   assert.ok(fullSrcs.some((s) => s.includes('23.794,90.404')));
   assert.ok(fullSrcs.some((s) => s.includes('22.359,91.821')));
   assert.ok(fullSrcs.some((s) => s.includes('Zindabazar%2C%20Sylhet')));
 
-  // Minimal template (About + Footer only, no location/contact sections) still renders About compact map + Footer map
+  // Verify Contact, About, and Footer HTML slices individually contain 0 iframes while keeping address & Get Directions
+  const contactSlice = fullStorefrontHtml.match(/<section[^>]+id="contact"[\s\S]*?<\/section>/)?.[0] || '';
+  assert.ok(contactSlice.length > 0, 'Contact section must render');
+  assert.equal(extractIframeSrcs(contactSlice).length, 0, 'Contact section must have 0 map iframes');
+  assert.match(contactSlice, /Plot 10, Kemal Ataturk Ave, Dhaka/);
+  assert.match(contactSlice, /Get Directions/);
+
+  const footerSlice = fullStorefrontHtml.match(/<footer[\s\S]*?<\/footer>/)?.[0] || '';
+  assert.ok(footerSlice.length > 0, 'Footer must render');
+  assert.equal(extractIframeSrcs(footerSlice).length, 0, 'Footer must have 0 map iframes');
+  assert.match(footerSlice, /Plot 10, Kemal Ataturk Ave, Dhaka/);
+
+  const aboutSlice = fullStorefrontHtml.match(/<section[^>]+id="about"[\s\S]*?<\/section>/)?.[0] || '';
+  assert.ok(aboutSlice.length > 0, 'About section must render');
+  assert.equal(extractIframeSrcs(aboutSlice).length, 0, 'About section must have 0 map iframes');
+  assert.match(aboutSlice, /Plot 10, Kemal Ataturk Ave, Dhaka/);
+
+  // Single-location Find Us site shows EXACTLY 1 iframe (and deduplicates accidental duplicate location sections)
+  const singleFindUsSite = makeMerchantWebsite({
+    businessName: 'Single Branch Store',
+    address: 'Banani Road 11, Dhaka',
+    sections: [
+      { id: 's-about', type: 'about', title: 'About', content: 'Single store', enabled: true, order: 0 },
+      { id: 's-loc-1', type: 'location', title: 'Find Us', enabled: true, order: 1 },
+      { id: 's-loc-2', type: 'location', title: 'Find Us Duplicate', enabled: true, order: 2 },
+      { id: 's-contact', type: 'contact', title: 'Contact Us', enabled: true, order: 3 },
+    ],
+    themeSettings: {
+      location: {
+        address: 'Banani Road 11, Dhaka',
+        showMap: true,
+      },
+    },
+  });
+  const singleFindUsHtml = renderToStaticMarkup(
+    React.createElement(WebsitePreviewRenderer, { site: singleFindUsSite, isPublicView: true })
+  );
+  const singleFindUsSrcs = extractIframeSrcs(singleFindUsHtml);
+  assert.equal(singleFindUsSrcs.length, 1, `Expected exact 1 map iframe in Find Us, got ${singleFindUsSrcs.length}`);
+  assert.ok(singleFindUsSrcs[0].includes('Banani%20Road%2011'));
+
+  // Minimal template (About + Contact + Footer only, Find Us NOT enabled) must show 0 iframes (no fallback)
   const aboutOnlySite = makeMerchantWebsite({
     businessName: 'Compact Studio',
     address: 'Agrabad Commercial Area, Chattogram',
     sections: [
       { id: 's-about', type: 'about', title: 'Our Studio', content: 'Craft studio', enabled: true, order: 0 },
+      { id: 's-contact', type: 'contact', title: 'Contact', enabled: true, order: 1 },
     ],
     themeSettings: {
       location: {
@@ -311,12 +353,11 @@ async function runTests() {
       isPublicView: true,
     })
   );
-  const aboutOnlySrcs = extractIframeSrcs(aboutOnlyHtml);
-  assert.equal(aboutOnlySrcs.length, 2); // About Business Details map + Footer compact map
-  assert.ok(aboutOnlySrcs.every((s) => s.includes('Agrabad%20Commercial%20Area')));
+  assert.equal(extractIframeSrcs(aboutOnlyHtml).length, 0, 'Must show 0 iframes when Find Us is not enabled');
+  assert.match(aboutOnlyHtml, /Agrabad Commercial Area, Chattogram/);
 
-  // Real Estate module (properties) + Clinic module (doctors)
-  const realEstateSite = makeMerchantWebsite({
+  // Real Estate (properties), Clinic (doctors), and Hotel (rooms) modules show 0 duplicate iframes
+  const realEstateWithoutFindUs = makeMerchantWebsite({
     niche: 'real_estate',
     businessName: 'Metro Estates',
     address: 'Baridhara J Block, Dhaka',
@@ -340,12 +381,74 @@ async function runTests() {
       ],
     },
   });
-  const realEstateHtml = renderToStaticMarkup(
-    React.createElement(WebsitePreviewRenderer, { site: realEstateSite, isPublicView: true })
+  const realEstateNoFindUsHtml = renderToStaticMarkup(
+    React.createElement(WebsitePreviewRenderer, { site: realEstateWithoutFindUs, isPublicView: true })
   );
-  const realEstateSrcs = extractIframeSrcs(realEstateHtml);
-  assert.ok(realEstateSrcs.some((s) => s.includes('Bashundhara%20Block%20D')));
-  assert.ok(realEstateSrcs.some((s) => s.includes('Baridhara%20J%20Block')));
+  assert.equal(extractIframeSrcs(realEstateNoFindUsHtml).length, 0, 'Real Estate without Find Us must render 0 iframes');
+  assert.match(realEstateNoFindUsHtml, /Bashundhara Block D, Dhaka/);
+  assert.match(realEstateNoFindUsHtml, /Directions/);
+
+  const realEstateWithFindUs = makeMerchantWebsite({
+    ...realEstateWithoutFindUs,
+    sections: [
+      { id: 's-props', type: 'properties', title: 'Properties', enabled: true, order: 0 },
+      { id: 's-loc', type: 'location', title: 'Find Us', enabled: true, order: 1 },
+      { id: 's-contact', type: 'contact', title: 'Contact', enabled: true, order: 2 },
+    ],
+  });
+  const realEstateWithFindUsHtml = renderToStaticMarkup(
+    React.createElement(WebsitePreviewRenderer, { site: realEstateWithFindUs, isPublicView: true })
+  );
+  const reSrcs = extractIframeSrcs(realEstateWithFindUsHtml);
+  assert.equal(reSrcs.length, 1, 'Real Estate with Find Us must render exact 1 iframe inside Find Us only');
+  assert.ok(reSrcs[0].includes('Baridhara%20J%20Block'));
+
+  const clinicAndHotelSite = makeMerchantWebsite({
+    niche: 'clinic',
+    businessName: 'CarePlus Clinic & Suites',
+    address: 'Dhanmondi 27, Dhaka',
+    sections: [
+      { id: 's-docs', type: 'doctors', title: 'Doctors', enabled: true, order: 0 },
+      { id: 's-rooms', type: 'rooms', title: 'Suites', enabled: true, order: 1 },
+      { id: 's-booking', type: 'booking_form', title: 'Book', enabled: true, order: 2 },
+      { id: 's-contact', type: 'contact', title: 'Contact', enabled: true, order: 3 },
+    ],
+    businessWorkspace: {
+      primaryModule: 'healthcare',
+      enabledModules: ['healthcare', 'hospitality'],
+      enabledAddons: ['appointments'],
+      categorySettings: {},
+      customFields: [],
+      doctorProfiles: [
+        {
+          id: 'doc-1',
+          name: 'Dr. Rahman',
+          qualification: 'FCPS',
+          specialization: 'Cardiology',
+          consultationFee: 1200,
+          available: true,
+        },
+      ],
+      hotelRooms: [
+        {
+          id: 'rm-1',
+          name: 'Recovery Suite',
+          roomType: 'Single',
+          nightlyRate: 3500,
+          maxGuests: 2,
+          amenities: ['Wi-Fi'],
+          totalUnits: 2,
+          available: true,
+        },
+      ],
+    },
+  });
+  const clinicHotelNoFindUsHtml = renderToStaticMarkup(
+    React.createElement(WebsitePreviewRenderer, { site: clinicAndHotelSite, isPublicView: true })
+  );
+  assert.equal(extractIframeSrcs(clinicHotelNoFindUsHtml).length, 0, 'Doctors/Rooms/Booking without Find Us must render 0 iframes');
+  assert.match(clinicHotelNoFindUsHtml, /Dhanmondi 27, Dhaka/);
+  assert.match(clinicHotelNoFindUsHtml, /Get Directions/);
 
   // ------------------------------------------------------------------
   // C. DATA PERSISTENCE, SYNC & SERVER SHORT-LINK RESOLVER TESTS
@@ -386,6 +489,22 @@ async function runTests() {
   });
   assert.equal(slimRpcSite.themeSettings?.location?.longitude, 90.404);
   assert.equal(slimRpcSite.themeSettings?.location?.branches?.[0]?.name, 'Chattogram Showroom');
+
+  // Re-render after DB hydration and public RPC hydration: zero duplicate maps outside Find Us
+  const postPublishHtml = renderToStaticMarkup(
+    React.createElement(WebsitePreviewRenderer, { site: slimRpcSite, isPublicView: true })
+  );
+  assert.equal(extractIframeSrcs(postPublishHtml).length, 3, 'Post-publish hydrated storefront must render only 3 Find Us iframes (1 primary + 2 branches)');
+  const disabledFindUsHydrated = makeMerchantWebsite({
+    ...dbHydrated,
+    sections: (dbHydrated.sections || []).map((s) =>
+      s.type === 'location' ? { ...s, enabled: false } : s
+    ),
+  });
+  const disabledFindUsHtml = renderToStaticMarkup(
+    React.createElement(WebsitePreviewRenderer, { site: disabledFindUsHydrated, isPublicView: true })
+  );
+  assert.equal(extractIframeSrcs(disabledFindUsHtml).length, 0, 'Disabled Find Us section must produce 0 iframes after refresh');
 
   // Verify vercel.json CSP includes official Google Maps iframe origins
   const vercelRaw = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'vercel.json'), 'utf8'));
