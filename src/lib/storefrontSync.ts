@@ -307,6 +307,9 @@ export function embedPublicStorefrontMetaInConfig(
         : undefined,
     customDomain: typeof rawConfig.customDomain === 'string' ? rawConfig.customDomain.trim() : '',
     nicheLabel: typeof rawConfig.nicheLabel === 'string' ? rawConfig.nicheLabel.trim() : '',
+    ...(rawConfig.themeSettings && typeof rawConfig.themeSettings === 'object' && !Array.isArray(rawConfig.themeSettings)
+      ? { themeSettings: rawConfig.themeSettings }
+      : {}),
     ...(resolvedMetaBlogConfig ? { blogConfig: resolvedMetaBlogConfig } : {}),
     ...(resolvedMetaBlogPosts !== undefined ? { blogPosts: resolvedMetaBlogPosts } : {}),
     ...(resolvedCheckoutSettings ? { checkoutSettings: resolvedCheckoutSettings } : {}),
