@@ -532,14 +532,31 @@ export interface WebsiteAnimationSettings {
   smoothScroll?: boolean;
 }
 
+export interface WebsiteBranchLocation {
+  id: string;
+  name: string;
+  address?: string;
+  mapsShareUrl?: string;
+  resolvedMapUrl?: string;
+  latitude?: number;
+  longitude?: number;
+  phone?: string;
+  hours?: string;
+  zoomLevel?: number;
+  showMap?: boolean;
+}
+
 export interface WebsiteLocationSettings {
   address?: string;
   mapsShareUrl?: string;
+  resolvedMapUrl?: string;
   latitude?: number;
   longitude?: number;
   placeName?: string;
   zoomLevel?: number;
+  mapHeight?: number;
   showMap?: boolean;
+  branches?: WebsiteBranchLocation[];
 }
 
 export interface WebsiteThemeSettings {

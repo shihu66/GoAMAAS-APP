@@ -7,7 +7,9 @@ import {
   CuratedWebsiteTemplate,
 } from '../../data/websiteTemplates';
 import { WebsitePreviewRenderer } from '../website/WebsitePreviewRenderer';
+import { GoogleMapsPreview } from '../website/GoogleMapsPreview';
 import { validateAndNormalizeGoogleMapsUrl } from '../../lib/storefrontSync';
+import { sanitizeWebsiteLocationSettings } from '../../lib/googleMapsEmbed';
 import { sanitizeImageUrl, validateImageFileBinaryAndExtension } from '../../lib/security';
 import { compressImageFileToCompactDataUrl, isSupabaseConfigured, UUID_REGEX } from '../../lib/supabase';
 import { AIBusinessSetupPanel } from './AIBusinessSetupPanel';
@@ -417,22 +419,25 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
       backgroundColor: selectedTemplate.bgColor,
       surfaceColor: '#FFFFFF',
       textColor: selectedTemplate.textColor,
-      location: normalizedMap?.valid
-        ? {
-            address: address.trim(),
-            mapsShareUrl: normalizedMap.normalizedUrl || mapsShareUrl.trim(),
-            latitude: normalizedMap.latitude,
-            longitude: normalizedMap.longitude,
-            placeName: displayTitle,
-            showMap: true,
-          }
-        : address.trim()
-        ? {
-            address: address.trim(),
-            placeName: displayTitle,
-            showMap: true,
-          }
-        : undefined,
+      location: sanitizeWebsiteLocationSettings(
+        normalizedMap?.valid
+          ? {
+              address: address.trim(),
+              mapsShareUrl: normalizedMap.normalizedUrl || mapsShareUrl.trim(),
+              resolvedMapUrl: normalizedMap.isShortLink ? undefined : normalizedMap.normalizedUrl,
+              latitude: normalizedMap.latitude,
+              longitude: normalizedMap.longitude,
+              placeName: normalizedMap.placeName || displayTitle,
+              showMap: true,
+            }
+          : address.trim()
+          ? {
+              address: address.trim(),
+              placeName: displayTitle,
+              showMap: true,
+            }
+          : undefined
+      ),
     };
 
     const safeBlogCoverUrl = sanitizeImageUrl(blogCoverImageUrl.trim()) || undefined;
@@ -1382,6 +1387,18 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
               </p>
               {mapsError && (
                 <p className="text-xs text-rose-600 dark:text-rose-400 mt-1">{mapsError}</p>
+              )}
+              {(address.trim() || mapsShareUrl.trim()) && (
+                <div className="mt-3 pt-3 border-t border-slate-200 dark:border-slate-800">
+                  <GoogleMapsPreview
+                    variant="compact"
+                    height={180}
+                    address={address}
+                    mapsShareUrl={mapsShareUrl}
+                    businessName={businessName || 'Your Business'}
+                    showDirectionsButton={false}
+                  />
+                </div>
               )}
             </div>
           </div>

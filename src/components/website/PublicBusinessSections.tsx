@@ -24,11 +24,13 @@ import {
 import {
   BusinessRecordKind,
   PublicBusinessWorkspaceConfig,
+  WebsiteLocationSettings,
   WebsiteSectionConfig,
 } from '../../types';
 import { ResolvedBusinessCapabilities } from '../../data/businessCapabilities';
 import { submitPublicBusinessAction } from '../../lib/businessWorkspaceApi';
 import { sanitizeImageUrl } from '../../lib/security';
+import { GoogleMapsPreview } from './GoogleMapsPreview';
 
 export interface PublicBusinessSectionRenderProps {
   section: WebsiteSectionConfig;
@@ -71,6 +73,8 @@ export interface UsePublicBusinessSectionsParams {
   subdomain: string;
   websiteId?: string;
   businessName: string;
+  siteAddress?: string;
+  locationSettings?: WebsiteLocationSettings;
   brandColor: string;
   surfaceColor: string;
   textColor: string;
@@ -87,6 +91,8 @@ export function usePublicBusinessSections({
   subdomain,
   websiteId,
   businessName,
+  siteAddress,
+  locationSettings,
   brandColor,
   surfaceColor,
   textColor,
@@ -1127,6 +1133,29 @@ export function usePublicBusinessSections({
                 );
               })}
             </div>
+
+            {isDoctorSection &&
+              locationSettings?.showMap !== false &&
+              Boolean(
+                (locationSettings?.address || siteAddress || '').trim() ||
+                  (locationSettings?.mapsShareUrl || '').trim() ||
+                  (typeof locationSettings?.latitude === 'number' &&
+                    typeof locationSettings?.longitude === 'number')
+              ) && (
+                <div className="p-5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+                  <GoogleMapsPreview
+                    variant="compact"
+                    height={220}
+                    location={locationSettings}
+                    address={siteAddress}
+                    businessName={businessName}
+                    placeName={locationSettings?.placeName}
+                    brandColor={brandColor}
+                    buttonRadiusClass={buttonRadiusClass}
+                    lang={lang}
+                  />
+                </div>
+              )}
           </section>
         );
       }
@@ -1378,6 +1407,23 @@ export function usePublicBusinessSections({
                             {prop.description}
                           </p>
                         )}
+                        {locationSettings?.showMap !== false &&
+                          Boolean(prop.location && prop.location.trim().length >= 3) && (
+                            <div className="pt-2">
+                              <GoogleMapsPreview
+                                variant="compact"
+                                height={180}
+                                address={prop.location}
+                                businessName={prop.title}
+                                brandColor={brandColor}
+                                buttonRadiusClass={buttonRadiusClass}
+                                showHeader={false}
+                                showAddressText={false}
+                                showDirectionsButton={false}
+                                lang={lang}
+                              />
+                            </div>
+                          )}
                       </div>
                     </div>
 
@@ -1566,6 +1612,28 @@ export function usePublicBusinessSections({
                 );
               })}
             </div>
+
+            {locationSettings?.showMap !== false &&
+              Boolean(
+                (locationSettings?.address || siteAddress || '').trim() ||
+                  (locationSettings?.mapsShareUrl || '').trim() ||
+                  (typeof locationSettings?.latitude === 'number' &&
+                    typeof locationSettings?.longitude === 'number')
+              ) && (
+                <div className="p-5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+                  <GoogleMapsPreview
+                    variant="compact"
+                    height={220}
+                    location={locationSettings}
+                    address={siteAddress}
+                    businessName={businessName}
+                    placeName={locationSettings?.placeName}
+                    brandColor={brandColor}
+                    buttonRadiusClass={buttonRadiusClass}
+                    lang={lang}
+                  />
+                </div>
+              )}
           </section>
         );
       }

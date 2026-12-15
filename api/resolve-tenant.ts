@@ -559,6 +559,197 @@ export default async function handler(req: RequestWithQuery, res: ServerResponse
       return;
     }
 
+    const rawResolveMapUrl = parsedUrl.searchParams.get('resolveMapUrl');
+    if (rawResolveMapUrl !== null) {
+      const cleanedTarget = String(rawResolveMapUrl || '').replace(/[\u0000-\u001f\u007f-\u009f]/g, '').trim();
+      const sendMapResolveJson = (status: number, body: Record<string, any>) => {
+        res.statusCode = status;
+        res.setHeader('Content-Type', 'application/json');
+        res.setHeader('Cache-Control', 'private, no-cache, no-store, max-age=0, must-revalidate');
+        res.end(JSON.stringify(body));
+      };
+
+      let initialParsed: URL;
+      try {
+        initialParsed = new URL(cleanedTarget);
+      } catch {
+        sendMapResolveJson(400, { ok: false, error: 'Malformed Google Maps URL.' });
+        return;
+      }
+
+      const initHost = initialParsed.hostname.toLowerCase().replace(/\.+$/, '');
+      const isAllowedShortInput =
+        (initialParsed.protocol === 'https:' || initialParsed.protocol === 'http:') &&
+        ((initHost === 'maps.app.goo.gl' && initialParsed.pathname.length > 1) ||
+          (initHost === 'goo.gl' && /^\/maps(?:\/|$)/i.test(initialParsed.pathname)));
+
+      if (!isAllowedShortInput) {
+        sendMapResolveJson(400, {
+          ok: false,
+          error: 'Only official maps.app.goo.gl or goo.gl/maps short links can be resolved.',
+        });
+        return;
+      }
+
+      const isAllowedGoogleRedirectHost = (hostRaw: string): boolean => {
+        const h = hostRaw.toLowerCase().replace(/\.+$/, '');
+        if (!h || /^\d{1,3}(\.\d{1,3}){3}$/.test(h) || h.includes(':')) return false;
+        if (h === 'maps.app.goo.gl' || h === 'goo.gl' || h === 'consent.google.com') return true;
+        return /^(?:(?:maps|www)\.)?google\.(?:com|co\.[a-z]{2}|com\.[a-z]{2}|[a-z]{2})$/i.test(h);
+      };
+
+      const isValidCoord = (la: number, ln: number) =>
+        Number.isFinite(la) && Number.isFinite(ln) && la >= -90 && la <= 90 && ln >= -180 && ln <= 180;
+
+      const parseGoogleMapsMeta = (urlObj: URL, bodySnippet = '') => {
+        const full = `${urlObj.pathname}${urlObj.search}${urlObj.hash}`;
+        let latitude: number | undefined;
+        let longitude: number | undefined;
+
+        const pinMatches = Array.from(full.matchAll(/!3d(-?\d{1,3}\.\d+)!4d(-?\d{1,3}\.\d+)/g));
+        if (pinMatches.length > 0) {
+          const last = pinMatches[pinMatches.length - 1];
+          const pLat = Number(last[1]);
+          const pLng = Number(last[2]);
+          if (isValidCoord(pLat, pLng)) {
+            latitude = pLat;
+            longitude = pLng;
+          }
+        }
+        if (latitude === undefined) {
+          const qp = urlObj.searchParams.get('q') || urlObj.searchParams.get('ll') || urlObj.searchParams.get('center') || '';
+          const cm = qp.trim().match(/^(-?\d{1,3}\.\d+)\s*,\s*(-?\d{1,3}\.\d+)/);
+          if (cm) {
+            const pLat = Number(cm[1]);
+            const pLng = Number(cm[2]);
+            if (isValidCoord(pLat, pLng)) {
+              latitude = pLat;
+              longitude = pLng;
+            }
+          }
+        }
+        if (latitude === undefined) {
+          const am = full.match(/@(-?\d{1,3}\.\d+),(-?\d{1,3}\.\d+)/);
+          if (am) {
+            const pLat = Number(am[1]);
+            const pLng = Number(am[2]);
+            if (isValidCoord(pLat, pLng)) {
+              latitude = pLat;
+              longitude = pLng;
+            }
+          }
+        }
+        if (latitude === undefined && bodySnippet) {
+          const metaPin = bodySnippet.match(/!3d(-?\d{1,3}\.\d+)!4d(-?\d{1,3}\.\d+)/);
+          const metaCenter = bodySnippet.match(/center=(-?\d{1,3}\.\d+)(?:,|%2C)(-?\d{1,3}\.\d+)/i);
+          const metaAt = bodySnippet.match(/@(-?\d{1,3}\.\d+),(-?\d{1,3}\.\d+)/);
+          const candidate = metaPin || metaCenter || metaAt;
+          if (candidate) {
+            const pLat = Number(candidate[1]);
+            const pLng = Number(candidate[2]);
+            if (isValidCoord(pLat, pLng)) {
+              latitude = pLat;
+              longitude = pLng;
+            }
+          }
+        }
+
+        let placeName: string | undefined;
+        const pm = urlObj.pathname.match(/\/maps\/place\/([^/]+)/i);
+        if (pm?.[1]) {
+          try {
+            placeName = decodeURIComponent(pm[1].replace(/\+/g, ' ')).replace(/[<>]/g, '').trim().slice(0, 200) || undefined;
+          } catch {}
+        }
+        const qText =
+          placeName ||
+          (urlObj.searchParams.get('query') || urlObj.searchParams.get('q') || '')
+            .replace(/[<>]/g, '')
+            .trim()
+            .slice(0, 200) ||
+          undefined;
+
+        return {
+          latitude,
+          longitude,
+          placeName,
+          query: qText && !/^https?:\/\//i.test(qText) ? qText : placeName,
+        };
+      };
+
+      try {
+        initialParsed.protocol = 'https:';
+        let currentUrl = initialParsed.toString();
+        let finalResp: Response | null = null;
+
+        for (let hop = 0; hop < 5; hop++) {
+          const hopParsed = new URL(currentUrl);
+          if (hopParsed.protocol !== 'https:' || !isAllowedGoogleRedirectHost(hopParsed.hostname)) {
+            sendMapResolveJson(400, { ok: false, error: 'Redirect target rejected: outside Google Maps domain.' });
+            return;
+          }
+          if (hopParsed.hostname.toLowerCase() === 'consent.google.com') {
+            const cont = hopParsed.searchParams.get('continue');
+            if (cont) {
+              const contUrl = new URL(cont);
+              if (contUrl.protocol === 'https:' && isAllowedGoogleRedirectHost(contUrl.hostname)) {
+                currentUrl = contUrl.toString();
+                continue;
+              }
+            }
+          }
+          const resp = await fetch(currentUrl, {
+            method: 'GET',
+            redirect: 'manual',
+            signal: AbortSignal.timeout(4500),
+            headers: { 'User-Agent': 'GoAMAAS-MapResolver/1.0' },
+          });
+          finalResp = resp;
+          const loc = resp.headers.get('location');
+          if (resp.status >= 300 && resp.status < 400 && loc) {
+            const nextUrl = new URL(loc, currentUrl);
+            nextUrl.protocol = 'https:';
+            if (!isAllowedGoogleRedirectHost(nextUrl.hostname)) {
+              sendMapResolveJson(400, { ok: false, error: 'Unsafe redirect blocked.' });
+              return;
+            }
+            currentUrl = nextUrl.toString();
+            continue;
+          }
+          break;
+        }
+
+        const finalUrlObj = new URL(currentUrl);
+        let bodySnippet = '';
+        if (finalResp && finalResp.ok) {
+          const ct = String(finalResp.headers.get('content-type') || '').toLowerCase();
+          if (ct.includes('text/html')) {
+            try {
+              const fullText = await finalResp.text();
+              bodySnippet = fullText.slice(0, 65536);
+            } catch {}
+          }
+        }
+        const extracted = parseGoogleMapsMeta(finalUrlObj, bodySnippet);
+        sendMapResolveJson(200, {
+          ok: true,
+          resolvedUrl: finalUrlObj.toString(),
+          ...(extracted.latitude !== undefined && extracted.longitude !== undefined
+            ? { latitude: extracted.latitude, longitude: extracted.longitude }
+            : {}),
+          ...(extracted.placeName ? { placeName: extracted.placeName } : {}),
+          ...(extracted.query ? { query: extracted.query } : {}),
+        });
+        return;
+      } catch {
+        sendMapResolveJson(502, {
+          ok: false,
+          error: 'Could not resolve Google Maps short link right now. Please enter your address or coordinates.',
+        });
+        return;
+      }
+    }
+
     let subdomain = parsedUrl.searchParams.get('subdomain') || '';
     const explicitDomain = (parsedUrl.searchParams.get('domain') || '').trim().toLowerCase().replace(/\.+$/, '');
 
@@ -1238,11 +1429,27 @@ export default async function handler(req: RequestWithQuery, res: ServerResponse
                     initialBusinessWorkspace
                 );
 
+                const resolvedThemeSettings =
+                  rowConfig.themeSettings &&
+                  typeof rowConfig.themeSettings === 'object' &&
+                  !Array.isArray(rowConfig.themeSettings)
+                    ? rowConfig.themeSettings
+                    : rowConfig.socialLinks?.__storefrontMeta?.themeSettings &&
+                      typeof rowConfig.socialLinks.__storefrontMeta.themeSettings === 'object' &&
+                      !Array.isArray(rowConfig.socialLinks.__storefrontMeta.themeSettings)
+                    ? rowConfig.socialLinks.__storefrontMeta.themeSettings
+                    : hydratedSite.themeSettings;
+
                 const cleanHydrated = stripPrivatePublicSiteFieldsApi(hydratedSite);
                 hydratedSite = {
                   ...cleanHydrated,
                   ...(uuidRe.test(resolvedWebsiteId) ? { id: resolvedWebsiteId } : {}),
                   ...(uuidRe.test(resolvedStoreId) ? { storeId: resolvedStoreId } : {}),
+                  ...(typeof rowConfig.address === 'string' && rowConfig.address.trim()
+                    ? { address: rowConfig.address.trim() }
+                    : {}),
+                  ...(Array.isArray(rowConfig.sections) ? { sections: rowConfig.sections } : {}),
+                  ...(resolvedThemeSettings ? { themeSettings: resolvedThemeSettings } : {}),
                   servicesOrProducts: enrichedItems,
                   blogConfig: effectiveBlogConfig,
                   blogPosts: liveBlogPosts,

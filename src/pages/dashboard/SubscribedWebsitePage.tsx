@@ -14,6 +14,7 @@ import {
   WebsiteCustomLink,
   WebsiteProductItem,
   WebsiteBlogConfig,
+  WebsiteBranchLocation,
   BusinessAddonId,
   PublicBusinessWorkspaceConfig,
 } from '../../types';
@@ -26,6 +27,7 @@ import {
   sanitizePublicBusinessWorkspace,
 } from '../../data/businessCapabilities';
 import { WebsitePreviewRenderer } from '../../components/website/WebsitePreviewRenderer';
+import { GoogleMapsPreview } from '../../components/website/GoogleMapsPreview';
 import { TemplateSelectorModal } from '../../components/website/TemplateSelectorModal';
 import { CuratedWebsiteTemplate } from '../../data/websiteTemplates';
 import { StatusBadge } from '../../components/ui/StatusBadge';
@@ -39,6 +41,10 @@ import {
   buildGoogleMapsDirectionsUrl,
   validateAndNormalizeGoogleMapsUrl,
 } from '../../lib/storefrontSync';
+import {
+  resolveGoogleMapsShortUrl,
+  sanitizeWebsiteLocationSettings,
+} from '../../lib/googleMapsEmbed';
 import { sanitizeImageUrl } from '../../lib/security';
 import {
   Globe,
@@ -261,6 +267,9 @@ export const SubscribedWebsitePage: React.FC = () => {
   const [uploadingKey, setUploadingKey] = useState<string | null>(null);
   const [isDirty, setIsDirty] = useState(false);
   const [saveErrorText, setSaveErrorText] = useState<string | null>(null);
+  const [isResolvingMapUrl, setIsResolvingMapUrl] = useState(false);
+  const [resolvingBranchId, setResolvingBranchId] = useState<string | null>(null);
+  const [mapResolveNotice, setMapResolveNotice] = useState<string | null>(null);
   const [editTemplateId, setEditTemplateId] = useState<string>('minimal-clean');
   const [editTemplateName, setEditTemplateName] = useState<string>('Minimal Daylight');
 
@@ -419,11 +428,17 @@ export const SubscribedWebsitePage: React.FC = () => {
         hoverEffect: 'lift',
         smoothScroll: true,
       },
-      location: srcTheme.location || {
-        address: site.address || '',
-        mapsShareUrl: '',
-        showMap: true,
-      },
+      location: srcTheme.location
+        ? {
+            ...srcTheme.location,
+            address: srcTheme.location.address ?? draft?.address ?? site.address ?? '',
+            showMap: srcTheme.location.showMap !== false,
+          }
+        : {
+            address: draft?.address ?? site.address ?? '',
+            mapsShareUrl: '',
+            showMap: true,
+          },
     });
 
     setEditSections(createInitialSections(site, draft));
@@ -643,6 +658,10 @@ export const SubscribedWebsitePage: React.FC = () => {
       themeSettings: {
         ...editThemeSettings,
         primaryColor: editBrandColor,
+        location: sanitizeWebsiteLocationSettings({
+          ...(editThemeSettings.location || {}),
+          address: (editThemeSettings.location?.address ?? editAddress).trim(),
+        }),
       },
       servicesOrProducts: unifiedWebsiteProducts,
       businessWorkspace: sanitizePublicBusinessWorkspace({
@@ -4046,14 +4065,37 @@ export const SubscribedWebsitePage: React.FC = () => {
               <div className="space-y-5">
                 <div className="space-y-1">
                   <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                    Location &amp; Direct Contact
+                    Location, Branches &amp; Google Maps Preview
                   </h3>
                   <p className="text-[11px] text-slate-500">
-                    Connect your physical store or office with Google Maps so customers can easily find and navigate to you.
+                    Configure your primary location and any branch offices. All standard Google Maps links, share links, and coordinates automatically render an inline interactive map on your published website.
                   </p>
                 </div>
 
                 <div className="space-y-3">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Location / Place Title (Optional)
+                    </label>
+                    <input
+                      type="text"
+                      value={editThemeSettings.location?.placeName || ''}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setEditThemeSettings((prev) => ({
+                          ...prev,
+                          location: {
+                            ...(prev.location || { address: editAddress, mapsShareUrl: '', showMap: true }),
+                            placeName: val,
+                          },
+                        }));
+                        markDirty();
+                      }}
+                      placeholder={editBusinessName || 'Main Store / Head Office'}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white text-xs"
+                    />
+                  </div>
+
                   <div>
                     <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
                       Physical Store / Office Address
@@ -4080,11 +4122,11 @@ export const SubscribedWebsitePage: React.FC = () => {
 
                   {/* Google Maps Integration */}
                   <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-3">
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
                       <div className="flex items-center gap-1.5">
                         <MapPin className="w-4 h-4 text-rose-600" />
                         <span className="font-bold text-slate-900 dark:text-white text-xs">
-                          Google Maps Location Link
+                          Google Maps Link &amp; Coordinates
                         </span>
                       </div>
                       <label className="flex items-center gap-1.5 cursor-pointer text-[11px] text-slate-600 dark:text-slate-400 font-medium">
@@ -4104,7 +4146,7 @@ export const SubscribedWebsitePage: React.FC = () => {
                           }}
                           className="rounded text-blue-600 focus:ring-blue-500"
                         />
-                        <span>Show Map Card on Site</span>
+                        <span>Show Interactive Map on Site</span>
                       </label>
                     </div>
 
@@ -4115,67 +4157,525 @@ export const SubscribedWebsitePage: React.FC = () => {
                         onChange={(e) => {
                           const rawVal = e.target.value;
                           const norm = validateAndNormalizeGoogleMapsUrl(rawVal);
+                          setMapResolveNotice(null);
                           setEditThemeSettings((prev) => ({
                             ...prev,
                             location: {
                               ...(prev.location || { address: editAddress, showMap: true }),
                               mapsShareUrl: rawVal,
-                              latitude: norm.valid ? norm.latitude : undefined,
-                              longitude: norm.valid ? norm.longitude : undefined,
+                              resolvedMapUrl: norm.isShortLink ? prev.location?.resolvedMapUrl : norm.normalizedUrl,
+                              latitude:
+                                norm.valid && typeof norm.latitude === 'number'
+                                  ? norm.latitude
+                                  : !rawVal.trim()
+                                  ? undefined
+                                  : prev.location?.latitude,
+                              longitude:
+                                norm.valid && typeof norm.longitude === 'number'
+                                  ? norm.longitude
+                                  : !rawVal.trim()
+                                  ? undefined
+                                  : prev.location?.longitude,
+                              placeName:
+                                prev.location?.placeName || norm.placeName || undefined,
                             },
                           }));
                           markDirty();
+
+                          if (norm.valid && norm.isShortLink && norm.normalizedUrl) {
+                            const targetShort = norm.normalizedUrl;
+                            setIsResolvingMapUrl(true);
+                            void resolveGoogleMapsShortUrl(targetShort)
+                              .then((resolved) => {
+                                if (resolved.ok) {
+                                  setEditThemeSettings((curr) => {
+                                    if ((curr.location?.mapsShareUrl || '').trim() !== rawVal.trim()) {
+                                      return curr;
+                                    }
+                                    return {
+                                      ...curr,
+                                      location: {
+                                        ...(curr.location || { address: editAddress, showMap: true }),
+                                        resolvedMapUrl: resolved.resolvedUrl || curr.location?.resolvedMapUrl,
+                                        latitude:
+                                          typeof resolved.latitude === 'number'
+                                            ? resolved.latitude
+                                            : curr.location?.latitude,
+                                        longitude:
+                                          typeof resolved.longitude === 'number'
+                                            ? resolved.longitude
+                                            : curr.location?.longitude,
+                                        placeName:
+                                          curr.location?.placeName || resolved.placeName || undefined,
+                                      },
+                                    };
+                                  });
+                                  setMapResolveNotice(
+                                    typeof resolved.latitude === 'number'
+                                      ? 'Short share link automatically resolved to exact map coordinates.'
+                                      : 'Short share link resolved.'
+                                  );
+                                } else {
+                                  setMapResolveNotice(resolved.error || null);
+                                }
+                              })
+                              .finally(() => setIsResolvingMapUrl(false));
+                          }
                         }}
-                        placeholder="Paste Google Maps link (e.g. https://maps.app.goo.gl/...)"
+                        placeholder="Paste Google Maps share, place, search, or embed URL..."
                         className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-mono text-xs"
                       />
                       <p className="text-[10px] text-slate-400 mt-1">
-                        Open Google Maps on phone or desktop, search your business location, tap Share, and copy the link.
+                        Supports maps.app.goo.gl share links, goo.gl/maps, full Google Maps place/search URLs, embed URLs, or coordinates below.
                       </p>
                     </div>
 
+                    {/* Latitude & Longitude Fine-Tuning */}
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="block text-[10px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                          Latitude (Optional)
+                        </label>
+                        <input
+                          type="number"
+                          step="any"
+                          min={-90}
+                          max={90}
+                          value={
+                            typeof editThemeSettings.location?.latitude === 'number'
+                              ? editThemeSettings.location.latitude
+                              : ''
+                          }
+                          onChange={(e) => {
+                            const raw = e.target.value.trim();
+                            const num = raw === '' ? undefined : Number(raw);
+                            setEditThemeSettings((prev) => ({
+                              ...prev,
+                              location: {
+                                ...(prev.location || { address: editAddress, showMap: true }),
+                                latitude:
+                                  typeof num === 'number' && Number.isFinite(num) && num >= -90 && num <= 90
+                                    ? num
+                                    : undefined,
+                              },
+                            }));
+                            markDirty();
+                          }}
+                          placeholder="e.g. 23.7937"
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-mono text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                          Longitude (Optional)
+                        </label>
+                        <input
+                          type="number"
+                          step="any"
+                          min={-180}
+                          max={180}
+                          value={
+                            typeof editThemeSettings.location?.longitude === 'number'
+                              ? editThemeSettings.location.longitude
+                              : ''
+                          }
+                          onChange={(e) => {
+                            const raw = e.target.value.trim();
+                            const num = raw === '' ? undefined : Number(raw);
+                            setEditThemeSettings((prev) => ({
+                              ...prev,
+                              location: {
+                                ...(prev.location || { address: editAddress, showMap: true }),
+                                longitude:
+                                  typeof num === 'number' && Number.isFinite(num) && num >= -180 && num <= 180
+                                    ? num
+                                    : undefined,
+                              },
+                            }));
+                            markDirty();
+                          }}
+                          placeholder="e.g. 90.4066"
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-mono text-xs"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Map Display Height & Zoom */}
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="block text-[10px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                          Map Height
+                        </label>
+                        <select
+                          value={editThemeSettings.location?.mapHeight || 350}
+                          onChange={(e) => {
+                            const heightVal = Number(e.target.value) || 350;
+                            setEditThemeSettings((prev) => ({
+                              ...prev,
+                              location: {
+                                ...(prev.location || { address: editAddress, showMap: true }),
+                                mapHeight: heightVal,
+                              },
+                            }));
+                            markDirty();
+                          }}
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs"
+                        >
+                          <option value={280}>Compact (280px)</option>
+                          <option value={350}>Standard (350px)</option>
+                          <option value={420}>Tall (420px)</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                          Map Zoom Level
+                        </label>
+                        <select
+                          value={editThemeSettings.location?.zoomLevel || 15}
+                          onChange={(e) => {
+                            const zoomVal = Number(e.target.value) || 15;
+                            setEditThemeSettings((prev) => ({
+                              ...prev,
+                              location: {
+                                ...(prev.location || { address: editAddress, showMap: true }),
+                                zoomLevel: zoomVal,
+                              },
+                            }));
+                            markDirty();
+                          }}
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs"
+                        >
+                          <option value={12}>City Overview (12x)</option>
+                          <option value={14}>Neighborhood (14x)</option>
+                          <option value={15}>Street View (15x)</option>
+                          <option value={17}>Building Pin (17x)</option>
+                        </select>
+                      </div>
+                    </div>
+
                     {/* Maps Validation Feedback */}
-                    {Boolean(editThemeSettings.location?.mapsShareUrl) && (() => {
-                      const res = validateAndNormalizeGoogleMapsUrl(editThemeSettings.location?.mapsShareUrl || '');
+                    {(Boolean(editThemeSettings.location?.mapsShareUrl) || isResolvingMapUrl || mapResolveNotice) && (() => {
+                      const rawShare = editThemeSettings.location?.mapsShareUrl || '';
+                      const res = rawShare ? validateAndNormalizeGoogleMapsUrl(rawShare) : null;
                       const dirUrl = buildGoogleMapsDirectionsUrl({
                         address: editAddress,
-                        mapsShareUrl: editThemeSettings.location?.mapsShareUrl,
+                        mapsShareUrl: rawShare,
+                        resolvedMapUrl: editThemeSettings.location?.resolvedMapUrl,
                         businessName: editBusinessName,
+                        placeName: editThemeSettings.location?.placeName,
                         latitude: editThemeSettings.location?.latitude,
                         longitude: editThemeSettings.location?.longitude,
                       });
                       return (
-                        <div className="pt-2 border-t border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2 text-xs">
-                          {res.valid ? (
-                            <div className="flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400 font-medium">
-                              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                              <span>Valid Google Maps link detected</span>
-                              {res.latitude && res.longitude && (
-                                <span className="font-mono text-[10px] bg-emerald-50 dark:bg-emerald-950/60 px-1.5 py-0.5 rounded border border-emerald-200">
-                                  ({res.latitude.toFixed(4)}, {res.longitude.toFixed(4)})
-                                </span>
-                              )}
-                            </div>
-                          ) : (
-                            <div className="flex items-center gap-1 text-amber-600 dark:text-amber-400 text-[11px]">
-                              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                              <span>{res.error || 'Enter a valid Google Maps URL'}</span>
-                            </div>
-                          )}
+                        <div className="pt-2 border-t border-slate-200 dark:border-slate-700 space-y-1.5 text-xs">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            {isResolvingMapUrl ? (
+                              <div className="flex items-center gap-1.5 text-blue-600 dark:text-blue-400 font-medium">
+                                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                                <span>Resolving Google Maps short link...</span>
+                              </div>
+                            ) : res && res.valid ? (
+                              <div className="flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400 font-medium">
+                                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                                <span>Valid Google Maps link detected</span>
+                                {typeof editThemeSettings.location?.latitude === 'number' &&
+                                  typeof editThemeSettings.location?.longitude === 'number' && (
+                                    <span className="font-mono text-[10px] bg-emerald-50 dark:bg-emerald-950/60 px-1.5 py-0.5 rounded border border-emerald-200">
+                                      ({editThemeSettings.location.latitude.toFixed(4)}, {editThemeSettings.location.longitude.toFixed(4)})
+                                    </span>
+                                  )}
+                              </div>
+                            ) : res ? (
+                              <div className="flex items-center gap-1 text-amber-600 dark:text-amber-400 text-[11px]">
+                                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                                <span>{res.error || 'Enter a valid Google Maps URL'}</span>
+                              </div>
+                            ) : null}
 
-                          <a
-                            href={dirUrl}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="inline-flex items-center gap-1 text-blue-600 dark:text-blue-400 font-semibold hover:underline text-[11px]"
-                          >
-                            <Navigation className="w-3 h-3" />
-                            <span>Test Directions Link</span>
-                            <ExternalLink className="w-2.5 h-2.5" />
-                          </a>
+                            {dirUrl && (
+                              <a
+                                href={dirUrl}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="inline-flex items-center gap-1 text-blue-600 dark:text-blue-400 font-semibold hover:underline text-[11px]"
+                              >
+                                <Navigation className="w-3 h-3" />
+                                <span>Test Directions Link</span>
+                                <ExternalLink className="w-2.5 h-2.5" />
+                              </a>
+                            )}
+                          </div>
+                          {mapResolveNotice && (
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                              {mapResolveNotice}
+                            </p>
+                          )}
                         </div>
                       );
                     })()}
+
+                    {/* Live Embedded Map Preview Inside Dashboard Location Tab */}
+                    <div className="pt-2 border-t border-slate-200 dark:border-slate-700 space-y-2">
+                      <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                        Live Map Preview
+                      </span>
+                      <GoogleMapsPreview
+                        variant="editor"
+                        location={editThemeSettings.location}
+                        address={editAddress}
+                        businessName={editBusinessName}
+                        brandColor={editBrandColor}
+                        showDirectionsButton={false}
+                        onResolvedShortLink={(resolved) => {
+                          if (!resolved.ok) return;
+                          setEditThemeSettings((curr) => ({
+                            ...curr,
+                            location: {
+                              ...(curr.location || { address: editAddress, showMap: true }),
+                              resolvedMapUrl: resolved.resolvedUrl || curr.location?.resolvedMapUrl,
+                              latitude:
+                                typeof resolved.latitude === 'number'
+                                  ? resolved.latitude
+                                  : curr.location?.latitude,
+                              longitude:
+                                typeof resolved.longitude === 'number'
+                                  ? resolved.longitude
+                                  : curr.location?.longitude,
+                            },
+                          }));
+                        }}
+                      />
+                    </div>
+                  </div>
+
+                  {/* Additional Branch Locations */}
+                  <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <h4 className="font-bold text-slate-900 dark:text-white text-xs">
+                          Additional Branch Locations
+                        </h4>
+                        <p className="text-[10px] text-slate-500">
+                          Showcase multiple outlets or offices, each with its own live Google Map.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const newBranch: WebsiteBranchLocation = {
+                            id: `branch-${Date.now()}`,
+                            name: `Branch ${(editThemeSettings.location?.branches?.length || 0) + 2}`,
+                            address: '',
+                            mapsShareUrl: '',
+                            showMap: true,
+                          };
+                          setEditThemeSettings((prev) => ({
+                            ...prev,
+                            location: {
+                              ...(prev.location || { address: editAddress, showMap: true }),
+                              branches: [...(prev.location?.branches || []), newBranch],
+                            },
+                          }));
+                          markDirty();
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                      >
+                        <Plus className="w-3 h-3" />
+                        <span>Add Branch</span>
+                      </button>
+                    </div>
+
+                    {(editThemeSettings.location?.branches || []).length > 0 && (
+                      <div className="space-y-3">
+                        {(editThemeSettings.location?.branches || []).map((branch, idx) => (
+                          <div
+                            key={branch.id}
+                            className="p-3 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 space-y-2.5"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[11px] font-bold text-slate-700 dark:text-slate-200">
+                                Branch #{idx + 1}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditThemeSettings((prev) => ({
+                                    ...prev,
+                                    location: {
+                                      ...(prev.location || { address: editAddress, showMap: true }),
+                                      branches: (prev.location?.branches || []).filter(
+                                        (b) => b.id !== branch.id
+                                      ),
+                                    },
+                                  }));
+                                  markDirty();
+                                }}
+                                className="p-1 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded cursor-pointer"
+                                title="Remove branch"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+
+                            <input
+                              type="text"
+                              value={branch.name}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setEditThemeSettings((prev) => ({
+                                  ...prev,
+                                  location: {
+                                    ...(prev.location || { address: editAddress, showMap: true }),
+                                    branches: (prev.location?.branches || []).map((b) =>
+                                      b.id === branch.id ? { ...b, name: val } : b
+                                    ),
+                                  },
+                                }));
+                                markDirty();
+                              }}
+                              placeholder="Branch name (e.g. Dhanmondi Flagship)"
+                              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs"
+                            />
+
+                            <input
+                              type="text"
+                              value={branch.address || ''}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setEditThemeSettings((prev) => ({
+                                  ...prev,
+                                  location: {
+                                    ...(prev.location || { address: editAddress, showMap: true }),
+                                    branches: (prev.location?.branches || []).map((b) =>
+                                      b.id === branch.id ? { ...b, address: val } : b
+                                    ),
+                                  },
+                                }));
+                                markDirty();
+                              }}
+                              placeholder="Branch street address"
+                              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs"
+                            />
+
+                            <div className="grid grid-cols-2 gap-2">
+                              <input
+                                type="text"
+                                value={branch.phone || ''}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setEditThemeSettings((prev) => ({
+                                    ...prev,
+                                    location: {
+                                      ...(prev.location || { address: editAddress, showMap: true }),
+                                      branches: (prev.location?.branches || []).map((b) =>
+                                        b.id === branch.id ? { ...b, phone: val } : b
+                                      ),
+                                    },
+                                  }));
+                                  markDirty();
+                                }}
+                                placeholder="Branch phone (optional)"
+                                className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-mono text-xs"
+                              />
+                              <input
+                                type="text"
+                                value={branch.hours || ''}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setEditThemeSettings((prev) => ({
+                                    ...prev,
+                                    location: {
+                                      ...(prev.location || { address: editAddress, showMap: true }),
+                                      branches: (prev.location?.branches || []).map((b) =>
+                                        b.id === branch.id ? { ...b, hours: val } : b
+                                      ),
+                                    },
+                                  }));
+                                  markDirty();
+                                }}
+                                placeholder="Hours (e.g. 10AM-9PM)"
+                                className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs"
+                              />
+                            </div>
+
+                            <input
+                              type="url"
+                              value={branch.mapsShareUrl || ''}
+                              onChange={(e) => {
+                                const rawUrl = e.target.value;
+                                const norm = validateAndNormalizeGoogleMapsUrl(rawUrl);
+                                setEditThemeSettings((prev) => ({
+                                  ...prev,
+                                  location: {
+                                    ...(prev.location || { address: editAddress, showMap: true }),
+                                    branches: (prev.location?.branches || []).map((b) =>
+                                      b.id === branch.id
+                                        ? {
+                                            ...b,
+                                            mapsShareUrl: rawUrl,
+                                            resolvedMapUrl: norm.isShortLink
+                                              ? b.resolvedMapUrl
+                                              : norm.normalizedUrl,
+                                            latitude:
+                                              norm.valid && typeof norm.latitude === 'number'
+                                                ? norm.latitude
+                                                : b.latitude,
+                                            longitude:
+                                              norm.valid && typeof norm.longitude === 'number'
+                                                ? norm.longitude
+                                                : b.longitude,
+                                          }
+                                        : b
+                                    ),
+                                  },
+                                }));
+                                markDirty();
+
+                                if (norm.valid && norm.isShortLink && norm.normalizedUrl) {
+                                  setResolvingBranchId(branch.id);
+                                  void resolveGoogleMapsShortUrl(norm.normalizedUrl)
+                                    .then((resolved) => {
+                                      if (!resolved.ok) return;
+                                      setEditThemeSettings((curr) => ({
+                                        ...curr,
+                                        location: {
+                                          ...(curr.location || { address: editAddress, showMap: true }),
+                                          branches: (curr.location?.branches || []).map((b) =>
+                                            b.id === branch.id
+                                              ? {
+                                                  ...b,
+                                                  resolvedMapUrl:
+                                                    resolved.resolvedUrl || b.resolvedMapUrl,
+                                                  latitude:
+                                                    typeof resolved.latitude === 'number'
+                                                      ? resolved.latitude
+                                                      : b.latitude,
+                                                  longitude:
+                                                    typeof resolved.longitude === 'number'
+                                                      ? resolved.longitude
+                                                      : b.longitude,
+                                                }
+                                              : b
+                                          ),
+                                        },
+                                      }));
+                                    })
+                                    .finally(() => setResolvingBranchId(null));
+                                }
+                              }}
+                              placeholder="Branch Google Maps URL (optional)"
+                              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-mono text-xs"
+                            />
+                            {resolvingBranchId === branch.id && (
+                              <p className="text-[10px] text-blue-600 flex items-center gap-1">
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                                <span>Resolving branch Google Maps link...</span>
+                              </p>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
 
                   {/* Direct Contact Numbers & Email */}
