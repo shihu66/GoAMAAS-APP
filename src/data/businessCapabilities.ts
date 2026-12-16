@@ -21,6 +21,7 @@ export interface CapabilityNavItem {
     | 'LayoutDashboard'
     | 'Globe'
     | 'Package'
+    | 'Tags'
     | 'ShoppingCart'
     | 'Boxes'
     | 'UtensilsCrossed'
@@ -1371,6 +1372,12 @@ export function resolveBusinessCapabilities(
         to: '/dashboard/products',
         iconName: 'Package',
       },
+      {
+        id: 'product-categories',
+        label: 'Product Categories',
+        to: '/dashboard/categories',
+        iconName: 'Tags',
+      },
       { id: 'orders', label: 'Orders', to: '/dashboard/orders', iconName: 'ShoppingCart' },
       { id: 'inventory', label: 'Stock', to: '/dashboard/inventory', iconName: 'Boxes' }
     );
@@ -1410,7 +1417,9 @@ export function resolveBusinessCapabilities(
   const primaryWorkspacePath = firstWorkspaceNav ? firstWorkspaceNav.to : '/dashboard/products';
 
   // Mobile quick bottom tabs (Overview + Website + 2 highest-priority domain items)
-  const domainQuickTabs = navItems.filter((item) => item.id !== 'overview' && item.id !== 'website').slice(0, 2);
+  const domainQuickTabs = navItems
+    .filter((item) => item.id !== 'overview' && item.id !== 'website' && item.id !== 'product-categories')
+    .slice(0, 2);
   const mobilePrimaryTabs = [navItems[0], navItems[1], ...domainQuickTabs];
 
   return {

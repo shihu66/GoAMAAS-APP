@@ -17,6 +17,10 @@ import {
   validatePublicCustomerInquiryInput,
   validatePublicCustomerOrderInput,
 } from '../../lib/storefrontSync';
+import {
+  buildStorefrontCategorySummaries,
+  filterProductsByStorefrontCategory,
+} from '../../lib/productCategories';
 import { GoogleMapsPreview } from './GoogleMapsPreview';
 import {
   evaluateWebsiteBlogSubscriptionAccess,
@@ -137,10 +141,12 @@ interface WebsitePreviewRendererProps {
   customerAccessToken?: string | null;
   initialPortalParam?: string | null;
   initialOrderParam?: string | null;
+  activeCategorySlug?: string | null;
   blogViewMode?: 'home' | 'listing' | 'post';
   blogPostSlug?: string | null;
   blogListingHref?: string;
   storeHomeHref?: string;
+  onNavigateCategory?: (slug?: string) => void;
   onNavigateBlog?: (slug?: string) => void;
   onNavigateStoreHome?: (anchor?: string) => void;
   onCustomerGoogleSignIn?: (tab?: CustomerPortalTab) => Promise<void>;
@@ -347,10 +353,12 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
   customerAccessToken = null,
   initialPortalParam = null,
   initialOrderParam = null,
+  activeCategorySlug = null,
   blogViewMode,
   blogPostSlug = null,
   blogListingHref,
   storeHomeHref,
+  onNavigateCategory,
   onNavigateBlog,
   onNavigateStoreHome,
   onCustomerGoogleSignIn,
@@ -595,11 +603,6 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
     setStorefrontSort(themeSettings.productShowcaseDefaultSort || 'custom');
   }, [themeSettings.productShowcaseDefaultSort]);
 
-  const showcaseGridClass =
-    themeSettings.productShowcaseColumns === 2
-      ? 'grid grid-cols-1 sm:grid-cols-2 gap-5'
-      : 'grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-5';
-
   const sortedProducts: WebsiteProductItem[] = useMemo(() => {
     const list = [...visibleProducts];
     if (storefrontSort === 'featured') {
@@ -623,6 +626,51 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
     }
     return list;
   }, [visibleProducts, storefrontSort]);
+
+  const categoriesList = site.productCategories || [];
+  const categorySummaries = useMemo(
+    () =>
+      buildStorefrontCategorySummaries({
+        categories: categoriesList,
+        products: visibleProducts,
+        storeId: site.storeId,
+        websiteId: site.id,
+      }),
+    [categoriesList, visibleProducts, site.storeId, site.id]
+  );
+
+  const [internalActiveCategorySlug, setInternalActiveCategorySlug] = useState<string | null>(null);
+  const effectiveCategorySlug =
+    activeCategorySlug !== undefined ? activeCategorySlug : internalActiveCategorySlug;
+
+  const activeCategoryObj = useMemo(() => {
+    if (!effectiveCategorySlug) return null;
+    const cleanSlug = effectiveCategorySlug.trim().toLowerCase();
+    return (
+      (categoriesList || []).find(
+        (c) => c && c.slug.toLowerCase() === cleanSlug && c.isActive
+      ) || null
+    );
+  }, [categoriesList, effectiveCategorySlug]);
+
+  const filteredCatalogProducts = useMemo(() => {
+    return filterProductsByStorefrontCategory(sortedProducts, activeCategoryObj);
+  }, [sortedProducts, activeCategoryObj]);
+
+  const handleSelectCategorySlug = (slug: string | null) => {
+    if (onNavigateCategory) {
+      onNavigateCategory(slug || undefined);
+    } else {
+      setInternalActiveCategorySlug(slug);
+    }
+  };
+
+  const showcaseGridClass =
+    themeSettings.productShowcaseColumns === 2
+      ? 'grid grid-cols-1 sm:grid-cols-2 gap-5'
+      : 'grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-5';
+
+
 
   // Animation & Effect Styling
   const anims = themeSettings.animations;
@@ -2257,9 +2305,109 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
                   </div>
                 </div>
 
-                <div className={showcaseGridClass}>
-                  {sortedProducts.length > 0 ? (
-                    sortedProducts.map((item, idx) => {
+                {/* Storefront Category Showcase & Filtering Bar */}
+                <div className="space-y-6">
+                      {categorySummaries.length > 0 && (
+                        <div className="space-y-3">
+                          <div className="flex items-center justify-between">
+                            <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                              Product Categories
+                            </h4>
+                            {effectiveCategorySlug && (
+                              <button
+                                type="button"
+                                onClick={() => handleSelectCategorySlug(null)}
+                                className="text-xs font-semibold text-blue-600 hover:underline cursor-pointer"
+                              >
+                                View All Products
+                              </button>
+                            )}
+                          </div>
+                          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
+                            <button
+                              type="button"
+                              onClick={() => handleSelectCategorySlug(null)}
+                              className={`p-3 rounded-xl border text-left transition-all cursor-pointer flex items-center gap-3 ${
+                                !effectiveCategorySlug
+                                  ? 'border-blue-600 bg-blue-50/50 dark:bg-blue-950/30 shadow-xs'
+                                  : 'border-slate-200 bg-white hover:border-slate-300'
+                              }`}
+                            >
+                              <div className="w-10 h-10 rounded-lg bg-blue-600 text-white flex items-center justify-center shrink-0">
+                                <Package className="w-5 h-5" />
+                              </div>
+                              <div className="min-w-0">
+                                <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                                  All Products
+                                </p>
+                                <p className="text-[10px] text-slate-500 font-mono tabular-nums">
+                                  {visibleProducts.length} items
+                                </p>
+                              </div>
+                            </button>
+
+                            {categorySummaries.map(({ category, productCount }) => {
+                              const isSelected =
+                                effectiveCategorySlug &&
+                                category.slug.toLowerCase() === effectiveCategorySlug.toLowerCase();
+                              return (
+                                <button
+                                  key={category.id}
+                                  type="button"
+                                  onClick={() => handleSelectCategorySlug(category.slug)}
+                                  className={`p-3 rounded-xl border text-left transition-all cursor-pointer flex items-center gap-3 ${
+                                    isSelected
+                                      ? 'border-blue-600 bg-blue-50/50 dark:bg-blue-950/30 shadow-xs'
+                                      : 'border-slate-200 bg-white hover:border-slate-300'
+                                  }`}
+                                >
+                                  {category.imageUrl ? (
+                                    <img
+                                      src={category.imageUrl}
+                                      alt={category.name}
+                                      referrerPolicy="no-referrer"
+                                      className="w-10 h-10 rounded-lg object-cover border border-slate-200 shrink-0 bg-white"
+                                    />
+                                  ) : (
+                                    <div className="w-10 h-10 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-400 flex items-center justify-center shrink-0">
+                                      <Package className="w-5 h-5" />
+                                    </div>
+                                  )}
+                                  <div className="min-w-0">
+                                    <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                                      {category.name}
+                                    </p>
+                                    <p className="text-[10px] text-slate-500 font-mono tabular-nums">
+                                      {productCount} {productCount === 1 ? 'item' : 'items'}
+                                    </p>
+                                  </div>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+
+                      {activeCategoryObj && (
+                        <div className="flex items-center justify-between px-4 py-3 rounded-xl bg-blue-50/80 border border-blue-200 text-xs text-blue-900">
+                          <div className="flex items-center gap-2">
+                            <span className="font-semibold">Showing category:</span>
+                            <span className="font-bold">{activeCategoryObj.name}</span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleSelectCategorySlug(null)}
+                            className="font-semibold text-blue-700 hover:underline cursor-pointer"
+                          >
+                            Clear Filter
+                          </button>
+                        </div>
+                      )}
+
+                      <div className={showcaseGridClass}>
+                        {filteredCatalogProducts.length > 0 ? (
+                          <>
+                            {filteredCatalogProducts.map((item, idx) => {
                       const itemKey = (item.productId || item.id || `idx-${idx}`).trim();
                       const priceText = formatProductPrice(item);
                       const unitNumeric = parseItemNumericPrice(item);
@@ -2483,15 +2631,17 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
                           </div>
                         </div>
                       );
-                    })
-                  ) : (
-                    <div className="col-span-full text-center py-8 text-xs text-slate-400 bg-white rounded-xl border border-slate-200">
-                      Catalog items will appear here once published.
-                    </div>
-                  )}
+                    })}
+                  </>
+                ) : (
+                  <div className="col-span-full text-center py-8 text-xs text-slate-400 bg-white rounded-xl border border-slate-200">
+                    Catalog items will appear here once published.
+                  </div>
+                )}
                 </div>
               </div>
-            </section>
+            </div>
+          </section>
 
             {/* PUBLIC CUSTOMER ORDER FORM SECTION (#checkout) */}
             {hasOrderableStorefront && (

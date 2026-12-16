@@ -5,6 +5,7 @@ import {
   Store,
   PaymentGatewayConfig,
   Product,
+  ProductCategory,
   Order,
   OrderItem,
   OrderStatus,
@@ -3327,7 +3328,7 @@ export function classifyWebsiteStorageUploadError(
 
 export async function uploadWebsiteAssetToStorage(params: {
   file: File;
-  folder: 'logos' | 'heroes' | 'banners' | 'products' | 'sections' | 'blog';
+  folder: 'logos' | 'heroes' | 'banners' | 'products' | 'categories' | 'sections' | 'blog';
   websiteId?: string;
   storeId?: string;
 }): Promise<{ publicUrl: string | null; storagePath?: string; usedCompactFallback?: boolean; error: Error | null }> {
@@ -3684,6 +3685,9 @@ export function mapDatabaseRowToSubscribedWebsite(row: any): SubscribedWebsite {
       ? config.items
       : [],
     productCatalogMeta,
+    productCategories: Array.isArray(config.productCategories)
+      ? config.productCategories
+      : storefrontMeta.productCategories,
     whatsappNumber: config.whatsappNumber ?? config.phone ?? '',
     socialLinks: storefrontMeta.socialLinks,
     customLinks: storefrontMeta.customLinks || [],
@@ -4359,6 +4363,7 @@ export async function updateClientWebsiteInDb(
       ...(updates.brandColor !== undefined && { brandColor: updates.brandColor }),
       ...(updates.servicesOrProducts !== undefined && { servicesOrProducts: updates.servicesOrProducts }),
       ...(updates.productCatalogMeta !== undefined && { productCatalogMeta: updates.productCatalogMeta }),
+      ...(updates.productCategories !== undefined && { productCategories: updates.productCategories }),
       ...(updates.socialLinks !== undefined && { socialLinks: updates.socialLinks }),
       ...(updates.customLinks !== undefined && { customLinks: updates.customLinks }),
       ...(updates.sections !== undefined && { sections: updates.sections }),
@@ -6168,6 +6173,7 @@ interface RawProductRow {
   id: string;
   store_id: string;
   website_id?: string | null;
+  category_id?: string | null;
   name: string;
   sku: string;
   category?: string | null;
@@ -6191,7 +6197,8 @@ function mapRowToProduct(row: RawProductRow): Product {
     storeId: row.store_id,
     name: row.name,
     sku: row.sku,
-    category: row.category || 'General',
+    category: row.category || 'Uncategorized',
+    categoryId: row.category_id || undefined,
     price: Number(row.price) || 0,
     costPrice: Number(row.cost_price) || 0,
     stock: Number(row.stock) || 0,
@@ -6280,7 +6287,7 @@ export async function createProductInDb(
       store_id: storeId,
       name: prod.name.trim(),
       sku: prod.sku.trim(),
-      category: (prod.category || 'General').trim(),
+      category: (prod.category || 'Uncategorized').trim(),
       price: Number(prod.price) || 0,
       cost_price: Number(prod.costPrice) || 0,
       stock: Math.max(0, Math.trunc(Number(prod.stock) || 0)),
@@ -6298,6 +6305,10 @@ export async function createProductInDb(
     if (prod.websiteId !== undefined) {
       extendedPayload.website_id =
         prod.websiteId && UUID_REGEX.test(prod.websiteId.trim()) ? prod.websiteId.trim() : null;
+    }
+    if (prod.categoryId !== undefined) {
+      extendedPayload.category_id =
+        prod.categoryId && UUID_REGEX.test(prod.categoryId.trim()) ? prod.categoryId.trim() : null;
     }
     if (prod.isVisible !== undefined) {
       extendedPayload.is_visible = Boolean(prod.isVisible);
@@ -6335,6 +6346,7 @@ export async function createProductInDb(
           ...mapped,
           image: prod.image !== undefined ? prod.image : mapped.image,
           websiteId: prod.websiteId !== undefined ? prod.websiteId : mapped.websiteId,
+          categoryId: prod.categoryId !== undefined ? prod.categoryId : mapped.categoryId,
           isVisible: prod.isVisible !== undefined ? prod.isVisible : mapped.isVisible,
           sortOrder: prod.sortOrder !== undefined ? prod.sortOrder : mapped.sortOrder,
           discountPrice: prod.discountPrice,
@@ -6345,6 +6357,7 @@ export async function createProductInDb(
     return {
       data: {
         ...mapped,
+        categoryId: prod.categoryId ?? mapped.categoryId,
         discountPrice: prod.discountPrice,
       },
       error: null,
@@ -6395,6 +6408,12 @@ export async function updateProductInDb(
           ? updates.websiteId.trim()
           : null;
     }
+    if ('categoryId' in updates) {
+      extendedPayload.category_id =
+        updates.categoryId && UUID_REGEX.test(updates.categoryId.trim())
+          ? updates.categoryId.trim()
+          : null;
+    }
     if (updates.isVisible !== undefined) {
       extendedPayload.is_visible = Boolean(updates.isVisible);
     }
@@ -6413,6 +6432,7 @@ export async function updateProductInDb(
       return {
         data: {
           ...mappedExisting,
+          ...('categoryId' in updates ? { categoryId: updates.categoryId } : {}),
           ...(updates.discountPrice !== undefined && { discountPrice: updates.discountPrice }),
         },
         error: null,
@@ -6465,6 +6485,7 @@ export async function updateProductInDb(
           ...mapped,
           ...(updates.image !== undefined && { image: updates.image }),
           ...(updates.websiteId !== undefined && { websiteId: updates.websiteId }),
+          ...('categoryId' in updates && { categoryId: updates.categoryId }),
           ...(updates.isVisible !== undefined && { isVisible: updates.isVisible }),
           ...(updates.sortOrder !== undefined && { sortOrder: updates.sortOrder }),
           ...(updates.discountPrice !== undefined && { discountPrice: updates.discountPrice }),
@@ -6475,6 +6496,7 @@ export async function updateProductInDb(
     return {
       data: {
         ...mapped,
+        ...('categoryId' in updates && { categoryId: updates.categoryId }),
         ...(updates.discountPrice !== undefined && { discountPrice: updates.discountPrice }),
       },
       error: null,
@@ -6497,6 +6519,237 @@ export async function deleteProductInDb(productId: string, storeId?: string): Pr
     return { error: error ? new Error(error.message || 'Failed to delete product') : null };
   } catch (err: unknown) {
     return { error: err instanceof Error ? err : new Error('Failed to delete product') };
+  }
+}
+
+interface RawProductCategoryRow {
+  id: string;
+  store_id: string;
+  website_id?: string | null;
+  name: string;
+  slug: string;
+  description?: string | null;
+  image_url?: string | null;
+  sort_order?: number | null;
+  is_active?: boolean | null;
+  created_at?: string;
+  updated_at?: string;
+}
+
+function isMissingProductCategoriesTableError(error: any): boolean {
+  const code = String(error?.code || '').trim();
+  const msg = String(error?.message || '').toLowerCase();
+  return (
+    code === '42P01' ||
+    code === 'PGRST205' ||
+    msg.includes('product_categories') && (msg.includes('does not exist') || msg.includes('schema cache') || msg.includes('not found'))
+  );
+}
+
+function mapRowToProductCategory(row: RawProductCategoryRow): ProductCategory {
+  const nowIso = new Date().toISOString();
+  return {
+    id: row.id,
+    storeId: row.store_id,
+    ...(row.website_id ? { websiteId: row.website_id } : {}),
+    name: row.name,
+    slug: row.slug,
+    description: row.description || '',
+    ...(row.image_url ? { imageUrl: row.image_url } : {}),
+    sortOrder: typeof row.sort_order === 'number' ? row.sort_order : 0,
+    isActive: row.is_active !== false,
+    createdAt: row.created_at ? new Date(row.created_at).toISOString() : nowIso,
+    updatedAt: row.updated_at ? new Date(row.updated_at).toISOString() : nowIso,
+  };
+}
+
+export async function fetchStoreProductCategoriesFromDb(storeId: string): Promise<{
+  data: ProductCategory[] | null;
+  tableUnavailable?: boolean;
+  error: Error | null;
+}> {
+  if (!isSupabaseConfigured || !supabase || !UUID_REGEX.test(storeId)) {
+    return { data: null, error: null };
+  }
+  try {
+    const { data, error } = await supabase
+      .from('product_categories')
+      .select('*')
+      .eq('store_id', storeId)
+      .order('sort_order', { ascending: true })
+      .order('name', { ascending: true });
+
+    if (error) {
+      if (isMissingProductCategoriesTableError(error)) {
+        return { data: null, tableUnavailable: true, error: null };
+      }
+      return { data: null, error: new Error(error.message || 'Failed to load product categories') };
+    }
+    return { data: ((data as RawProductCategoryRow[]) || []).map(mapRowToProductCategory), error: null };
+  } catch (err: unknown) {
+    return {
+      data: null,
+      error: err instanceof Error ? err : new Error('Failed to load product categories'),
+    };
+  }
+}
+
+export async function createProductCategoryInDb(
+  storeId: string,
+  input: {
+    websiteId?: string;
+    name: string;
+    slug: string;
+    description?: string;
+    imageUrl?: string;
+    sortOrder?: number;
+    isActive?: boolean;
+  }
+): Promise<{
+  data: ProductCategory | null;
+  tableUnavailable?: boolean;
+  error: Error | null;
+}> {
+  if (!isSupabaseConfigured || !supabase || !UUID_REGEX.test(storeId)) {
+    return { data: null, error: new Error('Valid store is required to create a category') };
+  }
+  try {
+    const payload: Record<string, unknown> = {
+      store_id: storeId,
+      website_id:
+        input.websiteId && UUID_REGEX.test(input.websiteId.trim()) ? input.websiteId.trim() : null,
+      name: input.name.trim(),
+      slug: input.slug.trim().toLowerCase(),
+      description: (input.description || '').trim(),
+      image_url: input.imageUrl?.trim() || null,
+      sort_order: Math.max(0, Math.trunc(Number(input.sortOrder) || 0)),
+      is_active: input.isActive !== false,
+    };
+
+    const { data, error } = await supabase
+      .from('product_categories')
+      .insert(payload)
+      .select('*')
+      .single();
+
+    if (error) {
+      if (isMissingProductCategoriesTableError(error)) {
+        return { data: null, tableUnavailable: true, error: null };
+      }
+      return { data: null, error: new Error(error.message || 'Failed to create product category') };
+    }
+
+    return { data: mapRowToProductCategory(data as RawProductCategoryRow), error: null };
+  } catch (err: unknown) {
+    return {
+      data: null,
+      error: err instanceof Error ? err : new Error('Failed to create product category'),
+    };
+  }
+}
+
+export async function updateProductCategoryInDb(
+  categoryId: string,
+  storeId: string,
+  updates: Partial<{
+    websiteId?: string;
+    name: string;
+    slug: string;
+    description: string;
+    imageUrl?: string;
+    sortOrder: number;
+    isActive: boolean;
+  }>
+): Promise<{
+  data: ProductCategory | null;
+  tableUnavailable?: boolean;
+  error: Error | null;
+}> {
+  if (!isSupabaseConfigured || !supabase || !UUID_REGEX.test(categoryId) || !UUID_REGEX.test(storeId)) {
+    return { data: null, tableUnavailable: true, error: null };
+  }
+  try {
+    const payload: Record<string, unknown> = {
+      updated_at: new Date().toISOString(),
+    };
+    if (updates.name !== undefined) payload.name = updates.name.trim();
+    if (updates.slug !== undefined) payload.slug = updates.slug.trim().toLowerCase();
+    if (updates.description !== undefined) payload.description = updates.description.trim();
+    if ('imageUrl' in updates) payload.image_url = updates.imageUrl?.trim() || null;
+    if (updates.sortOrder !== undefined) {
+      payload.sort_order = Math.max(0, Math.trunc(Number(updates.sortOrder) || 0));
+    }
+    if (updates.isActive !== undefined) payload.is_active = Boolean(updates.isActive);
+    if ('websiteId' in updates) {
+      payload.website_id =
+        updates.websiteId && UUID_REGEX.test(updates.websiteId.trim()) ? updates.websiteId.trim() : null;
+    }
+
+    const { data, error } = await supabase
+      .from('product_categories')
+      .update(payload)
+      .eq('id', categoryId)
+      .eq('store_id', storeId)
+      .select('*')
+      .single();
+
+    if (error) {
+      if (isMissingProductCategoriesTableError(error)) {
+        return { data: null, tableUnavailable: true, error: null };
+      }
+      return { data: null, error: new Error(error.message || 'Failed to update product category') };
+    }
+
+    return { data: mapRowToProductCategory(data as RawProductCategoryRow), error: null };
+  } catch (err: unknown) {
+    return {
+      data: null,
+      error: err instanceof Error ? err : new Error('Failed to update product category'),
+    };
+  }
+}
+
+export async function deleteProductCategoryInDb(
+  categoryId: string,
+  storeId: string
+): Promise<{ tableUnavailable?: boolean; error: Error | null }> {
+  if (!isSupabaseConfigured || !supabase || !UUID_REGEX.test(categoryId) || !UUID_REGEX.test(storeId)) {
+    return { tableUnavailable: true, error: null };
+  }
+  try {
+    // Safety first: detach category references on products without deleting any products
+    const detachRes = await supabase
+      .from('products')
+      .update({ category_id: null, category: 'Uncategorized' })
+      .eq('store_id', storeId)
+      .eq('category_id', categoryId);
+
+    if (
+      detachRes.error &&
+      (detachRes.error.code === 'PGRST204' || (detachRes.error.message || '').includes('category_id'))
+    ) {
+      // Pre-migration products table without category_id column
+    } else if (detachRes.error) {
+      return { error: new Error(detachRes.error.message || 'Failed to detach products from category') };
+    }
+
+    const { error } = await supabase
+      .from('product_categories')
+      .delete()
+      .eq('id', categoryId)
+      .eq('store_id', storeId);
+
+    if (error) {
+      if (isMissingProductCategoriesTableError(error)) {
+        return { tableUnavailable: true, error: null };
+      }
+      return { error: new Error(error.message || 'Failed to delete product category') };
+    }
+    return { error: null };
+  } catch (err: unknown) {
+    return {
+      error: err instanceof Error ? err : new Error('Failed to delete product category'),
+    };
   }
 }
 

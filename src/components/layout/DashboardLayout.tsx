@@ -46,6 +46,7 @@ import {
   Briefcase,
   SlidersHorizontal,
   Newspaper,
+  Tags,
 } from 'lucide-react';
 import { ToastContainer } from '../ui/Toast';
 
@@ -53,6 +54,7 @@ const CAPABILITY_ICON_MAP: Record<CapabilityNavItem['iconName'], React.Component
   LayoutDashboard,
   Globe: Globe2,
   Package,
+  Tags,
   ShoppingCart,
   Boxes,
   UtensilsCrossed,
@@ -153,6 +155,9 @@ export const DashboardLayout: React.FC = () => {
     if (item.id === 'overview') return navText.overview;
     if (item.id === 'website') return navText.myWebsite;
     if (item.id === 'products' && businessCaps.commerceSpecialization === 'standard') return navText.products;
+    if (item.id === 'product-categories') {
+      return lang === 'bn' ? 'পণ্যের ক্যাটাগরি' : 'Product Categories';
+    }
     if (item.id === 'orders') return navText.orders;
     if (item.id === 'customers' && businessCaps.primaryModule === 'commerce') return navText.customers;
     if (item.id === 'inventory') return navText.inventory;

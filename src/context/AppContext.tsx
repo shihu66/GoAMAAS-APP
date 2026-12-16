@@ -40,6 +40,7 @@ import {
   MerchantCheckoutSettings,
   MerchantGatewaySecretInput,
   MerchantGatewaySecretStatus,
+  ProductCategory,
 } from '../types';
 import {
   INITIAL_STORES,
@@ -153,6 +154,10 @@ import {
   createProductInDb,
   updateProductInDb,
   deleteProductInDb,
+  fetchStoreProductCategoriesFromDb,
+  createProductCategoryInDb,
+  updateProductCategoryInDb,
+  deleteProductCategoryInDb,
   fetchStoreOrdersFromDb,
   fetchOrdersForStoresFromDb,
   createOrderInDb,
@@ -227,6 +232,15 @@ import {
   resolveTargetStoreIdForProduct,
 } from '../lib/storeWorkspace';
 import { sanitizeCheckoutSettingsForPublic } from '../lib/checkoutSettings';
+import {
+  UNCATEGORIZED_LABEL,
+  detachDeletedCategoryFromProducts,
+  ensureUniqueCategorySlug,
+  resolveProductCategoryMatch,
+  sanitizeCategoriesForTenant,
+  sortProductCategories,
+  validateProductCategoryInput,
+} from '../lib/productCategories';
 
 export interface ToastMessage {
   id: string;
@@ -286,6 +300,34 @@ interface AppContextType {
 
   // Products
   products: Product[];
+  productCategories: ProductCategory[];
+  isCategoriesLoading: boolean;
+  refreshProductCategories: () => Promise<void>;
+  addProductCategory: (input: {
+    storeId?: string;
+    websiteId?: string;
+    name: string;
+    slug?: string;
+    description?: string;
+    imageUrl?: string;
+    sortOrder?: number;
+    isActive?: boolean;
+  }) => Promise<{ category: ProductCategory | null; error?: string }>;
+  updateProductCategory: (
+    id: string,
+    updates: Partial<{
+      name: string;
+      slug: string;
+      description: string;
+      imageUrl?: string;
+      sortOrder: number;
+      isActive: boolean;
+      websiteId?: string;
+    }>
+  ) => Promise<{ category: ProductCategory | null; error?: string }>;
+  deleteProductCategory: (
+    id: string
+  ) => Promise<{ success: boolean; detachedCount: number; error?: string }>;
   productSyncStatusMap: Record<string, 'saving' | 'saved' | 'syncing' | 'synced' | 'error'>;
   retryProductWebsiteSync: (productId: string) => Promise<{ success: boolean; message: string }>;
   addProduct: (product: Omit<Product, 'id' | 'salesCount' | 'rating'>) => Promise<Product | null>;
@@ -371,7 +413,7 @@ interface AppContextType {
   publishWebsiteUpdates: (id: string, updates?: Partial<SubscribedWebsite>) => Promise<{ success: boolean; message: string }>;
   uploadWebsiteAsset: (params: {
     file: File;
-    folder: 'logos' | 'heroes' | 'banners' | 'products' | 'sections' | 'blog';
+    folder: 'logos' | 'heroes' | 'banners' | 'products' | 'categories' | 'sections' | 'blog';
     websiteId?: string;
   }) => Promise<{ publicUrl: string | null; error: Error | null }>;
   removeWebsiteAsset: (publicUrl: string) => Promise<void>;
@@ -784,6 +826,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setStoreInitStatus('idle');
       setStoreInitError(null);
       setProducts([]);
+      setProductCategories([]);
       setOrders([]);
       setCustomers([]);
       setInventoryLogs([]);
@@ -808,6 +851,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       localStorage.removeItem('goamaas_stores');
       localStorage.removeItem('goamaas_activeStoreId');
       localStorage.removeItem('goamaas_products');
+      localStorage.removeItem('goamaas_productCategories');
       localStorage.removeItem('goamaas_orders');
       localStorage.removeItem('goamaas_customers');
       localStorage.removeItem('goamaas_inventoryLogs');
@@ -1547,17 +1591,33 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     showToast('Onboarding completed! Welcome to your dashboard.', 'success');
   };
 
-  // Products (Real multi-tenant catalog; zero mock data when Supabase is configured)
+  // Products & Product Categories (Real multi-tenant catalog; zero mock data when Supabase is configured)
   const [products, setProducts] = useState<Product[]>(() =>
     isSupabaseConfigured ? [] : getStored('products', INITIAL_PRODUCTS)
   );
+  const productsRef = useRef<Product[]>(products);
   useEffect(() => {
+    productsRef.current = products;
     if (isSupabaseConfigured) {
       localStorage.removeItem('goamaas_products');
     } else {
       setStored('products', products);
     }
   }, [products]);
+
+  const [productCategories, setProductCategories] = useState<ProductCategory[]>(() =>
+    isSupabaseConfigured ? [] : getStored('productCategories', [])
+  );
+  const productCategoriesRef = useRef<ProductCategory[]>(productCategories);
+  const [isCategoriesLoading, setIsCategoriesLoading] = useState<boolean>(false);
+  useEffect(() => {
+    productCategoriesRef.current = productCategories;
+    if (isSupabaseConfigured) {
+      localStorage.removeItem('goamaas_productCategories');
+    } else {
+      setStored('productCategories', productCategories);
+    }
+  }, [productCategories]);
 
   const ensureMerchantStore = useCallback(
     async (preferredName?: string): Promise<string | undefined> => {
@@ -1652,6 +1712,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setProductSyncStatusMap((prev) => ({ ...prev, [prod.id]: 'syncing' }));
     }
 
+    const matchedCategory = resolveProductCategoryMatch(
+      prod,
+      productCategoriesRef.current.filter((c) => !site.storeId || !c.storeId || c.storeId === site.storeId)
+    );
+    const resolvedCategoryLabel =
+      matchedCategory?.name || (prod.category || '').trim() || UNCATEGORIZED_LABEL;
+    const resolvedCategoryId = matchedCategory?.id || prod.categoryId;
+    const resolvedCategorySlug = matchedCategory?.slug;
+
     const existingMeta = { ...(site.productCatalogMeta || {}) };
     if (opts?.deleteMetaEntry) {
       delete existingMeta[prod.id];
@@ -1662,6 +1731,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           typeof prod.discountPrice === 'number' && prod.discountPrice >= 0 && prod.discountPrice < prod.price
             ? prod.discountPrice
             : undefined,
+        categoryId: resolvedCategoryId || undefined,
+        category: resolvedCategoryLabel,
+        ...(resolvedCategorySlug ? { categorySlug: resolvedCategorySlug } : {}),
         websiteId: prod.websiteId ?? site.id,
         isVisible: opts?.removeFromCatalog ? false : prod.isVisible !== false,
         sortOrder: prod.sortOrder,
@@ -1681,8 +1753,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       (Boolean(opts?.forcePublish) || prod.websiteId === site.id || currentlyInCatalog);
 
     const nextCatalog = shouldAppearInCatalog
-      ? upsertProductIntoWebsiteCatalog(site.servicesOrProducts || [], prod)
+      ? upsertProductIntoWebsiteCatalog(site.servicesOrProducts || [], prod, {
+          categoryMatch: matchedCategory
+            ? { id: matchedCategory.id, name: matchedCategory.name, slug: matchedCategory.slug }
+            : { id: prod.categoryId || '', name: resolvedCategoryLabel },
+        })
       : removeProductFromWebsiteCatalog(site.servicesOrProducts || [], prod.id);
+
+    const storeScopedCategories = sortProductCategories(
+      productCategoriesRef.current.filter((c) => !site.storeId || !c.storeId || c.storeId === site.storeId)
+    );
 
     if (isSupabaseConfigured && supabase && UUID_REGEX.test(site.id)) {
       const { success, error } = await updateClientWebsiteInDb(
@@ -1690,6 +1770,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         {
           servicesOrProducts: nextCatalog,
           productCatalogMeta: existingMeta,
+          ...(storeScopedCategories.length > 0 ? { productCategories: storeScopedCategories } : {}),
         },
         {
           saveAsDraftOnly: false,
@@ -1937,6 +2018,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const mergedConfirmed: Product = {
         ...existing,
         ...data,
+        categoryId:
+          'categoryId' in sanitizedPatch
+            ? sanitizedPatch.categoryId
+            : data.categoryId ?? existing.categoryId,
         image: sanitizedPatch.image !== undefined ? sanitizedPatch.image : data.image || existing.image,
         discountPrice:
           'discountPrice' in sanitizedPatch ? sanitizedPatch.discountPrice : existing.discountPrice,
@@ -2028,6 +2113,522 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     showToast(`Deleted product "${prod?.name || id}"`, 'info');
     return true;
+  };
+
+  const persistStoreCategoriesToWebsites = useCallback(
+    async (
+      targetStoreId: string,
+      allCategoriesSnapshot: ProductCategory[],
+      options?: { renamedFrom?: ProductCategory; updatedCategory?: ProductCategory; deletedCategory?: ProductCategory }
+    ) => {
+      const storeCategories = sortProductCategories(
+        allCategoriesSnapshot.filter((c) => !targetStoreId || !c.storeId || c.storeId === targetStoreId)
+      );
+      const latestWebsites =
+        subscribedWebsitesRef.current.length > 0 ? subscribedWebsitesRef.current : subscribedWebsites;
+      const targetSites = latestWebsites.filter(
+        (site) => !targetStoreId || !site.storeId || site.storeId === targetStoreId
+      );
+      if (targetSites.length === 0) return;
+
+      const today = new Date().toISOString().split('T')[0];
+      const patchedSitesMap = new Map<string, Partial<SubscribedWebsite>>();
+
+      for (const site of targetSites) {
+        let nextCatalog = site.servicesOrProducts ? [...site.servicesOrProducts] : [];
+        let nextMeta = site.productCatalogMeta ? { ...site.productCatalogMeta } : undefined;
+
+        if (options?.updatedCategory) {
+          const updatedCat = options.updatedCategory;
+          const prevNameLower = (options.renamedFrom?.name || '').trim().toLowerCase();
+          nextCatalog = nextCatalog.map((item) => {
+            const matches =
+              item.categoryId === updatedCat.id ||
+              (!item.categoryId &&
+                prevNameLower.length > 0 &&
+                (item.category || '').trim().toLowerCase() === prevNameLower);
+            if (!matches) return item;
+            return {
+              ...item,
+              categoryId: updatedCat.id,
+              category: updatedCat.name,
+              categorySlug: updatedCat.slug,
+            };
+          });
+          if (nextMeta) {
+            for (const [pid, meta] of Object.entries(nextMeta)) {
+              if (!meta) continue;
+              if (
+                meta.categoryId === updatedCat.id ||
+                (!meta.categoryId && prevNameLower && (meta.category || '').trim().toLowerCase() === prevNameLower)
+              ) {
+                nextMeta[pid] = {
+                  ...meta,
+                  categoryId: updatedCat.id,
+                  category: updatedCat.name,
+                  categorySlug: updatedCat.slug,
+                  updatedAt: new Date().toISOString(),
+                };
+              }
+            }
+          }
+        }
+
+        if (options?.deletedCategory) {
+          const delCat = options.deletedCategory;
+          const delNameLower = (delCat.name || '').trim().toLowerCase();
+          nextCatalog = nextCatalog.map((item) => {
+            const matches =
+              item.categoryId === delCat.id ||
+              (!item.categoryId &&
+                delNameLower.length > 0 &&
+                (item.category || '').trim().toLowerCase() === delNameLower);
+            if (!matches) return item;
+            const copy = { ...item };
+            delete copy.categoryId;
+            delete copy.categorySlug;
+            copy.category = UNCATEGORIZED_LABEL;
+            return copy;
+          });
+          if (nextMeta) {
+            for (const [pid, meta] of Object.entries(nextMeta)) {
+              if (!meta) continue;
+              if (
+                meta.categoryId === delCat.id ||
+                (!meta.categoryId && delNameLower && (meta.category || '').trim().toLowerCase() === delNameLower)
+              ) {
+                const copyMeta = { ...meta };
+                delete copyMeta.categoryId;
+                delete copyMeta.categorySlug;
+                copyMeta.category = UNCATEGORIZED_LABEL;
+                copyMeta.updatedAt = new Date().toISOString();
+                nextMeta[pid] = copyMeta;
+              }
+            }
+          }
+        }
+
+        const patch: Partial<SubscribedWebsite> = {
+          productCategories: storeCategories,
+          ...(options?.updatedCategory || options?.deletedCategory
+            ? {
+                servicesOrProducts: nextCatalog,
+                ...(nextMeta ? { productCatalogMeta: nextMeta } : {}),
+              }
+            : {}),
+        };
+        patchedSitesMap.set(site.id, patch);
+
+        if (isSupabaseConfigured && supabase && UUID_REGEX.test(site.id)) {
+          await updateClientWebsiteInDb(site.id, patch, {
+            saveAsDraftOnly: false,
+            clearDraft: false,
+          });
+        }
+      }
+
+      if (patchedSitesMap.size > 0) {
+        const applyPatches = (list: SubscribedWebsite[]) =>
+          list.map((w) => {
+            const patch = patchedSitesMap.get(w.id);
+            return patch ? { ...w, ...patch, lastUpdatedAt: today } : w;
+          });
+        subscribedWebsitesRef.current = applyPatches(subscribedWebsitesRef.current);
+        setSubscribedWebsites((prev) => applyPatches(prev));
+      }
+    },
+    [subscribedWebsites]
+  );
+
+  const mergeCategoriesFromSources = useCallback(
+    (dbCategories: ProductCategory[], websitesList: SubscribedWebsite[], targetStoreIds: string[]): ProductCategory[] => {
+      const mergedMap = new Map<string, ProductCategory>();
+      for (const cat of dbCategories) {
+        if (!cat?.id) continue;
+        mergedMap.set(cat.id, cat);
+      }
+      const allowedStores = new Set(targetStoreIds.filter(Boolean));
+      for (const site of websitesList) {
+        if (!site?.productCategories || site.productCategories.length === 0) continue;
+        const scoped = sanitizeCategoriesForTenant(site.productCategories, {
+          storeId: site.storeId,
+          activeOnly: false,
+        });
+        for (const cat of scoped) {
+          if (allowedStores.size > 0 && cat.storeId && !allowedStores.has(cat.storeId)) continue;
+          if (!mergedMap.has(cat.id)) {
+            const existingBySlug = Array.from(mergedMap.values()).find(
+              (c) => (c.storeId || '') === (cat.storeId || '') && c.slug === cat.slug
+            );
+            if (!existingBySlug) {
+              mergedMap.set(cat.id, cat);
+            }
+          }
+        }
+      }
+      return sortProductCategories(Array.from(mergedMap.values()));
+    },
+    []
+  );
+
+  const refreshProductCategories = useCallback(async () => {
+    const storeIds = Array.from(
+      new Set([
+        ...(UUID_REGEX.test(activeStore.id) ? [activeStore.id] : []),
+        ...storesRef.current.map((s) => s.id).filter((id) => UUID_REGEX.test(id)),
+      ])
+    );
+
+    if (!isSupabaseConfigured || !supabase || !userRef.current?.id || storeIds.length === 0) {
+      const localMerged = mergeCategoriesFromSources(
+        productCategoriesRef.current,
+        subscribedWebsitesRef.current,
+        storeIds
+      );
+      if (localMerged.length > 0) {
+        productCategoriesRef.current = localMerged;
+        setProductCategories(localMerged);
+      }
+      return;
+    }
+
+    setIsCategoriesLoading(true);
+    try {
+      const results = await Promise.all(storeIds.map((sid) => fetchStoreProductCategoriesFromDb(sid)));
+      const dbCategories: ProductCategory[] = [];
+      for (const res of results) {
+        if (!res.error && res.data) {
+          dbCategories.push(...res.data);
+        }
+      }
+      const merged = mergeCategoriesFromSources(dbCategories, subscribedWebsitesRef.current, storeIds);
+      productCategoriesRef.current = merged;
+      setProductCategories(merged);
+    } finally {
+      setIsCategoriesLoading(false);
+    }
+  }, [activeStore.id, mergeCategoriesFromSources]);
+
+  const addProductCategory = async (input: {
+    storeId?: string;
+    websiteId?: string;
+    name: string;
+    slug?: string;
+    description?: string;
+    imageUrl?: string;
+    sortOrder?: number;
+    isActive?: boolean;
+  }): Promise<{ category: ProductCategory | null; error?: string }> => {
+    let targetStoreId = (input.storeId || '').trim();
+    if (isSupabaseConfigured && userRef.current?.id) {
+      if (!UUID_REGEX.test(targetStoreId)) {
+        const resolved = await resolveMerchantStoreForAction(onboardingRef.current.businessName, {
+          allowAutoProvision: true,
+        });
+        targetStoreId = resolved.storeId || (UUID_REGEX.test(activeStore.id) ? activeStore.id : '');
+      }
+      if (!UUID_REGEX.test(targetStoreId)) {
+        const errMsg = 'Store workspace is still initializing. Please try again.';
+        showToast(errMsg, 'error');
+        return { category: null, error: errMsg };
+      }
+    } else if (!targetStoreId) {
+      targetStoreId = activeStore.id || 'store-1';
+    }
+
+    const storeCategories = productCategoriesRef.current.filter(
+      (c) => !c.storeId || c.storeId === targetStoreId
+    );
+    const hasManualSlug = typeof input.slug === 'string' && input.slug.trim().length > 0;
+    const desiredSlug = hasManualSlug
+      ? input.slug!
+      : ensureUniqueCategorySlug(input.name, storeCategories, { storeId: targetStoreId });
+
+    const validation = validateProductCategoryInput(
+      {
+        name: input.name,
+        slug: desiredSlug,
+        description: input.description,
+        imageUrl: input.imageUrl,
+        sortOrder:
+          input.sortOrder !== undefined
+            ? input.sortOrder
+            : storeCategories.reduce((max, c) => Math.max(max, c.sortOrder || 0), -1) + 1,
+      },
+      storeCategories,
+      { storeId: targetStoreId }
+    );
+
+    if (!validation.valid) {
+      showToast(validation.error || 'Invalid category details', 'error');
+      return { category: null, error: validation.error };
+    }
+
+    const nowIso = new Date().toISOString();
+    let createdCategory: ProductCategory | null = null;
+
+    if (isSupabaseConfigured && supabase && userRef.current?.id && UUID_REGEX.test(targetStoreId)) {
+      const res = await createProductCategoryInDb(targetStoreId, {
+        websiteId: input.websiteId,
+        name: validation.normalized.name,
+        slug: validation.normalized.slug,
+        description: validation.normalized.description,
+        imageUrl: validation.normalized.imageUrl,
+        sortOrder: validation.normalized.sortOrder,
+        isActive: input.isActive !== false,
+      });
+
+      if (res.error) {
+        const errMsg = res.error.message || 'Failed to create category';
+        showToast(errMsg, 'error');
+        return { category: null, error: errMsg };
+      }
+
+      if (res.data) {
+        createdCategory = res.data;
+      } else if (res.tableUnavailable) {
+        createdCategory = {
+          id:
+            typeof crypto !== 'undefined' && crypto.randomUUID
+              ? crypto.randomUUID()
+              : `cat-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          storeId: targetStoreId,
+          ...(input.websiteId ? { websiteId: input.websiteId } : {}),
+          name: validation.normalized.name,
+          slug: validation.normalized.slug,
+          description: validation.normalized.description,
+          ...(validation.normalized.imageUrl ? { imageUrl: validation.normalized.imageUrl } : {}),
+          sortOrder: validation.normalized.sortOrder,
+          isActive: input.isActive !== false,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+      }
+    } else {
+      createdCategory = {
+        id:
+          typeof crypto !== 'undefined' && crypto.randomUUID
+            ? crypto.randomUUID()
+            : `cat-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        storeId: targetStoreId,
+        ...(input.websiteId ? { websiteId: input.websiteId } : {}),
+        name: validation.normalized.name,
+        slug: validation.normalized.slug,
+        description: validation.normalized.description,
+        ...(validation.normalized.imageUrl ? { imageUrl: validation.normalized.imageUrl } : {}),
+        sortOrder: validation.normalized.sortOrder,
+        isActive: input.isActive !== false,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+    }
+
+    if (!createdCategory) {
+      return { category: null, error: 'Failed to create category' };
+    }
+
+    const nextCategories = sortProductCategories([
+      ...productCategoriesRef.current.filter((c) => c.id !== createdCategory!.id),
+      createdCategory,
+    ]);
+    productCategoriesRef.current = nextCategories;
+    setProductCategories(nextCategories);
+
+    await persistStoreCategoriesToWebsites(targetStoreId, nextCategories);
+    showToast(`Category "${createdCategory.name}" created`, 'success');
+    return { category: createdCategory };
+  };
+
+  const updateProductCategory = async (
+    id: string,
+    updates: Partial<{
+      name: string;
+      slug: string;
+      description: string;
+      imageUrl?: string;
+      sortOrder: number;
+      isActive: boolean;
+      websiteId?: string;
+    }>
+  ): Promise<{ category: ProductCategory | null; error?: string }> => {
+    const existing = productCategoriesRef.current.find((c) => c.id === id);
+    if (!existing) {
+      const errMsg = 'Category not found.';
+      showToast(errMsg, 'error');
+      return { category: null, error: errMsg };
+    }
+
+    const targetStoreId = existing.storeId || activeStore.id;
+    const siblingCategories = productCategoriesRef.current.filter(
+      (c) => !c.storeId || c.storeId === targetStoreId
+    );
+    const nextName = updates.name !== undefined ? updates.name : existing.name;
+    const nextSlug = updates.slug !== undefined ? updates.slug : existing.slug;
+    const nextDescription =
+      updates.description !== undefined ? updates.description : existing.description;
+    const nextImageUrl = 'imageUrl' in updates ? updates.imageUrl : existing.imageUrl;
+    const nextSortOrder =
+      updates.sortOrder !== undefined ? updates.sortOrder : existing.sortOrder;
+    const nextIsActive = updates.isActive !== undefined ? updates.isActive : existing.isActive;
+
+    const validation = validateProductCategoryInput(
+      {
+        name: nextName,
+        slug: nextSlug,
+        description: nextDescription,
+        imageUrl: nextImageUrl,
+        sortOrder: nextSortOrder,
+      },
+      siblingCategories,
+      { storeId: targetStoreId, excludeCategoryId: id }
+    );
+
+    if (!validation.valid) {
+      showToast(validation.error || 'Invalid category details', 'error');
+      return { category: null, error: validation.error };
+    }
+
+    const nowIso = new Date().toISOString();
+    let updatedCategory: ProductCategory = {
+      ...existing,
+      name: validation.normalized.name,
+      slug: validation.normalized.slug,
+      description: validation.normalized.description,
+      imageUrl: validation.normalized.imageUrl,
+      sortOrder: validation.normalized.sortOrder,
+      isActive: nextIsActive,
+      ...('websiteId' in updates ? { websiteId: updates.websiteId } : {}),
+      updatedAt: nowIso,
+    };
+
+    if (isSupabaseConfigured && supabase && userRef.current?.id && UUID_REGEX.test(id) && UUID_REGEX.test(targetStoreId)) {
+      const res = await updateProductCategoryInDb(id, targetStoreId, {
+        name: validation.normalized.name,
+        slug: validation.normalized.slug,
+        description: validation.normalized.description,
+        imageUrl: validation.normalized.imageUrl,
+        sortOrder: validation.normalized.sortOrder,
+        isActive: nextIsActive,
+        ...('websiteId' in updates ? { websiteId: updates.websiteId } : {}),
+      });
+      if (res.error) {
+        const errMsg = res.error.message || 'Failed to update category';
+        showToast(errMsg, 'error');
+        return { category: null, error: errMsg };
+      }
+      if (res.data) {
+        updatedCategory = res.data;
+      }
+    }
+
+    const nextCategories = sortProductCategories(
+      productCategoriesRef.current.map((c) => (c.id === id ? updatedCategory : c))
+    );
+    productCategoriesRef.current = nextCategories;
+    setProductCategories(nextCategories);
+
+    // Keep linked products' category label synced if category name changed
+    const renamed = existing.name.trim() !== updatedCategory.name.trim();
+    if (renamed) {
+      const prevNameLower = existing.name.trim().toLowerCase();
+      setProducts((prev) =>
+        prev.map((p) => {
+          const matched =
+            p.categoryId === id ||
+            (!p.categoryId && (p.category || '').trim().toLowerCase() === prevNameLower);
+          return matched ? { ...p, categoryId: id, category: updatedCategory.name } : p;
+        })
+      );
+      if (isSupabaseConfigured && supabase && userRef.current?.id && UUID_REGEX.test(targetStoreId)) {
+        const affectedProds = productsRef.current.filter(
+          (p) =>
+            p.categoryId === id ||
+            (!p.categoryId && (p.category || '').trim().toLowerCase() === prevNameLower)
+        );
+        await Promise.all(
+          affectedProds
+            .filter((p) => UUID_REGEX.test(p.id))
+            .map((p) =>
+              updateProductInDb(
+                p.id,
+                { categoryId: id, category: updatedCategory.name },
+                p.storeId || targetStoreId
+              )
+            )
+        );
+      }
+    }
+
+    await persistStoreCategoriesToWebsites(targetStoreId, nextCategories, {
+      renamedFrom: existing,
+      updatedCategory,
+    });
+    showToast(`Updated category "${updatedCategory.name}"`, 'success');
+    return { category: updatedCategory };
+  };
+
+  const deleteProductCategory = async (
+    id: string
+  ): Promise<{ success: boolean; detachedCount: number; error?: string }> => {
+    const existing = productCategoriesRef.current.find((c) => c.id === id);
+    if (!existing) {
+      const errMsg = 'Category not found.';
+      showToast(errMsg, 'error');
+      return { success: false, detachedCount: 0, error: errMsg };
+    }
+
+    const targetStoreId = existing.storeId || activeStore.id;
+    const { updatedProducts, affectedProductIds } = detachDeletedCategoryFromProducts(
+      productsRef.current,
+      existing,
+      UNCATEGORIZED_LABEL
+    );
+
+    if (isSupabaseConfigured && supabase && userRef.current?.id && UUID_REGEX.test(targetStoreId)) {
+      const res = await deleteProductCategoryInDb(id, targetStoreId);
+      if (res.error) {
+        const errMsg = res.error.message || 'Failed to delete category';
+        showToast(errMsg, 'error');
+        return { success: false, detachedCount: 0, error: errMsg };
+      }
+
+      if (affectedProductIds.length > 0) {
+        await Promise.all(
+          affectedProductIds
+            .filter((pid) => UUID_REGEX.test(pid))
+            .map((pid) => {
+              const prod = productsRef.current.find((p) => p.id === pid);
+              return updateProductInDb(
+                pid,
+                { categoryId: undefined, category: UNCATEGORIZED_LABEL },
+                prod?.storeId || targetStoreId
+              );
+            })
+        );
+      }
+    }
+
+    if (affectedProductIds.length > 0) {
+      productsRef.current = updatedProducts;
+      setProducts(updatedProducts);
+    }
+
+    const nextCategories = sortProductCategories(
+      productCategoriesRef.current.filter((c) => c.id !== id)
+    );
+    productCategoriesRef.current = nextCategories;
+    setProductCategories(nextCategories);
+
+    await persistStoreCategoriesToWebsites(targetStoreId, nextCategories, {
+      deletedCategory: existing,
+    });
+
+    const msg =
+      affectedProductIds.length > 0
+        ? `Deleted category "${existing.name}". ${affectedProductIds.length} product(s) moved to ${UNCATEGORIZED_LABEL}.`
+        : `Deleted category "${existing.name}".`;
+    showToast(msg, 'info');
+    return { success: true, detachedCount: affectedProductIds.length };
   };
 
   const publishProductToWebsite = async (
@@ -3427,7 +4028,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const uploadWebsiteAsset = async (params: {
     file: File;
-    folder: 'logos' | 'heroes' | 'banners' | 'products' | 'sections' | 'blog';
+    folder: 'logos' | 'heroes' | 'banners' | 'products' | 'categories' | 'sections' | 'blog';
     websiteId?: string;
   }): Promise<{ publicUrl: string | null; error: Error | null }> => {
     const res = await uploadWebsiteAssetToStorage({
@@ -6839,8 +7440,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ? activeStore.id
         : storeIdsSnapshot[0];
 
-      const [prodResults, ordRes, custRes, invRes, teamRes] = await Promise.all([
+      setIsCategoriesLoading(true);
+      const [prodResults, catResults, ordRes, custRes, invRes, teamRes] = await Promise.all([
         Promise.all(storeIdsSnapshot.map((sid) => fetchStoreProductsFromDb(sid))),
+        Promise.all(storeIdsSnapshot.map((sid) => fetchStoreProductCategoriesFromDb(sid))),
         fetchOrdersForStoresFromDb(storeIdsSnapshot),
         fetchCustomersForStoresFromDb(storeIdsSnapshot),
         fetchInventoryMovementsForStoresFromDb(storeIdsSnapshot),
@@ -6848,6 +7451,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       ]);
       if (cancelled) return;
       setIsOrdersLoading(false);
+      setIsCategoriesLoading(false);
+
+      const dbCats: ProductCategory[] = [];
+      for (const cr of catResults) {
+        if (!cr.error && cr.data) {
+          dbCats.push(...cr.data);
+        }
+      }
+      const mergedCategories = mergeCategoriesFromSources(
+        dbCats,
+        subscribedWebsitesRef.current,
+        storeIdsSnapshot
+      );
+      productCategoriesRef.current = mergedCategories;
+      setProductCategories(mergedCategories);
 
       const mergedProdMap = new Map<string, Product>();
       for (const pr of prodResults) {
@@ -6881,13 +7499,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user?.id, activeStore.id, merchantStoreIdsKey, sessionScope, applyIncomingOrdersAndDetectNew]);
 
-  // Keep local product metadata merged whenever website catalog metadata refreshes
+  // Keep local product & category metadata merged whenever website catalog metadata refreshes
   useEffect(() => {
     if (!isSupabaseConfigured || subscribedWebsites.length === 0) return;
     setProducts((prev) =>
       prev.length > 0 ? mergeStoreProductsWithWebsites(prev, subscribedWebsites) : prev
     );
-  }, [subscribedWebsites]);
+    setProductCategories((prev) =>
+      mergeCategoriesFromSources(prev, subscribedWebsites, merchantStoreIds)
+    );
+  }, [subscribedWebsites, merchantStoreIds, mergeCategoriesFromSources]);
 
   // Multi-store Realtime order listener + resilient adaptive polling fallback + focus/visibility re-sync
   useEffect(() => {
@@ -7111,6 +7732,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         updateOnboarding,
         completeOnboarding,
         products,
+        productCategories,
+        isCategoriesLoading,
+        refreshProductCategories,
+        addProductCategory,
+        updateProductCategory,
+        deleteProductCategory,
         productSyncStatusMap,
         retryProductWebsiteSync,
         addProduct,

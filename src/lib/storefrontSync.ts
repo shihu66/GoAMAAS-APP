@@ -4,6 +4,7 @@ import {
   OrderItemMetadata,
   Product,
   ProductCatalogMetaEntry,
+  ProductCategory,
   PublicBusinessWorkspaceConfig,
   SubscribedWebsite,
   WebsiteBlogConfig,
@@ -13,6 +14,7 @@ import {
   WebsiteSectionConfig,
   WebsiteThemeSettings,
 } from '../types';
+import { sanitizeCategoriesForTenant } from './productCategories';
 import { sanitizePublicBusinessWorkspace } from '../data/businessCapabilities';
 import {
   isValidCustomerPaymentReference,
@@ -120,6 +122,7 @@ export interface PublicStorefrontMetaEnvelope {
   blogPosts?: SubscribedWebsite['blogPosts'];
   checkoutSettings?: MerchantCheckoutSettings;
   businessWorkspace?: PublicBusinessWorkspaceConfig;
+  productCategories?: ProductCategory[];
 }
 
 export function sanitizeSocialLinksObject(raw: unknown): SubscribedWebsite['socialLinks'] {
@@ -170,6 +173,14 @@ export function embedPublicStorefrontMetaInConfig(
   const resolvedBusinessWorkspace = sanitizePublicBusinessWorkspace(
     rawConfig.businessWorkspace ?? existingMeta?.businessWorkspace
   );
+  const rawCategoriesSource = Array.isArray(rawConfig.productCategories)
+    ? rawConfig.productCategories
+    : Array.isArray(existingMeta?.productCategories)
+    ? existingMeta.productCategories
+    : undefined;
+  const resolvedProductCategories = Array.isArray(rawCategoriesSource)
+    ? sanitizeCategoriesForTenant(rawCategoriesSource)
+    : undefined;
 
   const rawThemeSettings =
     rawConfig.themeSettings &&
@@ -209,6 +220,9 @@ export function embedPublicStorefrontMetaInConfig(
     ...(resolvedMetaBlogPosts !== undefined ? { blogPosts: resolvedMetaBlogPosts } : {}),
     ...(resolvedCheckoutSettings ? { checkoutSettings: resolvedCheckoutSettings } : {}),
     ...(resolvedBusinessWorkspace ? { businessWorkspace: resolvedBusinessWorkspace } : {}),
+    ...(resolvedProductCategories !== undefined
+      ? { productCategories: resolvedProductCategories }
+      : {}),
   };
 
   return {
@@ -224,6 +238,9 @@ export function embedPublicStorefrontMetaInConfig(
       : {}),
     ...(rawConfig.businessWorkspace !== undefined && resolvedBusinessWorkspace
       ? { businessWorkspace: resolvedBusinessWorkspace }
+      : {}),
+    ...(rawConfig.productCategories !== undefined && resolvedProductCategories !== undefined
+      ? { productCategories: resolvedProductCategories }
       : {}),
     socialLinks: {
       ...cleanSocials,
@@ -253,6 +270,7 @@ export function extractPublicStorefrontMeta(raw: Record<string, any> | null | un
   blogPosts?: SubscribedWebsite['blogPosts'];
   checkoutSettings?: MerchantCheckoutSettings;
   businessWorkspace?: PublicBusinessWorkspaceConfig;
+  productCategories?: ProductCategory[];
 } {
   const src = raw && typeof raw === 'object' ? raw : {};
   const cfg = src.config && typeof src.config === 'object' ? src.config : {};
@@ -336,6 +354,16 @@ export function extractPublicStorefrontMeta(raw: Record<string, any> | null | un
   const businessWorkspace = sanitizePublicBusinessWorkspace(
     src.businessWorkspace || cfg.businessWorkspace || metaRaw.businessWorkspace
   );
+  const rawCategories = Array.isArray(src.productCategories)
+    ? src.productCategories
+    : Array.isArray(cfg.productCategories)
+    ? cfg.productCategories
+    : Array.isArray(metaRaw.productCategories)
+    ? metaRaw.productCategories
+    : undefined;
+  const productCategories = Array.isArray(rawCategories)
+    ? sanitizeCategoriesForTenant(rawCategories)
+    : undefined;
 
   return {
     socialLinks: sanitizeSocialLinksObject(rawSocials),
@@ -358,6 +386,7 @@ export function extractPublicStorefrontMeta(raw: Record<string, any> | null | un
     blogPosts: blogPosts.filter((p: any) => p && String(p.status || '').trim().toLowerCase() === 'published'),
     ...(checkoutSettings ? { checkoutSettings } : {}),
     ...(businessWorkspace ? { businessWorkspace } : {}),
+    ...(productCategories !== undefined ? { productCategories } : {}),
   };
 }
 
@@ -435,6 +464,19 @@ export function mapResolvedPublicWebsitePayload(data: Record<string, any>): Subs
       data.config?.items ||
       []
     ).filter((item: any) => item && item.isVisible !== false),
+    ...(Array.isArray(data.productCategories) ||
+    Array.isArray(storefrontMeta.productCategories)
+      ? {
+          productCategories: sanitizeCategoriesForTenant(
+            data.productCategories ?? storefrontMeta.productCategories ?? [],
+            {
+              storeId: data.storeId || data.store_id || undefined,
+              websiteId: data.id || undefined,
+              activeOnly: true,
+            }
+          ),
+        }
+      : {}),
     whatsappNumber: data.whatsappNumber ?? data.config?.whatsappNumber ?? data.phone ?? '',
     socialLinks: storefrontMeta.socialLinks,
     customLinks: storefrontMeta.customLinks || [],
@@ -495,11 +537,15 @@ export function getEffectiveProductUnitPrice(product: {
 
 export function buildWebsiteProductItemFromProduct(
   product: Product,
-  sortOrderOverride?: number
+  sortOrderOverride?: number,
+  categoryMatch?: { id?: string; name?: string; slug?: string } | null
 ): WebsiteProductItem {
   const { unitPrice, hasDiscount, originalPrice } = getEffectiveProductUnitPrice(product);
   const cleanStock = Math.max(0, Math.trunc(Number(product.stock) || 0));
   const inStock = product.status === 'active' && cleanStock > 0;
+  const resolvedCategoryId = (categoryMatch?.id ?? product.categoryId ?? '').trim() || undefined;
+  const resolvedCategoryName = (categoryMatch?.name ?? product.category ?? '').trim() || undefined;
+  const resolvedCategorySlug = (categoryMatch?.slug ?? '').trim() || undefined;
 
   return {
     id: product.id,
@@ -512,7 +558,9 @@ export function buildWebsiteProductItemFromProduct(
     originalPrice: hasDiscount && originalPrice ? `৳${originalPrice.toLocaleString()}` : undefined,
     description: (product.description || '').trim(),
     imageUrl: (product.image || '').trim() || undefined,
-    category: (product.category || '').trim() || undefined,
+    ...(resolvedCategoryId ? { categoryId: resolvedCategoryId } : {}),
+    category: resolvedCategoryName,
+    ...(resolvedCategorySlug ? { categorySlug: resolvedCategorySlug } : {}),
     stock: cleanStock,
     inStock,
     isVisible: product.isVisible !== false && product.status !== 'archived',
@@ -525,14 +573,18 @@ export function buildWebsiteProductItemFromProduct(
 export function upsertProductIntoWebsiteCatalog(
   existingItems: WebsiteProductItem[],
   product: Product,
-  options?: { visible?: boolean }
+  options?: { visible?: boolean; categoryMatch?: { id?: string; name?: string; slug?: string } | null }
 ): WebsiteProductItem[] {
   const targetVisible = options?.visible ?? (product.isVisible !== false && product.status === 'active');
   const normalizedProduct: Product = {
     ...product,
     isVisible: targetVisible,
   };
-  const nextEntry = buildWebsiteProductItemFromProduct(normalizedProduct);
+  const nextEntry = buildWebsiteProductItemFromProduct(
+    normalizedProduct,
+    undefined,
+    options?.categoryMatch
+  );
   const cleanSku = (product.sku || '').trim().toLowerCase();
 
   let matched = false;
@@ -616,6 +668,8 @@ export function mergeStoreProductsWithWebsites(
     let resolvedIsVisible = prod.isVisible;
     let resolvedSortOrder = prod.sortOrder;
     let resolvedIsFeatured = prod.isFeatured;
+    let resolvedCategoryId = prod.categoryId;
+    let resolvedCategory = prod.category;
 
     for (const site of websites) {
       const metaMap = site.productCatalogMeta || {};
@@ -639,6 +693,13 @@ export function mergeStoreProductsWithWebsites(
         if (resolvedDiscountPrice === undefined) {
           resolvedDiscountPrice =
             metaEntry?.discountPrice ?? publishedMatch?.discountPrice ?? undefined;
+        }
+        if (resolvedCategoryId === undefined) {
+          resolvedCategoryId =
+            metaEntry?.categoryId ?? publishedMatch?.categoryId ?? undefined;
+        }
+        if ((!resolvedCategory || resolvedCategory === 'General') && (metaEntry?.category || publishedMatch?.category)) {
+          resolvedCategory = metaEntry?.category || publishedMatch?.category || resolvedCategory;
         }
         if (resolvedIsVisible === undefined || prod.websiteId === undefined) {
           if (publishedMatch && publishedMatch.isVisible !== false) {
@@ -668,6 +729,8 @@ export function mergeStoreProductsWithWebsites(
       websiteId: resolvedWebsiteId,
       image: resolvedImage,
       discountPrice: resolvedDiscountPrice,
+      ...(resolvedCategoryId ? { categoryId: resolvedCategoryId } : {}),
+      category: resolvedCategory,
       isVisible: resolvedIsVisible ?? false,
       sortOrder: resolvedSortOrder,
       isFeatured: resolvedIsFeatured ?? false,
@@ -728,6 +791,8 @@ export function computeProductWebsiteSyncState(
     publishedItem.name.trim() !== product.name.trim() ||
     (publishedItem.description || '').trim() !== (product.description || '').trim() ||
     (publishedItem.imageUrl || '') !== (product.image || '') ||
+    (publishedItem.category || '') !== (product.category || '') ||
+    (publishedItem.categoryId || '') !== (product.categoryId || '') ||
     (publishedItem.stock !== undefined && publishedItem.stock !== product.stock);
 
   if (priceDrifted || contentDrifted || targetSite.deploymentStatus !== 'live') {

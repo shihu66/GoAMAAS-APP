@@ -1207,11 +1207,18 @@ export default async function handler(req: RequestWithQuery, res: ServerResponse
 
                 // Fetch strictly active public-safe columns from products table (never cost_price or drafts)
                 let dbProdById = new Map<string, any>();
+                let dbCategories: any[] = [];
                 if (uuidRe.test(resolvedStoreId)) {
                   let prodResp = await fetch(
-                    `${supabaseUrl}/rest/v1/products?store_id=eq.${encodeURIComponent(resolvedStoreId)}&status=eq.active&select=id,name,sku,category,price,stock,status,description,image_url,is_visible,sort_order`,
+                    `${supabaseUrl}/rest/v1/products?store_id=eq.${encodeURIComponent(resolvedStoreId)}&status=eq.active&select=id,name,sku,category,category_id,price,stock,status,description,image_url,is_visible,sort_order`,
                     { method: 'GET', headers: adminHeaders }
                   );
+                  if (!prodResp.ok) {
+                    prodResp = await fetch(
+                      `${supabaseUrl}/rest/v1/products?store_id=eq.${encodeURIComponent(resolvedStoreId)}&status=eq.active&select=id,name,sku,category,price,stock,status,description,image_url,is_visible,sort_order`,
+                      { method: 'GET', headers: adminHeaders }
+                    );
+                  }
                   if (!prodResp.ok) {
                     prodResp = await fetch(
                       `${supabaseUrl}/rest/v1/products?store_id=eq.${encodeURIComponent(resolvedStoreId)}&status=eq.active&select=id,name,sku,category,price,stock,status,description`,
@@ -1224,7 +1231,89 @@ export default async function handler(req: RequestWithQuery, res: ServerResponse
                       if (p?.id) dbProdById.set(String(p.id), p);
                     }
                   }
+
+                  try {
+                    const catResp = await fetch(
+                      `${supabaseUrl}/rest/v1/product_categories?store_id=eq.${encodeURIComponent(resolvedStoreId)}&is_active=eq.true&order=sort_order.asc,name.asc&select=id,store_id,website_id,name,slug,description,image_url,sort_order,is_active,created_at,updated_at`,
+                      { method: 'GET', headers: adminHeaders }
+                    );
+                    if (catResp.ok) {
+                      const rawDbCats = await catResp.json();
+                      if (Array.isArray(rawDbCats)) {
+                        dbCategories = rawDbCats;
+                      }
+                    }
+                  } catch {
+                    // Optional additive table prior to SQL migration
+                  }
                 }
+
+                const configCategoriesRaw = Array.isArray(rowConfig.productCategories)
+                  ? rowConfig.productCategories
+                  : Array.isArray(rowConfig.socialLinks?.__storefrontMeta?.productCategories)
+                  ? rowConfig.socialLinks.__storefrontMeta.productCategories
+                  : Array.isArray(hydratedSite.productCategories)
+                  ? hydratedSite.productCategories
+                  : [];
+
+                const normalizedActiveCategories: any[] = [];
+                const seenCatIds = new Set<string>();
+                const seenCatSlugs = new Set<string>();
+                for (const rawCat of [...dbCategories, ...configCategoriesRaw]) {
+                  if (!rawCat || typeof rawCat !== 'object') continue;
+                  const catId = String(rawCat.id || '').trim();
+                  const catName = String(rawCat.name || '').trim();
+                  const catSlug = String(rawCat.slug || '').trim().toLowerCase();
+                  if (!catId || !catName || !catSlug) continue;
+                  const isActive =
+                    rawCat.isActive !== undefined
+                      ? rawCat.isActive !== false
+                      : rawCat.is_active !== false;
+                  if (!isActive) continue;
+                  const catStoreId = String(rawCat.storeId ?? rawCat.store_id ?? '').trim();
+                  if (uuidRe.test(resolvedStoreId) && catStoreId && catStoreId !== resolvedStoreId) {
+                    continue;
+                  }
+                  const catWebsiteId = String(rawCat.websiteId ?? rawCat.website_id ?? '').trim();
+                  if (uuidRe.test(resolvedWebsiteId) && catWebsiteId && catWebsiteId !== resolvedWebsiteId) {
+                    continue;
+                  }
+                  if (seenCatIds.has(catId) || seenCatSlugs.has(catSlug)) continue;
+                  seenCatIds.add(catId);
+                  seenCatSlugs.add(catSlug);
+                  const rawImg = String(rawCat.imageUrl ?? rawCat.image_url ?? '').trim();
+                  const safeImg =
+                    rawImg && !/^javascript:/i.test(rawImg) && !/^data:image\/svg/i.test(rawImg) && !/\.svgz?([?#]|$)/i.test(rawImg)
+                      ? rawImg
+                      : undefined;
+                  normalizedActiveCategories.push({
+                    id: catId,
+                    storeId: catStoreId || resolvedStoreId || '',
+                    ...(catWebsiteId ? { websiteId: catWebsiteId } : {}),
+                    name: catName,
+                    slug: catSlug,
+                    description: typeof rawCat.description === 'string' ? rawCat.description : '',
+                    ...(safeImg ? { imageUrl: safeImg } : {}),
+                    sortOrder:
+                      typeof rawCat.sortOrder === 'number'
+                        ? rawCat.sortOrder
+                        : typeof rawCat.sort_order === 'number'
+                        ? rawCat.sort_order
+                        : 0,
+                    isActive: true,
+                    createdAt: String(rawCat.createdAt ?? rawCat.created_at ?? new Date().toISOString()),
+                    updatedAt: String(rawCat.updatedAt ?? rawCat.updated_at ?? new Date().toISOString()),
+                  });
+                }
+                normalizedActiveCategories.sort(
+                  (a, b) => (a.sortOrder - b.sortOrder) || a.name.localeCompare(b.name)
+                );
+                const categoryById = new Map<string, any>(
+                  normalizedActiveCategories.map((c) => [c.id, c])
+                );
+                const categoryByName = new Map<string, any>(
+                  normalizedActiveCategories.map((c) => [c.name.toLowerCase(), c])
+                );
 
                 const enrichedItems = (configCatalog || [])
                   .filter((item: any) => {
@@ -1268,6 +1357,18 @@ export default async function handler(req: RequestWithQuery, res: ServerResponse
                         : undefined;
                     const effectivePrice = validDiscount !== undefined ? validDiscount : basePrice;
 
+                    const rawCategoryId = String(
+                      liveProd?.category_id ?? metaEntry.categoryId ?? item.categoryId ?? ''
+                    ).trim();
+                    const rawCategoryName = String(
+                      liveProd?.category ?? metaEntry.category ?? item.category ?? ''
+                    ).trim();
+                    const matchedCategory =
+                      (rawCategoryId ? categoryById.get(rawCategoryId) : undefined) ||
+                      (!rawCategoryId && rawCategoryName
+                        ? categoryByName.get(rawCategoryName.toLowerCase())
+                        : undefined);
+
                     return {
                       id: item.id,
                       productId: item.productId || liveProd?.id || item.id,
@@ -1286,7 +1387,16 @@ export default async function handler(req: RequestWithQuery, res: ServerResponse
                         : {}),
                       description: liveProd?.description ?? item.description ?? '',
                       imageUrl: item.imageUrl || metaEntry.imageUrl || liveProd?.image_url || undefined,
-                      category: liveProd?.category || item.category || undefined,
+                      ...(matchedCategory
+                        ? {
+                            categoryId: matchedCategory.id,
+                            category: matchedCategory.name,
+                            categorySlug: matchedCategory.slug,
+                          }
+                        : {
+                            ...(rawCategoryId ? { categoryId: rawCategoryId } : {}),
+                            category: rawCategoryName || undefined,
+                          }),
                       stock: liveStock,
                       inStock: liveStock !== undefined ? liveStock > 0 : item.inStock ?? true,
                       isVisible: true,
@@ -1298,6 +1408,20 @@ export default async function handler(req: RequestWithQuery, res: ServerResponse
                     };
                   })
                   .sort((a: any, b: any) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
+
+                // Strictly return ONLY active, non-empty categories belonging to this website/store
+                const nonEmptyCategoryIds = new Set<string>();
+                for (const prod of enrichedItems) {
+                  if (prod.categoryId && categoryById.has(prod.categoryId)) {
+                    nonEmptyCategoryIds.add(prod.categoryId);
+                  } else if (prod.category) {
+                    const matched = categoryByName.get(String(prod.category).toLowerCase());
+                    if (matched) nonEmptyCategoryIds.add(matched.id);
+                  }
+                }
+                const publicProductCategories = normalizedActiveCategories.filter((c) =>
+                  nonEmptyCategoryIds.has(c.id)
+                );
 
                 let liveBlogPosts: any[] = Array.isArray(rowConfig.blogPosts)
                   ? rowConfig.blogPosts.filter((p: any) => p && isPublishedStatus(p.status))
@@ -1451,6 +1575,7 @@ export default async function handler(req: RequestWithQuery, res: ServerResponse
                   ...(Array.isArray(rowConfig.sections) ? { sections: rowConfig.sections } : {}),
                   ...(resolvedThemeSettings ? { themeSettings: resolvedThemeSettings } : {}),
                   servicesOrProducts: enrichedItems,
+                  productCategories: publicProductCategories,
                   blogConfig: effectiveBlogConfig,
                   blogPosts: liveBlogPosts,
                   ...(resolvedCheckoutSettings ? { checkoutSettings: resolvedCheckoutSettings } : {}),
@@ -1513,8 +1638,23 @@ export default async function handler(req: RequestWithQuery, res: ServerResponse
             }
           }
 
+          const rpcItems = Array.isArray(hydratedSite.servicesOrProducts)
+            ? hydratedSite.servicesOrProducts.filter((it: any) => it && it.isVisible !== false)
+            : [];
+          const rpcCats = Array.isArray(hydratedSite.productCategories)
+            ? hydratedSite.productCategories.filter((c: any) => {
+                if (!c || c.isActive === false) return false;
+                const matchesItem = rpcItems.some(
+                  (it: any) =>
+                    (it.categoryId && it.categoryId === c.id) ||
+                    (!it.categoryId && it.category && String(it.category).toLowerCase() === String(c.name || '').toLowerCase())
+                );
+                return matchesItem;
+              })
+            : [];
           hydratedSite = {
             ...hydratedSite,
+            productCategories: rpcCats,
             blogPosts: liveBlogPosts,
             blogConfig: resolveEffectiveBlogConfigApi(
               [rawInitialBlogConfig],
@@ -1525,8 +1665,22 @@ export default async function handler(req: RequestWithQuery, res: ServerResponse
           const safeInitialPosts = Array.isArray(hydratedSite.blogPosts)
             ? hydratedSite.blogPosts.filter((p: any) => p && isPublishedStatus(p.status))
             : [];
+          const rpcItems = Array.isArray(hydratedSite.servicesOrProducts)
+            ? hydratedSite.servicesOrProducts.filter((it: any) => it && it.isVisible !== false)
+            : [];
+          const rpcCats = Array.isArray(hydratedSite.productCategories)
+            ? hydratedSite.productCategories.filter((c: any) => {
+                if (!c || c.isActive === false) return false;
+                return rpcItems.some(
+                  (it: any) =>
+                    (it.categoryId && it.categoryId === c.id) ||
+                    (!it.categoryId && it.category && String(it.category).toLowerCase() === String(c.name || '').toLowerCase())
+                );
+              })
+            : [];
           hydratedSite = {
             ...hydratedSite,
+            productCategories: rpcCats,
             blogPosts: safeInitialPosts,
           };
         }

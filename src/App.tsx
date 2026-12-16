@@ -41,6 +41,7 @@ import { OnboardingFlow } from './pages/onboarding/OnboardingFlow';
 // Dashboard Pages
 import { DashboardOverviewPage } from './pages/dashboard/DashboardOverviewPage';
 import { ProductsPage } from './pages/dashboard/ProductsPage';
+import { ProductCategoriesPage } from './pages/dashboard/ProductCategoriesPage';
 import { OrdersPage } from './pages/dashboard/OrdersPage';
 import { CustomersPage } from './pages/dashboard/CustomersPage';
 import { InventoryPage } from './pages/dashboard/InventoryPage';
@@ -136,12 +137,15 @@ export default function App() {
 
           {/* Multi-Tenant Public Website Routes */}
           <Route path="/s/:subdomain" element={<PublicTenantWebsitePage />} />
+          <Route path="/s/:subdomain/category/:categorySlug" element={<PublicTenantWebsitePage />} />
           <Route path="/s/:subdomain/blog" element={<PublicTenantWebsitePage />} />
           <Route path="/s/:subdomain/blog/:slug" element={<PublicTenantWebsitePage />} />
           <Route path="/sites/:subdomain" element={<PublicTenantWebsitePage />} />
+          <Route path="/sites/:subdomain/category/:categorySlug" element={<PublicTenantWebsitePage />} />
           <Route path="/sites/:subdomain/blog" element={<PublicTenantWebsitePage />} />
           <Route path="/sites/:subdomain/blog/:slug" element={<PublicTenantWebsitePage />} />
           <Route path="/site/:subdomain" element={<PublicTenantWebsitePage />} />
+          <Route path="/site/:subdomain/category/:categorySlug" element={<PublicTenantWebsitePage />} />
           <Route path="/site/:subdomain/blog" element={<PublicTenantWebsitePage />} />
           <Route path="/site/:subdomain/blog/:slug" element={<PublicTenantWebsitePage />} />
 
@@ -173,6 +177,8 @@ export default function App() {
           >
             <Route index element={<DashboardOverviewPage />} />
             <Route path="products" element={<ProductsPage />} />
+            <Route path="categories" element={<ProductCategoriesPage />} />
+            <Route path="product-categories" element={<ProductCategoriesPage />} />
             <Route path="orders" element={<OrdersPage />} />
             <Route path="customers" element={<CustomersPage />} />
             <Route path="inventory" element={<InventoryPage />} />

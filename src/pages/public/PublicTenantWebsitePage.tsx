@@ -70,8 +70,8 @@ export const PublicTenantWebsitePage: React.FC = () => {
     return isCustomDomainHost(host) ? host : null;
   })();
 
-  // Determine base path prefix and Blog subroute mode (/blog or /blog/:slug)
-  const { basePath, blogViewMode, blogPostSlug } = useMemo(() => {
+  // Determine base path prefix, Blog subroute mode (/blog or /blog/:slug), and Category subroute mode (/category/:slug)
+  const { basePath, blogViewMode, blogPostSlug, categorySlug } = useMemo(() => {
     const path = location.pathname;
     const tenantHost = isTenantSubdomainHost() || Boolean(customDomainHost);
 
@@ -97,6 +97,7 @@ export const PublicTenantWebsitePage: React.FC = () => {
         basePath: resolvedBase,
         blogViewMode: 'listing' as const,
         blogPostSlug: null,
+        categorySlug: null,
       };
     }
     if (cleanRemainder.startsWith('/blog/')) {
@@ -111,6 +112,23 @@ export const PublicTenantWebsitePage: React.FC = () => {
         basePath: resolvedBase,
         blogViewMode: 'post' as const,
         blogPostSlug: decodedSlug,
+        categorySlug: null,
+      };
+    }
+
+    if (cleanRemainder.startsWith('/category/')) {
+      const rawCatSlug = cleanRemainder.slice('/category/'.length);
+      let decodedCatSlug = rawCatSlug;
+      try {
+        decodedCatSlug = decodeURIComponent(rawCatSlug);
+      } catch {
+        decodedCatSlug = rawCatSlug;
+      }
+      return {
+        basePath: resolvedBase,
+        blogViewMode: 'home' as const,
+        blogPostSlug: null,
+        categorySlug: decodedCatSlug.trim().toLowerCase(),
       };
     }
 
@@ -118,6 +136,7 @@ export const PublicTenantWebsitePage: React.FC = () => {
       basePath: resolvedBase,
       blogViewMode: 'home' as const,
       blogPostSlug: null,
+      categorySlug: null,
     };
   }, [location.pathname, paramSubdomain, paramBlogSlug, resolvedSubdomain, customDomainHost]);
 
@@ -196,6 +215,13 @@ export const PublicTenantWebsitePage: React.FC = () => {
     if (typeof document === 'undefined' || loading) return;
     if (!site?.businessName) {
       document.title = 'Storefront Unavailable — GoAMAAS';
+    } else if (categorySlug && site.productCategories) {
+      const matchedCat = (site.productCategories || []).find(
+        (c) => c && c.slug.toLowerCase() === categorySlug
+      );
+      document.title = matchedCat
+        ? `${matchedCat.name} — ${site.businessName}`
+        : `Category — ${site.businessName}`;
     } else if (blogViewMode === 'listing') {
       document.title = `${site.blogConfig?.title || 'Blog'} — ${site.businessName}`;
     } else if (blogViewMode === 'post' && blogPostSlug) {
@@ -208,7 +234,7 @@ export const PublicTenantWebsitePage: React.FC = () => {
     } else {
       document.title = `${site.businessName} — Official Storefront`;
     }
-  }, [loading, site, blogViewMode, blogPostSlug]);
+  }, [loading, site, blogViewMode, blogPostSlug, categorySlug]);
 
   const handleCustomerGoogleSignIn = async (tab?: CustomerPortalTab | 'cart') => {
     const sub = site?.subdomain || resolvedSubdomain || '';
@@ -312,10 +338,25 @@ export const PublicTenantWebsitePage: React.FC = () => {
         customerAccessToken={accessToken}
         initialPortalParam={initialPortalParam}
         initialOrderParam={initialOrderParam}
+        activeCategorySlug={categorySlug}
         blogViewMode={blogViewMode}
         blogPostSlug={blogPostSlug}
         blogListingHref={`${basePath}/blog`}
         storeHomeHref={basePath || '/'}
+        onNavigateCategory={(slug) => {
+          const target = slug
+            ? `${basePath}/category/${encodeURIComponent(slug)}`
+            : `${basePath || '/'}`;
+          navigate(target);
+          if (typeof window !== 'undefined') {
+            const el = document.getElementById('services');
+            if (el) {
+              el.scrollIntoView({ behavior: 'smooth' });
+            } else {
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }
+          }
+        }}
         onNavigateBlog={(slug) => {
           const target = slug
             ? `${basePath}/blog/${encodeURIComponent(slug)}`

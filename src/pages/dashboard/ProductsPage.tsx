@@ -35,26 +35,27 @@ import {
   ArrowDown,
   Camera,
   AlertTriangle,
+  Tags,
+  ChevronDown,
+  Check,
 } from 'lucide-react';
+import {
+  UNCATEGORIZED_LABEL,
+  doesProductBelongToCategory,
+  ensureUniqueCategorySlug,
+  getProductCategoryDisplayLabel,
+  resolveProductCategoryMatch,
+  sortProductCategories,
+} from '../../lib/productCategories';
 import { Modal } from '../../components/ui/Modal';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { StatusBadge } from '../../components/ui/StatusBadge';
 
-const DEFAULT_CATEGORIES = [
-  'Fashion & Apparel',
-  'Accessories',
-  'Sportswear',
-  'Gadgets & Electronics',
-  'Organic Foods & Grocery',
-  'Beauty & Skincare',
-  'Home & Living',
-  'Services & Packages',
-];
-
 export const ProductsPage: React.FC = () => {
   const {
     products,
+    productCategories,
     productSyncStatusMap,
     retryProductWebsiteSync,
     subscribedWebsites,
@@ -69,6 +70,7 @@ export const ProductsPage: React.FC = () => {
     adjustProductStock,
     publishProductToWebsite,
     unpublishProductFromWebsite,
+    addProductCategory,
     uploadWebsiteAsset,
     showToast,
   } = useApp();
@@ -115,11 +117,29 @@ export const ProductsPage: React.FC = () => {
   );
   const commerceSpecialization = businessCapabilities.commerceSpecialization;
 
+  const [isCategoryPickerOpen, setIsCategoryPickerOpen] = useState(false);
+  const [categoryPickerQuery, setCategoryPickerQuery] = useState('');
+  const [isInlineCategoryOpen, setIsInlineCategoryOpen] = useState(false);
+  const [inlineCategoryName, setInlineCategoryName] = useState('');
+  const [inlineCategorySlug, setInlineCategorySlug] = useState('');
+  const [inlineCategoryDesc, setInlineCategoryDesc] = useState('');
+  const [inlineCategoryError, setInlineCategoryError] = useState<string | null>(null);
+  const [isSavingInlineCategory, setIsSavingInlineCategory] = useState(false);
+
+  const storeCategories = useMemo(() => {
+    const storeId = activeStore?.id || '';
+    const scoped = productCategories.filter(
+      (c) => !storeId || !c.storeId || c.storeId === storeId
+    );
+    return sortProductCategories(scoped);
+  }, [productCategories, activeStore?.id]);
+
   // Form states
   const [formData, setFormData] = useState({
     name: '',
     sku: '',
-    category: 'Fashion & Apparel',
+    categoryId: '',
+    category: UNCATEGORIZED_LABEL,
     price: 1500,
     discountPrice: '' as string | number,
     costPrice: 800,
@@ -137,12 +157,24 @@ export const ProductsPage: React.FC = () => {
   const [stockAdjustDelta, setStockAdjustDelta] = useState(10);
   const [stockAdjustReason, setStockAdjustReason] = useState('New shipment restock');
 
+  const resetCategoryPickerUi = () => {
+    setIsCategoryPickerOpen(false);
+    setCategoryPickerQuery('');
+    setIsInlineCategoryOpen(false);
+    setInlineCategoryName('');
+    setInlineCategorySlug('');
+    setInlineCategoryDesc('');
+    setInlineCategoryError(null);
+  };
+
   const handleOpenAdd = () => {
     setImageUploadError(null);
+    resetCategoryPickerUi();
     setFormData({
       name: '',
       sku: `SKU-${Math.floor(1000 + Math.random() * 9000)}`,
-      category: 'Fashion & Apparel',
+      categoryId: '',
+      category: UNCATEGORIZED_LABEL,
       price: 1500,
       discountPrice: '',
       costPrice: 800,
@@ -170,14 +202,35 @@ export const ProductsPage: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams]);
 
-  // Categories list combining defaults + merchant custom categories
-  const categories = useMemo(() => {
-    const set = new Set<string>(DEFAULT_CATEGORIES);
-    for (const p of products) {
-      if (p.category?.trim()) set.add(p.category.trim());
+  // Category filter options combining store-managed categories + legacy product categories + Uncategorized
+  const categoryFilterOptions = useMemo(() => {
+    const options: Array<{ value: string; label: string }> = [
+      { value: 'all', label: 'All Categories' },
+      { value: 'uncategorized', label: UNCATEGORIZED_LABEL },
+    ];
+    for (const cat of storeCategories) {
+      options.push({
+        value: `cat:${cat.id}`,
+        label: cat.isActive ? cat.name : `${cat.name} (Disabled)`,
+      });
     }
-    return ['all', ...Array.from(set)];
-  }, [products]);
+    const legacySeen = new Set<string>();
+    for (const p of products) {
+      const matched = resolveProductCategoryMatch(p, storeCategories);
+      if (matched) continue;
+      const raw = (p.category || '').trim();
+      if (
+        raw &&
+        raw.toLowerCase() !== UNCATEGORIZED_LABEL.toLowerCase() &&
+        raw.toLowerCase() !== 'general' &&
+        !legacySeen.has(raw.toLowerCase())
+      ) {
+        legacySeen.add(raw.toLowerCase());
+        options.push({ value: `legacy:${raw}`, label: raw });
+      }
+    }
+    return options;
+  }, [storeCategories, products]);
 
   const productSyncMap = useMemo(() => {
     const map = new Map<
@@ -211,13 +264,32 @@ export const ProductsPage: React.FC = () => {
     return products
       .filter((p) => {
         const q = search.trim().toLowerCase();
+        const catDisplay = getProductCategoryDisplayLabel(p, storeCategories, {
+          includeInactive: true,
+          fallbackLabel: UNCATEGORIZED_LABEL,
+        });
         const matchesSearch =
           !q ||
           p.name.toLowerCase().includes(q) ||
           p.sku.toLowerCase().includes(q) ||
-          p.category.toLowerCase().includes(q);
-        const matchesCategory =
-          selectedCategory === 'all' || p.category === selectedCategory;
+          catDisplay.toLowerCase().includes(q);
+        let matchesCategory = true;
+        if (selectedCategory === 'uncategorized') {
+          const matched = resolveProductCategoryMatch(p, storeCategories);
+          const raw = (p.category || '').trim().toLowerCase();
+          matchesCategory =
+            !matched &&
+            (!raw || raw === UNCATEGORIZED_LABEL.toLowerCase() || raw === 'general');
+        } else if (selectedCategory.startsWith('cat:')) {
+          const catId = selectedCategory.slice(4);
+          const targetCat = storeCategories.find((c) => c.id === catId);
+          matchesCategory = targetCat ? doesProductBelongToCategory(p, targetCat) : false;
+        } else if (selectedCategory.startsWith('legacy:')) {
+          const legacyName = selectedCategory.slice(7).toLowerCase();
+          matchesCategory = (p.category || '').trim().toLowerCase() === legacyName;
+        } else if (selectedCategory !== 'all') {
+          matchesCategory = p.category === selectedCategory;
+        }
         const matchesStock =
           selectedStockStatus === 'all' ||
           (selectedStockStatus === 'low' && p.stock <= p.lowStockThreshold && p.stock > 0) ||
@@ -240,6 +312,7 @@ export const ProductsPage: React.FC = () => {
       });
   }, [
     products,
+    storeCategories,
     search,
     selectedCategory,
     selectedStockStatus,
@@ -258,10 +331,15 @@ export const ProductsPage: React.FC = () => {
   const handleOpenEdit = (p: Product) => {
     setActiveProduct(p);
     setImageUploadError(null);
+    resetCategoryPickerUi();
+    const matched = resolveProductCategoryMatch(p, storeCategories);
     setFormData({
       name: p.name,
       sku: p.sku,
-      category: p.category,
+      categoryId: matched?.id || '',
+      category:
+        matched?.name ||
+        (p.category && p.category !== 'General' ? p.category : UNCATEGORIZED_LABEL),
       price: p.price,
       discountPrice:
         typeof p.discountPrice === 'number' && p.discountPrice > 0 ? p.discountPrice : '',
@@ -281,10 +359,15 @@ export const ProductsPage: React.FC = () => {
 
   const handleDuplicateProduct = (p: Product) => {
     setImageUploadError(null);
+    resetCategoryPickerUi();
+    const matched = resolveProductCategoryMatch(p, storeCategories);
     setFormData({
       name: `${p.name} (Copy)`,
       sku: `SKU-${Math.floor(1000 + Math.random() * 9000)}`,
-      category: p.category || 'Fashion & Apparel',
+      categoryId: matched?.id || '',
+      category:
+        matched?.name ||
+        (p.category && p.category !== 'General' ? p.category : UNCATEGORIZED_LABEL),
       price: p.price,
       discountPrice:
         typeof p.discountPrice === 'number' && p.discountPrice > 0 ? p.discountPrice : '',
@@ -300,6 +383,58 @@ export const ProductsPage: React.FC = () => {
       isFeatured: false,
     });
     setIsAddModalOpen(true);
+  };
+
+  const filteredPickerCategories = useMemo(() => {
+    const q = categoryPickerQuery.trim().toLowerCase();
+    if (!q) return storeCategories;
+    return storeCategories.filter(
+      (cat) =>
+        cat.name.toLowerCase().includes(q) ||
+        cat.slug.toLowerCase().includes(q)
+    );
+  }, [storeCategories, categoryPickerQuery]);
+
+  const handleCreateInlineCategory = async () => {
+    const trimmedName = inlineCategoryName.trim();
+    if (!trimmedName) {
+      setInlineCategoryError('Category name is required.');
+      return;
+    }
+    setIsSavingInlineCategory(true);
+    setInlineCategoryError(null);
+    try {
+      const storeId = activeStore?.id || '';
+      const desiredSlug =
+        inlineCategorySlug.trim() ||
+        ensureUniqueCategorySlug(trimmedName, storeCategories, { storeId });
+      const res = await addProductCategory({
+        storeId,
+        websiteId: formData.websiteId || primaryWebsite?.id,
+        name: trimmedName,
+        slug: desiredSlug,
+        description: inlineCategoryDesc.trim(),
+        isActive: true,
+      });
+      if (res.error || !res.category) {
+        setInlineCategoryError(res.error || 'Could not create category.');
+        return;
+      }
+      // Preserve every single field already typed in the product form and auto-select the new category!
+      setFormData((prev) => ({
+        ...prev,
+        categoryId: res.category!.id,
+        category: res.category!.name,
+      }));
+      setIsInlineCategoryOpen(false);
+      setIsCategoryPickerOpen(false);
+      setInlineCategoryName('');
+      setInlineCategorySlug('');
+      setInlineCategoryDesc('');
+      setCategoryPickerQuery('');
+    } finally {
+      setIsSavingInlineCategory(false);
+    }
   };
 
   const handleMoveProductOrder = async (p: Product, direction: 'up' | 'down') => {
@@ -382,10 +517,14 @@ export const ProductsPage: React.FC = () => {
 
     setIsSavingProduct(true);
     try {
+      const selectedCat = formData.categoryId
+        ? storeCategories.find((c) => c.id === formData.categoryId)
+        : undefined;
       const created = await addProduct({
         name: formData.name.trim(),
         sku: formData.sku.trim(),
-        category: formData.category.trim() || 'General',
+        categoryId: selectedCat?.id || undefined,
+        category: selectedCat?.name || formData.category.trim() || UNCATEGORIZED_LABEL,
         price: basePrice,
         discountPrice: parseDiscountValue(formData.discountPrice, basePrice),
         costPrice: Math.max(0, Number(formData.costPrice) || 0),
@@ -422,10 +561,14 @@ export const ProductsPage: React.FC = () => {
 
     setIsSavingProduct(true);
     try {
+      const selectedCat = formData.categoryId
+        ? storeCategories.find((c) => c.id === formData.categoryId)
+        : undefined;
       const updated = await updateProduct(activeProduct.id, {
         name: formData.name.trim(),
         sku: formData.sku.trim(),
-        category: formData.category.trim() || 'General',
+        categoryId: selectedCat?.id || undefined,
+        category: selectedCat?.name || formData.category.trim() || UNCATEGORIZED_LABEL,
         price: basePrice,
         discountPrice: parseDiscountValue(formData.discountPrice, basePrice),
         costPrice: Math.max(0, Number(formData.costPrice) || 0),
@@ -568,6 +711,13 @@ export const ProductsPage: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
+          <Link
+            to="/dashboard/categories"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+          >
+            <Tags className="w-3.5 h-3.5 text-slate-500" />
+            <span>{lang === 'bn' ? 'ক্যাটাগরি' : 'Manage Categories'}</span>
+          </Link>
           {primaryWebsite && (
             <a
               href={`/s/${primaryWebsite.subdomain}#services`}
@@ -739,9 +889,9 @@ export const ProductsPage: React.FC = () => {
               }}
               className="min-h-[36px] px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-hidden"
             >
-              {categories.map((c) => (
-                <option key={c} value={c}>
-                  {c === 'all' ? 'All Categories' : c}
+              {categoryFilterOptions.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
                 </option>
               ))}
             </select>
@@ -856,7 +1006,12 @@ export const ProductsPage: React.FC = () => {
                         </span>
                       </div>
                       <p className="text-[11px] text-slate-500 mt-0.5 truncate">
-                        {p.sku} · {p.category} ·{' '}
+                        {p.sku} ·{' '}
+                        {getProductCategoryDisplayLabel(p, storeCategories, {
+                          includeInactive: true,
+                          fallbackLabel: UNCATEGORIZED_LABEL,
+                        })}{' '}
+                        ·{' '}
                         <span
                           className={
                             isOut
@@ -1032,7 +1187,11 @@ export const ProductsPage: React.FC = () => {
                           {p.sku}
                         </span>
                         <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                          {p.category} · <span className="capitalize">{p.status}</span>
+                          {getProductCategoryDisplayLabel(p, storeCategories, {
+                            includeInactive: true,
+                            fallbackLabel: UNCATEGORIZED_LABEL,
+                          })}{' '}
+                          · <span className="capitalize">{p.status}</span>
                         </span>
                       </td>
 
@@ -1279,7 +1438,11 @@ export const ProductsPage: React.FC = () => {
                   <div className="space-y-2.5">
                     <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
                       <span className="font-mono text-blue-600 dark:text-blue-400 truncate">
-                        {p.sku} · {p.category}
+                        {p.sku} ·{' '}
+                        {getProductCategoryDisplayLabel(p, storeCategories, {
+                          includeInactive: true,
+                          fallbackLabel: UNCATEGORIZED_LABEL,
+                        })}
                       </span>
                       {renderWebsiteSyncStatus(syncInfo.state, p.id)}
                     </div>
@@ -1571,6 +1734,232 @@ export const ProductsPage: React.FC = () => {
             </div>
           </div>
 
+          {/* Product Category (Searchable Selector + Inline Creation) */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                Product Category
+              </label>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsInlineCategoryOpen((prev) => !prev);
+                  setIsCategoryPickerOpen(false);
+                  setInlineCategoryError(null);
+                }}
+                className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+              >
+                <Plus className="w-3 h-3" />
+                <span>{isInlineCategoryOpen ? 'Close New Category' : 'Create Category'}</span>
+              </button>
+            </div>
+
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setIsCategoryPickerOpen((prev) => !prev)}
+                className="w-full min-h-[40px] px-3 py-2 text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white flex items-center justify-between gap-2 cursor-pointer"
+              >
+                <span className="flex items-center gap-2 truncate">
+                  <Tags className="w-4 h-4 text-slate-400 shrink-0" />
+                  <span className="truncate">
+                    {formData.categoryId
+                      ? storeCategories.find((c) => c.id === formData.categoryId)?.name ||
+                        formData.category ||
+                        UNCATEGORIZED_LABEL
+                      : formData.category || UNCATEGORIZED_LABEL}
+                  </span>
+                </span>
+                <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+              </button>
+
+              {isCategoryPickerOpen && (
+                <div className="mt-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg overflow-hidden z-20">
+                  <div className="p-2 border-b border-slate-100 dark:border-slate-800">
+                    <div className="relative">
+                      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5 pointer-events-none" />
+                      <input
+                        type="text"
+                        value={categoryPickerQuery}
+                        onChange={(e) => setCategoryPickerQuery(e.target.value)}
+                        placeholder="Search categories..."
+                        className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-hidden focus:ring-1 focus:ring-blue-500"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="max-h-48 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800/70">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFormData((prev) => ({
+                          ...prev,
+                          categoryId: '',
+                          category: UNCATEGORIZED_LABEL,
+                        }));
+                        setIsCategoryPickerOpen(false);
+                      }}
+                      className="w-full px-3 py-2 text-left text-xs hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center justify-between gap-2 cursor-pointer"
+                    >
+                      <span className="text-slate-600 dark:text-slate-300 font-medium">
+                        {UNCATEGORIZED_LABEL}
+                      </span>
+                      {!formData.categoryId &&
+                        formData.category === UNCATEGORIZED_LABEL && (
+                          <Check className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                        )}
+                    </button>
+
+                    {filteredPickerCategories.length === 0 ? (
+                      <div className="px-3 py-3 text-[11px] text-slate-500 text-center">
+                        No matching categories found.
+                      </div>
+                    ) : (
+                      filteredPickerCategories.map((cat) => {
+                        const isSelected = formData.categoryId === cat.id;
+                        return (
+                          <button
+                            key={cat.id}
+                            type="button"
+                            onClick={() => {
+                              setFormData((prev) => ({
+                                ...prev,
+                                categoryId: cat.id,
+                                category: cat.name,
+                              }));
+                              setIsCategoryPickerOpen(false);
+                            }}
+                            className="w-full px-3 py-2 text-left text-xs hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center justify-between gap-2 cursor-pointer"
+                          >
+                            <div className="min-w-0 flex items-center gap-2">
+                              {cat.imageUrl ? (
+                                <img
+                                  src={cat.imageUrl}
+                                  alt={cat.name}
+                                  className="w-6 h-6 rounded object-cover shrink-0"
+                                />
+                              ) : (
+                                <div className="w-6 h-6 rounded bg-slate-100 dark:bg-slate-800 flex items-center justify-center shrink-0">
+                                  <Tags className="w-3 h-3 text-slate-400" />
+                                </div>
+                              )}
+                              <div className="min-w-0">
+                                <span className="font-medium text-slate-900 dark:text-white truncate block">
+                                  {cat.name}
+                                </span>
+                                <span className="text-[10px] font-mono text-slate-400 truncate block">
+                                  /category/{cat.slug}
+                                </span>
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {!cat.isActive && (
+                                <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] text-slate-500">
+                                  Disabled
+                                </span>
+                              )}
+                              {isSelected && <Check className="w-3.5 h-3.5 text-blue-600" />}
+                            </div>
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+
+                  <div className="p-2 border-t border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsCategoryPickerOpen(false);
+                        setIsInlineCategoryOpen(true);
+                        setInlineCategoryName(categoryPickerQuery.trim());
+                        setInlineCategoryError(null);
+                      }}
+                      className="w-full py-1.5 px-2.5 rounded-lg bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-400 hover:bg-blue-100 dark:hover:bg-blue-900/40 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Create New Category</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {isInlineCategoryOpen && (
+              <div className="p-3.5 rounded-xl border border-blue-200 dark:border-blue-900/50 bg-blue-50/50 dark:bg-blue-950/20 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-slate-900 dark:text-white">
+                    New Store Category
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setIsInlineCategoryOpen(false)}
+                    className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                {inlineCategoryError && (
+                  <p className="text-[11px] text-rose-600 dark:text-rose-400">
+                    {inlineCategoryError}
+                  </p>
+                )}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <input
+                    type="text"
+                    value={inlineCategoryName}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setInlineCategoryName(val);
+                      setInlineCategoryError(null);
+                      if (!inlineCategorySlug) {
+                        // preview stays auto unless typed
+                      }
+                    }}
+                    placeholder="Category name (e.g. Footwear)"
+                    className="w-full px-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
+                  />
+                  <input
+                    type="text"
+                    value={inlineCategorySlug}
+                    onChange={(e) =>
+                      setInlineCategorySlug(
+                        e.target.value.toLowerCase().replace(/[^a-z0-9-]+/g, '-')
+                      )
+                    }
+                    placeholder="Optional slug (auto if blank)"
+                    className="w-full px-3 py-1.5 text-xs font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
+                  />
+                </div>
+                <input
+                  type="text"
+                  value={inlineCategoryDesc}
+                  onChange={(e) => setInlineCategoryDesc(e.target.value)}
+                  placeholder="Optional short description"
+                  className="w-full px-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
+                />
+                <div className="flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setIsInlineCategoryOpen(false)}
+                    className="px-3 py-1.5 rounded-lg text-[11px] font-medium text-slate-600 dark:text-slate-300 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isSavingInlineCategory}
+                    onClick={() => void handleCreateInlineCategory()}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-[11px] font-semibold text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-50 cursor-pointer"
+                  >
+                    {isSavingInlineCategory && <Loader2 className="w-3 h-3 animate-spin" />}
+                    <span>Save & Select Category</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
           <div>
             <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
               Short Description
@@ -1630,37 +2019,17 @@ export const ProductsPage: React.FC = () => {
             </summary>
 
             <div className="pt-4 space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    SKU / Product Code
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={formData.sku}
-                    onChange={(e) => setFormData({ ...formData, sku: e.target.value })}
-                    className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    Category
-                  </label>
-                  <input
-                    type="text"
-                    list="goamaas-product-categories"
-                    value={formData.category}
-                    onChange={(e) => setFormData({ ...formData, category: e.target.value })}
-                    placeholder="e.g. Fashion & Apparel"
-                    className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
-                  />
-                  <datalist id="goamaas-product-categories">
-                    {DEFAULT_CATEGORIES.map((cat) => (
-                      <option key={cat} value={cat} />
-                    ))}
-                  </datalist>
-                </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  SKU / Product Code
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={formData.sku}
+                  onChange={(e) => setFormData({ ...formData, sku: e.target.value })}
+                  className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-mono"
+                />
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">

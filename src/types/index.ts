@@ -21,12 +21,27 @@ export interface Store {
   createdAt: string;
 }
 
+export interface ProductCategory {
+  id: string;
+  storeId: string;
+  websiteId?: string;
+  name: string;
+  slug: string;
+  description?: string;
+  imageUrl?: string;
+  sortOrder: number;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface Product {
   id: string;
   storeId?: string;
   name: string;
   sku: string;
   category: string;
+  categoryId?: string;
   price: number;
   discountPrice?: number;
   costPrice: number;
@@ -598,6 +613,9 @@ export interface WebsiteCustomLink {
 export interface ProductCatalogMetaEntry {
   imageUrl?: string;
   discountPrice?: number;
+  categoryId?: string;
+  category?: string;
+  categorySlug?: string;
   websiteId?: string;
   isVisible?: boolean;
   sortOrder?: number;
@@ -616,7 +634,9 @@ export interface WebsiteProductItem {
   originalPrice?: string;
   description: string;
   imageUrl?: string;
+  categoryId?: string;
   category?: string;
+  categorySlug?: string;
   stock?: number;
   inStock?: boolean;
   isVisible?: boolean;
@@ -650,6 +670,7 @@ export interface WebsiteEditableFields {
   templateName?: string;
   servicesOrProducts?: WebsiteProductItem[];
   productCatalogMeta?: Record<string, ProductCatalogMetaEntry>;
+  productCategories?: ProductCategory[];
   socialLinks?: {
     facebook?: string;
     instagram?: string;
@@ -700,6 +721,7 @@ export interface SubscribedWebsite {
   aboutText: string;
   servicesOrProducts: WebsiteProductItem[];
   productCatalogMeta?: Record<string, ProductCatalogMetaEntry>;
+  productCategories?: ProductCategory[];
   whatsappNumber: string;
   socialLinks: {
     facebook?: string;
