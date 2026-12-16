@@ -278,63 +278,134 @@ export function sanitizeCategoriesForTenant(
   return sortProductCategories(result);
 }
 
-export function resolveProductCategoryMatch(
+function splitLegacyCategoryNames(rawCategory?: string | null): string[] {
+  return String(rawCategory || '')
+    .split(',')
+    .map((part) => part.trim())
+    .filter((part) => {
+      const lower = part.toLowerCase();
+      return (
+        part.length > 0 &&
+        lower !== UNCATEGORIZED_LABEL.toLowerCase() &&
+        lower !== 'general'
+      );
+    });
+}
+
+export function resolveAllProductCategoryMatches(
   product: {
     categoryId?: string | null;
+    categoryIds?: string[] | null;
     category?: string | null;
     categorySlug?: string | null;
+    categorySlugs?: string[] | null;
   },
   categories: ProductCategory[]
-): ProductCategory | null {
-  if (!product || !Array.isArray(categories) || categories.length === 0) return null;
+): ProductCategory[] {
+  if (!product || !Array.isArray(categories) || categories.length === 0) return [];
+
+  const matched: ProductCategory[] = [];
+  const seenIds = new Set<string>();
+  const addCat = (cat?: ProductCategory) => {
+    if (cat && !seenIds.has(cat.id)) {
+      seenIds.add(cat.id);
+      matched.push(cat);
+    }
+  };
+
+  const prodCatIds = Array.isArray(product.categoryIds)
+    ? product.categoryIds.map((id) => String(id || '').trim()).filter(Boolean)
+    : [];
+  for (const cid of prodCatIds) {
+    addCat(categories.find((c) => c.id === cid));
+  }
 
   const prodCatId = String(product.categoryId || '').trim();
   if (prodCatId) {
-    const byId = categories.find((c) => c.id === prodCatId);
-    if (byId) return byId;
-    return null;
+    addCat(categories.find((c) => c.id === prodCatId));
+  }
+
+  const prodSlugs = Array.isArray(product.categorySlugs)
+    ? product.categorySlugs.map((s) => String(s || '').trim().toLowerCase()).filter(Boolean)
+    : [];
+  for (const slug of prodSlugs) {
+    addCat(categories.find((c) => c.slug.toLowerCase() === slug));
   }
 
   const prodSlug = String(product.categorySlug || '').trim().toLowerCase();
   if (prodSlug) {
-    const bySlug = categories.find((c) => c.slug.toLowerCase() === prodSlug);
-    if (bySlug) return bySlug;
+    addCat(categories.find((c) => c.slug.toLowerCase() === prodSlug));
   }
 
-  const prodName = String(product.category || '').trim().toLowerCase();
-  if (prodName && prodName !== UNCATEGORIZED_LABEL.toLowerCase() && prodName !== 'general') {
-    const byName = categories.find((c) => c.name.trim().toLowerCase() === prodName);
-    if (byName) return byName;
+  if (matched.length === 0 && prodCatIds.length === 0 && !prodCatId) {
+    for (const token of splitLegacyCategoryNames(product.category)) {
+      const tokenLower = token.toLowerCase();
+      addCat(categories.find((c) => c.name.trim().toLowerCase() === tokenLower));
+    }
   }
 
-  return null;
+  return matched;
+}
+
+export function resolveProductCategoryMatch(
+  product: {
+    categoryId?: string | null;
+    categoryIds?: string[] | null;
+    category?: string | null;
+    categorySlug?: string | null;
+    categorySlugs?: string[] | null;
+  },
+  categories: ProductCategory[]
+): ProductCategory | null {
+  const all = resolveAllProductCategoryMatches(product, categories);
+  return all[0] || null;
 }
 
 export function doesProductBelongToCategory(
   product: {
     categoryId?: string | null;
+    categoryIds?: string[] | null;
     category?: string | null;
     categorySlug?: string | null;
+    categorySlugs?: string[] | null;
   },
   targetCategory: ProductCategory
 ): boolean {
   if (!product || !targetCategory) return false;
+  const prodCatIds = Array.isArray(product.categoryIds)
+    ? product.categoryIds.map((id) => String(id || '').trim()).filter(Boolean)
+    : [];
+  if (prodCatIds.includes(targetCategory.id)) {
+    return true;
+  }
   const prodCatId = String(product.categoryId || '').trim();
-  if (prodCatId) {
-    return prodCatId === targetCategory.id;
+  if (prodCatId && prodCatId === targetCategory.id) {
+    return true;
+  }
+  const prodSlugs = Array.isArray(product.categorySlugs)
+    ? product.categorySlugs.map((s) => String(s || '').trim().toLowerCase()).filter(Boolean)
+    : [];
+  if (prodSlugs.includes(targetCategory.slug.toLowerCase())) {
+    return true;
   }
   const prodSlug = String(product.categorySlug || '').trim().toLowerCase();
   if (prodSlug && prodSlug === targetCategory.slug.toLowerCase()) {
     return true;
   }
-  const prodName = String(product.category || '').trim().toLowerCase();
-  return Boolean(prodName && prodName === targetCategory.name.trim().toLowerCase());
+  if (Array.isArray(product.categoryIds) && product.categoryIds.length === 0 && !prodCatId) {
+    return false;
+  }
+  const targetNameLower = targetCategory.name.trim().toLowerCase();
+  return splitLegacyCategoryNames(product.category).some(
+    (token) => token.toLowerCase() === targetNameLower
+  );
 }
 
 export function countProductsPerCategory(
   categories: ProductCategory[],
   products: Array<{
     categoryId?: string | null;
+    categoryIds?: string[] | null;
     category?: string | null;
     categorySlug?: string | null;
     isVisible?: boolean;
@@ -348,9 +419,10 @@ export function countProductsPerCategory(
   for (const prod of products || []) {
     if (!prod) continue;
     if (options?.visibleOnly && prod.isVisible === false) continue;
-    const matched = resolveProductCategoryMatch(prod, categories);
-    if (matched) {
-      counts.set(matched.id, (counts.get(matched.id) || 0) + 1);
+    for (const cat of categories || []) {
+      if (doesProductBelongToCategory(prod, cat)) {
+        counts.set(cat.id, (counts.get(cat.id) || 0) + 1);
+      }
     }
   }
   return counts;
@@ -386,37 +458,62 @@ export function buildStorefrontCategorySummaries(params: {
 
 export function filterProductsByStorefrontCategory<
   T extends {
+    id?: string | null;
+    productId?: string | null;
     categoryId?: string | null;
+    categoryIds?: string[] | null;
     category?: string | null;
     categorySlug?: string | null;
+    categorySlugs?: string[] | null;
     isVisible?: boolean;
   }
 >(
   products: T[],
   activeCategory: ProductCategory | null
 ): T[] {
-  if (!activeCategory) return products;
-  if (!activeCategory.isActive) return [];
-  return (products || []).filter((prod) => doesProductBelongToCategory(prod, activeCategory));
+  const source = !activeCategory
+    ? products || []
+    : !activeCategory.isActive
+    ? []
+    : (products || []).filter((prod) => doesProductBelongToCategory(prod, activeCategory));
+
+  const seenIds = new Set<string>();
+  const deduped: T[] = [];
+  for (const item of source) {
+    if (!item) continue;
+    const key = String(item.productId || item.id || '').trim();
+    if (key) {
+      if (seenIds.has(key)) continue;
+      seenIds.add(key);
+    }
+    deduped.push(item);
+  }
+  return deduped;
 }
 
 export function getProductCategoryDisplayLabel(
   product: {
     categoryId?: string | null;
+    categoryIds?: string[] | null;
     category?: string | null;
     categorySlug?: string | null;
+    categorySlugs?: string[] | null;
   },
   categories: ProductCategory[],
   options?: { includeInactive?: boolean; fallbackLabel?: string }
 ): string {
-  const matched = resolveProductCategoryMatch(product, categories);
-  if (matched) {
-    if (!options?.includeInactive && !matched.isActive) {
+  const allMatches = resolveAllProductCategoryMatches(product, categories);
+  if (allMatches.length > 0) {
+    const visibleMatches = options?.includeInactive
+      ? allMatches
+      : allMatches.filter((c) => c.isActive);
+    if (visibleMatches.length === 0) {
       return options?.fallbackLabel ?? '';
     }
-    return matched.name;
+    return visibleMatches.map((c) => c.name).join(', ');
   }
-  if (String(product.categoryId || '').trim()) {
+  const prodCatIds = Array.isArray(product.categoryIds) ? product.categoryIds.filter(Boolean) : [];
+  if (prodCatIds.length > 0 || String(product.categoryId || '').trim()) {
     return options?.fallbackLabel ?? UNCATEGORIZED_LABEL;
   }
   const rawCat = String(product.category || '').trim();
@@ -429,30 +526,66 @@ export function getProductCategoryDisplayLabel(
 export function detachDeletedCategoryFromProducts(
   products: any[],
   deletedCategory: Pick<ProductCategory, 'id' | 'name' | 'slug'>,
-  fallbackCategory = UNCATEGORIZED_LABEL
+  fallbackCategory = UNCATEGORIZED_LABEL,
+  remainingCategories?: ProductCategory[]
 ): {
   updatedProducts: any[];
   affectedProductIds: string[];
 } {
   const affectedProductIds: string[] = [];
   const targetNameLower = String(deletedCategory.name || '').trim().toLowerCase();
+  const remainingById = new Map((remainingCategories || []).map((c) => [c.id, c]));
 
   const updatedProducts = (products || []).map((prod) => {
-    const matchesById = Boolean(prod.categoryId && prod.categoryId === deletedCategory.id);
+    const existingIds: string[] = Array.isArray(prod.categoryIds)
+      ? prod.categoryIds.map((id: unknown) => String(id || '')).filter(Boolean)
+      : prod.categoryId
+      ? [String(prod.categoryId)]
+      : [];
+    const filteredIds = existingIds.filter((id: string) => id !== deletedCategory.id);
+    const matchesById = Boolean(
+      prod.categoryId === deletedCategory.id ||
+        existingIds.includes(deletedCategory.id)
+    );
+    const legacyTokens = splitLegacyCategoryNames(prod.category);
     const matchesByLegacyName =
-      !prod.categoryId &&
+      existingIds.length === 0 &&
       targetNameLower.length > 0 &&
-      String(prod.category || '').trim().toLowerCase() === targetNameLower;
+      legacyTokens.some((token) => token.toLowerCase() === targetNameLower);
 
     if (!matchesById && !matchesByLegacyName) {
       return prod;
     }
 
     affectedProductIds.push(prod.id);
+    const newCategoryIds: string[] = filteredIds;
+    const newCategoryId = newCategoryIds[0] || undefined;
+
+    let newCategory = fallbackCategory;
+    if (newCategoryIds.length > 0) {
+      const resolvedNames = newCategoryIds
+        .map((cid: string) => remainingById.get(cid)?.name)
+        .filter((name: string | undefined): name is string => Boolean(name && name.trim()));
+      if (resolvedNames.length > 0) {
+        newCategory = resolvedNames.join(', ');
+      } else {
+        const remainingTokens = legacyTokens.filter(
+          (token) => token.toLowerCase() !== targetNameLower
+        );
+        newCategory = remainingTokens.length > 0 ? remainingTokens.join(', ') : fallbackCategory;
+      }
+    } else if (matchesByLegacyName) {
+      const remainingTokens = legacyTokens.filter(
+        (token) => token.toLowerCase() !== targetNameLower
+      );
+      newCategory = remainingTokens.length > 0 ? remainingTokens.join(', ') : fallbackCategory;
+    }
+
     return {
       ...prod,
-      categoryId: undefined,
-      category: fallbackCategory,
+      categoryId: newCategoryId,
+      categoryIds: newCategoryIds,
+      category: newCategory,
     };
   });
 

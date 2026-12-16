@@ -44,6 +44,7 @@ import {
   doesProductBelongToCategory,
   ensureUniqueCategorySlug,
   getProductCategoryDisplayLabel,
+  resolveAllProductCategoryMatches,
   resolveProductCategoryMatch,
   sortProductCategories,
 } from '../../lib/productCategories';
@@ -119,6 +120,7 @@ export const ProductsPage: React.FC = () => {
 
   const [isCategoryPickerOpen, setIsCategoryPickerOpen] = useState(false);
   const [categoryPickerQuery, setCategoryPickerQuery] = useState('');
+  const [categoriesDirty, setCategoriesDirty] = useState(false);
   const [isInlineCategoryOpen, setIsInlineCategoryOpen] = useState(false);
   const [inlineCategoryName, setInlineCategoryName] = useState('');
   const [inlineCategorySlug, setInlineCategorySlug] = useState('');
@@ -138,6 +140,7 @@ export const ProductsPage: React.FC = () => {
   const [formData, setFormData] = useState({
     name: '',
     sku: '',
+    categoryIds: [] as string[],
     categoryId: '',
     category: UNCATEGORIZED_LABEL,
     price: 1500,
@@ -160,6 +163,7 @@ export const ProductsPage: React.FC = () => {
   const resetCategoryPickerUi = () => {
     setIsCategoryPickerOpen(false);
     setCategoryPickerQuery('');
+    setCategoriesDirty(false);
     setIsInlineCategoryOpen(false);
     setInlineCategoryName('');
     setInlineCategorySlug('');
@@ -173,6 +177,7 @@ export const ProductsPage: React.FC = () => {
     setFormData({
       name: '',
       sku: `SKU-${Math.floor(1000 + Math.random() * 9000)}`,
+      categoryIds: [],
       categoryId: '',
       category: UNCATEGORIZED_LABEL,
       price: 1500,
@@ -332,14 +337,26 @@ export const ProductsPage: React.FC = () => {
     setActiveProduct(p);
     setImageUploadError(null);
     resetCategoryPickerUi();
-    const matched = resolveProductCategoryMatch(p, storeCategories);
+    const matchedAll = resolveAllProductCategoryMatches(p, storeCategories);
+    const existingCategoryIds =
+      Array.isArray(p.categoryIds) && p.categoryIds.length > 0
+        ? p.categoryIds
+        : p.categoryId
+        ? [p.categoryId]
+        : matchedAll.length > 0
+        ? matchedAll.map((c) => c.id)
+        : [];
     setFormData({
       name: p.name,
       sku: p.sku,
-      categoryId: matched?.id || '',
+      categoryIds: existingCategoryIds,
+      categoryId: existingCategoryIds[0] || p.categoryId || matchedAll[0]?.id || '',
       category:
-        matched?.name ||
-        (p.category && p.category !== 'General' ? p.category : UNCATEGORIZED_LABEL),
+        matchedAll.length > 0
+          ? matchedAll.map((c) => c.name).join(', ')
+          : p.category && p.category !== 'General'
+          ? p.category
+          : UNCATEGORIZED_LABEL,
       price: p.price,
       discountPrice:
         typeof p.discountPrice === 'number' && p.discountPrice > 0 ? p.discountPrice : '',
@@ -360,14 +377,26 @@ export const ProductsPage: React.FC = () => {
   const handleDuplicateProduct = (p: Product) => {
     setImageUploadError(null);
     resetCategoryPickerUi();
-    const matched = resolveProductCategoryMatch(p, storeCategories);
+    const matchedAll = resolveAllProductCategoryMatches(p, storeCategories);
+    const existingCategoryIds =
+      Array.isArray(p.categoryIds) && p.categoryIds.length > 0
+        ? p.categoryIds
+        : p.categoryId
+        ? [p.categoryId]
+        : matchedAll.length > 0
+        ? matchedAll.map((c) => c.id)
+        : [];
     setFormData({
       name: `${p.name} (Copy)`,
       sku: `SKU-${Math.floor(1000 + Math.random() * 9000)}`,
-      categoryId: matched?.id || '',
+      categoryIds: existingCategoryIds,
+      categoryId: existingCategoryIds[0] || p.categoryId || matchedAll[0]?.id || '',
       category:
-        matched?.name ||
-        (p.category && p.category !== 'General' ? p.category : UNCATEGORIZED_LABEL),
+        matchedAll.length > 0
+          ? matchedAll.map((c) => c.name).join(', ')
+          : p.category && p.category !== 'General'
+          ? p.category
+          : UNCATEGORIZED_LABEL,
       price: p.price,
       discountPrice:
         typeof p.discountPrice === 'number' && p.discountPrice > 0 ? p.discountPrice : '',
@@ -421,11 +450,21 @@ export const ProductsPage: React.FC = () => {
         return;
       }
       // Preserve every single field already typed in the product form and auto-select the new category!
-      setFormData((prev) => ({
-        ...prev,
-        categoryId: res.category!.id,
-        category: res.category!.name,
-      }));
+      setCategoriesDirty(true);
+      setFormData((prev) => {
+        const prevIds = Array.isArray(prev.categoryIds) ? prev.categoryIds : [];
+        const nextIds = Array.from(new Set([...prevIds, res.category!.id]));
+        const selectedNames = [
+          ...storeCategories.filter((c) => nextIds.includes(c.id)).map((c) => c.name),
+          ...(storeCategories.some((c) => c.id === res.category!.id) ? [] : [res.category!.name]),
+        ];
+        return {
+          ...prev,
+          categoryIds: nextIds,
+          categoryId: nextIds[0] || res.category!.id,
+          category: selectedNames.join(', ') || res.category!.name,
+        };
+      });
       setIsInlineCategoryOpen(false);
       setIsCategoryPickerOpen(false);
       setInlineCategoryName('');
@@ -448,10 +487,8 @@ export const ProductsPage: React.FC = () => {
     const neighborOrder = neighbor.sortOrder ?? targetIdx;
     const nextCurrentOrder = currentOrder === neighborOrder ? targetIdx : neighborOrder;
     const nextNeighborOrder = currentOrder === neighborOrder ? idx : currentOrder;
-    await Promise.all([
-      updateProduct(p.id, { sortOrder: nextCurrentOrder }),
-      updateProduct(neighbor.id, { sortOrder: nextNeighborOrder }),
-    ]);
+    await updateProduct(p.id, { sortOrder: nextCurrentOrder }, { silentToast: true });
+    await updateProduct(neighbor.id, { sortOrder: nextNeighborOrder }, { silentToast: true });
     showToast(
       lang === 'bn' ? 'প্রোডাক্টের ক্রম আপডেট হয়েছে।' : 'Display order updated.',
       'success'
@@ -517,14 +554,19 @@ export const ProductsPage: React.FC = () => {
 
     setIsSavingProduct(true);
     try {
-      const selectedCat = formData.categoryId
-        ? storeCategories.find((c) => c.id === formData.categoryId)
-        : undefined;
+      const selectedCategoryIds = Array.isArray(formData.categoryIds) ? formData.categoryIds : [];
+      const selectedCats = storeCategories.filter((c) => selectedCategoryIds.includes(c.id));
+      const primaryCat = selectedCats[0] || (formData.categoryId ? storeCategories.find((c) => c.id === formData.categoryId) : undefined);
+      const categoryLabel = selectedCats.length > 0
+        ? selectedCats.map((c) => c.name).join(', ')
+        : primaryCat?.name || formData.category.trim() || UNCATEGORIZED_LABEL;
+
       const created = await addProduct({
         name: formData.name.trim(),
         sku: formData.sku.trim(),
-        categoryId: selectedCat?.id || undefined,
-        category: selectedCat?.name || formData.category.trim() || UNCATEGORIZED_LABEL,
+        categoryIds: selectedCategoryIds,
+        categoryId: primaryCat?.id || undefined,
+        category: categoryLabel,
         price: basePrice,
         discountPrice: parseDiscountValue(formData.discountPrice, basePrice),
         costPrice: Math.max(0, Number(formData.costPrice) || 0),
@@ -561,14 +603,23 @@ export const ProductsPage: React.FC = () => {
 
     setIsSavingProduct(true);
     try {
-      const selectedCat = formData.categoryId
-        ? storeCategories.find((c) => c.id === formData.categoryId)
-        : undefined;
+      const selectedCategoryIds = Array.isArray(formData.categoryIds) ? formData.categoryIds : [];
+      const selectedCats = storeCategories.filter((c) => selectedCategoryIds.includes(c.id));
+      const primaryCat = selectedCats[0] || (formData.categoryId ? storeCategories.find((c) => c.id === formData.categoryId) : undefined);
+      const categoryLabel = selectedCats.length > 0
+        ? selectedCats.map((c) => c.name).join(', ')
+        : primaryCat?.name || formData.category.trim() || UNCATEGORIZED_LABEL;
+
       const updated = await updateProduct(activeProduct.id, {
         name: formData.name.trim(),
         sku: formData.sku.trim(),
-        categoryId: selectedCat?.id || undefined,
-        category: selectedCat?.name || formData.category.trim() || UNCATEGORIZED_LABEL,
+        ...(categoriesDirty
+          ? {
+              categoryIds: selectedCategoryIds,
+              categoryId: primaryCat?.id || undefined,
+              category: categoryLabel,
+            }
+          : {}),
         price: basePrice,
         discountPrice: parseDiscountValue(formData.discountPrice, basePrice),
         costPrice: Math.max(0, Number(formData.costPrice) || 0),
@@ -1734,11 +1785,11 @@ export const ProductsPage: React.FC = () => {
             </div>
           </div>
 
-          {/* Product Category (Searchable Selector + Inline Creation) */}
+          {/* Product Category (Multi-Select Searchable Selector + Inline Creation) */}
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-2">
               <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                Product Category
+                Product Categories (Select Multiple)
               </label>
               <button
                 type="button"
@@ -1754,6 +1805,61 @@ export const ProductsPage: React.FC = () => {
               </button>
             </div>
 
+            {/* Selected category badges / pills */}
+            {(() => {
+              const selectedCats = storeCategories.filter(
+                (c) => formData.categoryIds && formData.categoryIds.includes(c.id)
+              );
+              return selectedCats.length > 0 ? (
+                <div className="flex flex-wrap gap-1.5 p-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+                  {selectedCats.map((cat) => (
+                    <span
+                      key={cat.id}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 text-xs font-semibold"
+                    >
+                      <Tags className="w-3 h-3 text-blue-500" />
+                      <span>{cat.name}</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCategoriesDirty(true);
+                          setFormData((prev) => {
+                            const nextIds = prev.categoryIds.filter((id) => id !== cat.id);
+                            const remaining = storeCategories.filter((sc) => nextIds.includes(sc.id));
+                            return {
+                              ...prev,
+                              categoryIds: nextIds,
+                              categoryId: nextIds[0] || '',
+                              category: remaining.map((sc) => sc.name).join(', ') || UNCATEGORIZED_LABEL,
+                            };
+                          });
+                        }}
+                        className="hover:text-blue-900 dark:hover:text-white cursor-pointer ml-0.5"
+                        title={`Remove ${cat.name}`}
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </span>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCategoriesDirty(true);
+                      setFormData((prev) => ({
+                        ...prev,
+                        categoryIds: [],
+                        categoryId: '',
+                        category: UNCATEGORIZED_LABEL,
+                      }));
+                    }}
+                    className="text-[11px] text-slate-500 hover:text-rose-600 dark:hover:text-rose-400 font-medium px-1 cursor-pointer self-center"
+                  >
+                    Clear All
+                  </button>
+                </div>
+              ) : null;
+            })()}
+
             <div className="relative">
               <button
                 type="button"
@@ -1763,11 +1869,12 @@ export const ProductsPage: React.FC = () => {
                 <span className="flex items-center gap-2 truncate">
                   <Tags className="w-4 h-4 text-slate-400 shrink-0" />
                   <span className="truncate">
-                    {formData.categoryId
-                      ? storeCategories.find((c) => c.id === formData.categoryId)?.name ||
-                        formData.category ||
-                        UNCATEGORIZED_LABEL
-                      : formData.category || UNCATEGORIZED_LABEL}
+                    {formData.categoryIds && formData.categoryIds.length > 0
+                      ? `${formData.categoryIds.length} categories selected: ${storeCategories
+                          .filter((c) => formData.categoryIds.includes(c.id))
+                          .map((c) => c.name)
+                          .join(', ')}`
+                      : 'Select product categories...'}
                   </span>
                 </span>
                 <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
@@ -1782,32 +1889,32 @@ export const ProductsPage: React.FC = () => {
                         type="text"
                         value={categoryPickerQuery}
                         onChange={(e) => setCategoryPickerQuery(e.target.value)}
-                        placeholder="Search categories..."
+                        placeholder="Search categories to assign..."
                         className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-hidden focus:ring-1 focus:ring-blue-500"
                       />
                     </div>
                   </div>
 
-                  <div className="max-h-48 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800/70">
+                  <div className="max-h-56 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800/70">
                     <button
                       type="button"
                       onClick={() => {
+                        setCategoriesDirty(true);
                         setFormData((prev) => ({
                           ...prev,
+                          categoryIds: [],
                           categoryId: '',
                           category: UNCATEGORIZED_LABEL,
                         }));
-                        setIsCategoryPickerOpen(false);
                       }}
                       className="w-full px-3 py-2 text-left text-xs hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center justify-between gap-2 cursor-pointer"
                     >
                       <span className="text-slate-600 dark:text-slate-300 font-medium">
-                        {UNCATEGORIZED_LABEL}
+                        {UNCATEGORIZED_LABEL} (No Categories)
                       </span>
-                      {!formData.categoryId &&
-                        formData.category === UNCATEGORIZED_LABEL && (
-                          <Check className="w-3.5 h-3.5 text-blue-600 shrink-0" />
-                        )}
+                      {(!formData.categoryIds || formData.categoryIds.length === 0) && (
+                        <Check className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                      )}
                     </button>
 
                     {filteredPickerCategories.length === 0 ? (
@@ -1816,20 +1923,33 @@ export const ProductsPage: React.FC = () => {
                       </div>
                     ) : (
                       filteredPickerCategories.map((cat) => {
-                        const isSelected = formData.categoryId === cat.id;
+                        const isSelected =
+                          Array.isArray(formData.categoryIds) && formData.categoryIds.includes(cat.id);
                         return (
                           <button
                             key={cat.id}
                             type="button"
                             onClick={() => {
-                              setFormData((prev) => ({
-                                ...prev,
-                                categoryId: cat.id,
-                                category: cat.name,
-                              }));
-                              setIsCategoryPickerOpen(false);
+                              setCategoriesDirty(true);
+                              setFormData((prev) => {
+                                const prevIds = Array.isArray(prev.categoryIds) ? prev.categoryIds : [];
+                                const nextIds = isSelected
+                                  ? prevIds.filter((id) => id !== cat.id)
+                                  : [...prevIds, cat.id];
+                                const remaining = storeCategories.filter((sc) => nextIds.includes(sc.id));
+                                return {
+                                  ...prev,
+                                  categoryIds: nextIds,
+                                  categoryId: nextIds[0] || '',
+                                  category: remaining.map((sc) => sc.name).join(', ') || UNCATEGORIZED_LABEL,
+                                };
+                              });
                             }}
-                            className="w-full px-3 py-2 text-left text-xs hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center justify-between gap-2 cursor-pointer"
+                            className={`w-full px-3 py-2 text-left text-xs transition-colors flex items-center justify-between gap-2 cursor-pointer ${
+                              isSelected
+                                ? 'bg-blue-50/60 dark:bg-blue-950/30'
+                                : 'hover:bg-slate-50 dark:hover:bg-slate-800'
+                            }`}
                           >
                             <div className="min-w-0 flex items-center gap-2">
                               {cat.imageUrl ? (
@@ -1852,13 +1972,21 @@ export const ProductsPage: React.FC = () => {
                                 </span>
                               </div>
                             </div>
-                            <div className="flex items-center gap-1.5 shrink-0">
+                            <div className="flex items-center gap-2 shrink-0">
                               {!cat.isActive && (
                                 <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] text-slate-500">
                                   Disabled
                                 </span>
                               )}
-                              {isSelected && <Check className="w-3.5 h-3.5 text-blue-600" />}
+                              <div
+                                className={`w-4 h-4 rounded border flex items-center justify-center transition-colors ${
+                                  isSelected
+                                    ? 'bg-blue-600 border-blue-600 text-white'
+                                    : 'border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800'
+                                }`}
+                              >
+                                {isSelected && <Check className="w-3 h-3 stroke-[2.5]" />}
+                              </div>
                             </div>
                           </button>
                         );
@@ -1866,7 +1994,7 @@ export const ProductsPage: React.FC = () => {
                     )}
                   </div>
 
-                  <div className="p-2 border-t border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50">
+                  <div className="p-2 border-t border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50 flex items-center justify-between gap-2">
                     <button
                       type="button"
                       onClick={() => {
@@ -1875,10 +2003,17 @@ export const ProductsPage: React.FC = () => {
                         setInlineCategoryName(categoryPickerQuery.trim());
                         setInlineCategoryError(null);
                       }}
-                      className="w-full py-1.5 px-2.5 rounded-lg bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-400 hover:bg-blue-100 dark:hover:bg-blue-900/40 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                      className="py-1.5 px-2.5 rounded-lg bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-400 hover:bg-blue-100 dark:hover:bg-blue-900/40 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
                     >
                       <Plus className="w-3.5 h-3.5" />
                       <span>Create New Category</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setIsCategoryPickerOpen(false)}
+                      className="py-1.5 px-3 rounded-lg bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-300 text-xs font-semibold cursor-pointer"
+                    >
+                      Done
                     </button>
                   </div>
                 </div>

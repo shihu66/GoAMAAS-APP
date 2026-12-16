@@ -1037,6 +1037,11 @@ export default async function handler(req: RequestWithQuery, res: ServerResponse
           servicesOrProducts: Array.isArray(site.servicesOrProducts)
             ? site.servicesOrProducts.filter((item: any) => item && item.isVisible !== false)
             : [],
+          productCategories: Array.isArray(site.productCategories)
+            ? site.productCategories
+            : Array.isArray(meta.productCategories)
+            ? meta.productCategories
+            : [],
           socialLinks: cleanSocialLinks,
           blogConfig: initialBlogConfig,
           blogPosts: initialBlogPosts,
@@ -1208,17 +1213,12 @@ export default async function handler(req: RequestWithQuery, res: ServerResponse
                 // Fetch strictly active public-safe columns from products table (never cost_price or drafts)
                 let dbProdById = new Map<string, any>();
                 let dbCategories: any[] = [];
+                const dbCategoryAssignments = new Map<string, string[]>();
                 if (uuidRe.test(resolvedStoreId)) {
                   let prodResp = await fetch(
-                    `${supabaseUrl}/rest/v1/products?store_id=eq.${encodeURIComponent(resolvedStoreId)}&status=eq.active&select=id,name,sku,category,category_id,price,stock,status,description,image_url,is_visible,sort_order`,
+                    `${supabaseUrl}/rest/v1/products?store_id=eq.${encodeURIComponent(resolvedStoreId)}&status=eq.active&select=id,name,sku,category,price,stock,status,description,image_url,is_visible,sort_order`,
                     { method: 'GET', headers: adminHeaders }
                   );
-                  if (!prodResp.ok) {
-                    prodResp = await fetch(
-                      `${supabaseUrl}/rest/v1/products?store_id=eq.${encodeURIComponent(resolvedStoreId)}&status=eq.active&select=id,name,sku,category,price,stock,status,description,image_url,is_visible,sort_order`,
-                      { method: 'GET', headers: adminHeaders }
-                    );
-                  }
                   if (!prodResp.ok) {
                     prodResp = await fetch(
                       `${supabaseUrl}/rest/v1/products?store_id=eq.${encodeURIComponent(resolvedStoreId)}&status=eq.active&select=id,name,sku,category,price,stock,status,description`,
@@ -1245,6 +1245,41 @@ export default async function handler(req: RequestWithQuery, res: ServerResponse
                     }
                   } catch {
                     // Optional additive table prior to SQL migration
+                  }
+
+                  try {
+                    const catalogProductIds = Array.from(
+                      new Set(
+                        [
+                          ...Array.from(dbProdById.keys()),
+                          ...(configCatalog || []).map((it: any) => String(it?.productId || it?.id || '').trim()),
+                        ].filter((id) => uuidRe.test(id))
+                      )
+                    );
+                    const assignUrl =
+                      catalogProductIds.length > 0
+                        ? `${supabaseUrl}/rest/v1/product_category_assignments?product_id=in.(${catalogProductIds.map((id) => encodeURIComponent(id)).join(',')})&select=product_id,category_id`
+                        : `${supabaseUrl}/rest/v1/product_category_assignments?website_id=eq.${encodeURIComponent(resolvedWebsiteId)}&select=product_id,category_id`;
+                    const assignResp = await fetch(assignUrl, {
+                      method: 'GET',
+                      headers: adminHeaders,
+                    });
+                    if (assignResp.ok) {
+                      const rawAssignments = await assignResp.json();
+                      if (Array.isArray(rawAssignments)) {
+                        for (const a of rawAssignments) {
+                          if (a?.product_id && a?.category_id) {
+                            const pid = String(a.product_id);
+                            const cid = String(a.category_id);
+                            if (!dbCategoryAssignments.has(pid)) dbCategoryAssignments.set(pid, []);
+                            const list = dbCategoryAssignments.get(pid)!;
+                            if (!list.includes(cid)) list.push(cid);
+                          }
+                        }
+                      }
+                    }
+                  } catch {
+                    // Optional additive junction table prior to SQL migration
                   }
                 }
 
@@ -1315,10 +1350,15 @@ export default async function handler(req: RequestWithQuery, res: ServerResponse
                   normalizedActiveCategories.map((c) => [c.name.toLowerCase(), c])
                 );
 
+                const seenEnrichedProductIds = new Set<string>();
                 const enrichedItems = (configCatalog || [])
                   .filter((item: any) => {
                     if (!item || item.isVisible === false) return false;
                     const pid = String(item.productId || item.id || '').trim();
+                    if (pid) {
+                      if (seenEnrichedProductIds.has(pid)) return false;
+                      seenEnrichedProductIds.add(pid);
+                    }
                     if (pid && catalogMeta[pid]?.isVisible === false) return false;
                     if (pid && dbProdById.size > 0 && uuidRe.test(pid)) {
                       const liveProd = dbProdById.get(pid);
@@ -1357,17 +1397,59 @@ export default async function handler(req: RequestWithQuery, res: ServerResponse
                         : undefined;
                     const effectivePrice = validDiscount !== undefined ? validDiscount : basePrice;
 
-                    const rawCategoryId = String(
-                      liveProd?.category_id ?? metaEntry.categoryId ?? item.categoryId ?? ''
-                    ).trim();
-                    const rawCategoryName = String(
-                      liveProd?.category ?? metaEntry.category ?? item.category ?? ''
-                    ).trim();
+                    const dbAssignIds = dbCategoryAssignments.get(pid) || [];
+                    const hasExplicitMetaCatIds = Array.isArray(metaEntry.categoryIds);
+                    const hasExplicitItemCatIds = Array.isArray(item.categoryIds);
+                    const explicitlyClearedCats =
+                      dbAssignIds.length === 0 &&
+                      ((hasExplicitMetaCatIds && metaEntry.categoryIds.length === 0) ||
+                        (!hasExplicitMetaCatIds && hasExplicitItemCatIds && item.categoryIds.length === 0)) &&
+                      !metaEntry.categoryId &&
+                      !item.categoryId;
+
+                    const rawCategoryId = explicitlyClearedCats
+                      ? ''
+                      : String(metaEntry.categoryId ?? item.categoryId ?? '').trim();
+                    const rawCategoryName = explicitlyClearedCats
+                      ? ''
+                      : String(liveProd?.category ?? metaEntry.category ?? item.category ?? '').trim();
                     const matchedCategory =
-                      (rawCategoryId ? categoryById.get(rawCategoryId) : undefined) ||
-                      (!rawCategoryId && rawCategoryName
-                        ? categoryByName.get(rawCategoryName.toLowerCase())
-                        : undefined);
+                      explicitlyClearedCats
+                        ? undefined
+                        : (rawCategoryId ? categoryById.get(rawCategoryId) : undefined) ||
+                          (!rawCategoryId && rawCategoryName
+                            ? categoryByName.get(rawCategoryName.toLowerCase())
+                            : undefined);
+
+                    const multiCategoryIds: string[] = explicitlyClearedCats
+                      ? []
+                      : Array.from(
+                          new Set(
+                            (dbAssignIds.length > 0
+                              ? dbAssignIds
+                              : hasExplicitMetaCatIds
+                              ? metaEntry.categoryIds
+                              : hasExplicitItemCatIds
+                              ? item.categoryIds
+                              : matchedCategory
+                              ? [matchedCategory.id]
+                              : rawCategoryId
+                              ? [rawCategoryId]
+                              : []
+                            ).filter((id: string) => Boolean(id) && categoryById.has(id))
+                          )
+                        );
+                    const matchedMultiCategories = multiCategoryIds
+                      .map((cid) => categoryById.get(cid))
+                      .filter(Boolean);
+                    const primaryResolvedCategory = matchedMultiCategories[0] || matchedCategory;
+                    const resolvedMultiName =
+                      matchedMultiCategories.length > 0
+                        ? matchedMultiCategories.map((c: any) => c.name).join(', ')
+                        : primaryResolvedCategory
+                        ? primaryResolvedCategory.name
+                        : rawCategoryName || undefined;
+                    const resolvedMultiSlugs = matchedMultiCategories.map((c: any) => c.slug).filter(Boolean);
 
                     return {
                       id: item.id,
@@ -1387,16 +1469,20 @@ export default async function handler(req: RequestWithQuery, res: ServerResponse
                         : {}),
                       description: liveProd?.description ?? item.description ?? '',
                       imageUrl: item.imageUrl || metaEntry.imageUrl || liveProd?.image_url || undefined,
-                      ...(matchedCategory
+                      ...(primaryResolvedCategory
                         ? {
-                            categoryId: matchedCategory.id,
-                            category: matchedCategory.name,
-                            categorySlug: matchedCategory.slug,
+                            categoryId: primaryResolvedCategory.id,
+                            category: resolvedMultiName,
+                            categorySlug: primaryResolvedCategory.slug,
+                            ...(resolvedMultiSlugs.length > 0 ? { categorySlugs: resolvedMultiSlugs } : {}),
                           }
                         : {
                             ...(rawCategoryId ? { categoryId: rawCategoryId } : {}),
                             category: rawCategoryName || undefined,
                           }),
+                      ...(multiCategoryIds.length > 0 || explicitlyClearedCats
+                        ? { categoryIds: multiCategoryIds }
+                        : {}),
                       stock: liveStock,
                       inStock: liveStock !== undefined ? liveStock > 0 : item.inStock ?? true,
                       isVisible: true,
@@ -1412,6 +1498,11 @@ export default async function handler(req: RequestWithQuery, res: ServerResponse
                 // Strictly return ONLY active, non-empty categories belonging to this website/store
                 const nonEmptyCategoryIds = new Set<string>();
                 for (const prod of enrichedItems) {
+                  if (Array.isArray(prod.categoryIds) && prod.categoryIds.length > 0) {
+                    for (const cid of prod.categoryIds) {
+                      if (categoryById.has(cid)) nonEmptyCategoryIds.add(cid);
+                    }
+                  }
                   if (prod.categoryId && categoryById.has(prod.categoryId)) {
                     nonEmptyCategoryIds.add(prod.categoryId);
                   } else if (prod.category) {
@@ -1638,18 +1729,24 @@ export default async function handler(req: RequestWithQuery, res: ServerResponse
             }
           }
 
+          const matchesCategoryItem = (it: any, c: any) =>
+            (Array.isArray(it.categoryIds) && it.categoryIds.includes(c.id)) ||
+            (it.categoryId && it.categoryId === c.id) ||
+            (Array.isArray(it.categorySlugs) && it.categorySlugs.includes(c.slug)) ||
+            (it.categorySlug && String(it.categorySlug).toLowerCase() === String(c.slug || '').toLowerCase()) ||
+            (!(Array.isArray(it.categoryIds) && it.categoryIds.length === 0 && !it.categoryId) &&
+              it.category &&
+              String(it.category)
+                .split(',')
+                .some((t: string) => t.trim().toLowerCase() === String(c.name || '').trim().toLowerCase()));
+
           const rpcItems = Array.isArray(hydratedSite.servicesOrProducts)
             ? hydratedSite.servicesOrProducts.filter((it: any) => it && it.isVisible !== false)
             : [];
           const rpcCats = Array.isArray(hydratedSite.productCategories)
             ? hydratedSite.productCategories.filter((c: any) => {
                 if (!c || c.isActive === false) return false;
-                const matchesItem = rpcItems.some(
-                  (it: any) =>
-                    (it.categoryId && it.categoryId === c.id) ||
-                    (!it.categoryId && it.category && String(it.category).toLowerCase() === String(c.name || '').toLowerCase())
-                );
-                return matchesItem;
+                return rpcItems.some((it: any) => matchesCategoryItem(it, c));
               })
             : [];
           hydratedSite = {
@@ -1673,8 +1770,15 @@ export default async function handler(req: RequestWithQuery, res: ServerResponse
                 if (!c || c.isActive === false) return false;
                 return rpcItems.some(
                   (it: any) =>
+                    (Array.isArray(it.categoryIds) && it.categoryIds.includes(c.id)) ||
                     (it.categoryId && it.categoryId === c.id) ||
-                    (!it.categoryId && it.category && String(it.category).toLowerCase() === String(c.name || '').toLowerCase())
+                    (Array.isArray(it.categorySlugs) && it.categorySlugs.includes(c.slug)) ||
+                    (it.categorySlug && String(it.categorySlug).toLowerCase() === String(c.slug || '').toLowerCase()) ||
+                    (!(Array.isArray(it.categoryIds) && it.categoryIds.length === 0 && !it.categoryId) &&
+                      it.category &&
+                      String(it.category)
+                        .split(',')
+                        .some((t: string) => t.trim().toLowerCase() === String(c.name || '').trim().toLowerCase()))
                 );
               })
             : [];

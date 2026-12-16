@@ -20,6 +20,7 @@ import {
 import {
   buildStorefrontCategorySummaries,
   filterProductsByStorefrontCategory,
+  getProductCategoryDisplayLabel,
 } from '../../lib/productCategories';
 import { GoogleMapsPreview } from './GoogleMapsPreview';
 import {
@@ -587,13 +588,22 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
   const customDomain = (site.customDomain || '').trim().toLowerCase();
   const displayDomain = customDomain || fullDomainUrl;
 
-  const visibleProducts: WebsiteProductItem[] = useMemo(
-    () =>
-      (site.servicesOrProducts || []).filter(
-        (item) => item && item.isVisible !== false && (item.name || '').trim().length > 0
-      ),
-    [site.servicesOrProducts]
-  );
+  const visibleProducts: WebsiteProductItem[] = useMemo(() => {
+    const seenIds = new Set<string>();
+    const deduped: WebsiteProductItem[] = [];
+    for (const item of site.servicesOrProducts || []) {
+      if (!item || item.isVisible === false || (item.name || '').trim().length === 0) {
+        continue;
+      }
+      const key = String(item.productId || item.id || '').trim();
+      if (key) {
+        if (seenIds.has(key)) continue;
+        seenIds.add(key);
+      }
+      deduped.push(item);
+    }
+    return deduped;
+  }, [site.servicesOrProducts]);
 
   const [storefrontSort, setStorefrontSort] = useState<
     'custom' | 'featured' | 'price-low' | 'price-high' | 'name' | 'newest'
@@ -2471,17 +2481,25 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
                             </button>
 
                             <div className="p-4 space-y-2">
-                              {(item.category || item.sku) && (
-                                <div className="text-[11px] text-slate-500 font-medium flex items-center gap-1.5 truncate">
-                                  {item.category && <span>{item.category}</span>}
-                                  {item.category && item.sku && <span aria-hidden="true">·</span>}
-                                  {item.sku && (
-                                    <span className="font-mono text-[10px] text-slate-400">
-                                      {item.sku}
-                                    </span>
-                                  )}
-                                </div>
-                              )}
+                              {(() => {
+                                const cardCatLabel = getProductCategoryDisplayLabel(
+                                  item,
+                                  categoriesList,
+                                  { includeInactive: false, fallbackLabel: '' }
+                                );
+                                if (!cardCatLabel && !item.sku) return null;
+                                return (
+                                  <div className="text-[11px] text-slate-500 font-medium flex items-center gap-1.5 truncate">
+                                    {cardCatLabel && <span>{cardCatLabel}</span>}
+                                    {cardCatLabel && item.sku && <span aria-hidden="true">·</span>}
+                                    {item.sku && (
+                                      <span className="font-mono text-[10px] text-slate-400">
+                                        {item.sku}
+                                      </span>
+                                    )}
+                                  </div>
+                                );
+                              })()}
 
                               <div className="flex items-start justify-between gap-2">
                                 <button
@@ -4980,7 +4998,10 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
               >
                 <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-100">
                   <div className="text-xs text-slate-500 font-medium truncate">
-                    {detailProduct.category || businessName}
+                    {getProductCategoryDisplayLabel(detailProduct, categoriesList, {
+                      includeInactive: false,
+                      fallbackLabel: businessName,
+                    }) || businessName}
                     {detailProduct.sku ? ` · ${detailProduct.sku}` : ''}
                   </div>
                   <button

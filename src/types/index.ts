@@ -42,6 +42,7 @@ export interface Product {
   sku: string;
   category: string;
   categoryId?: string;
+  categoryIds?: string[];
   price: number;
   discountPrice?: number;
   costPrice: number;
@@ -614,8 +615,10 @@ export interface ProductCatalogMetaEntry {
   imageUrl?: string;
   discountPrice?: number;
   categoryId?: string;
+  categoryIds?: string[];
   category?: string;
   categorySlug?: string;
+  categorySlugs?: string[];
   websiteId?: string;
   isVisible?: boolean;
   sortOrder?: number;
@@ -635,8 +638,10 @@ export interface WebsiteProductItem {
   description: string;
   imageUrl?: string;
   categoryId?: string;
+  categoryIds?: string[];
   category?: string;
   categorySlug?: string;
+  categorySlugs?: string[];
   stock?: number;
   inStock?: boolean;
   isVisible?: boolean;

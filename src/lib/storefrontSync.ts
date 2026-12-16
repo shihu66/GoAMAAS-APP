@@ -535,17 +535,66 @@ export function getEffectiveProductUnitPrice(product: {
   return { unitPrice: basePrice, hasDiscount: false };
 }
 
+export interface CategoryMatchInput {
+  id?: string;
+  name?: string;
+  slug?: string;
+}
+
 export function buildWebsiteProductItemFromProduct(
   product: Product,
   sortOrderOverride?: number,
-  categoryMatch?: { id?: string; name?: string; slug?: string } | null
+  categoryMatch?: CategoryMatchInput | CategoryMatchInput[] | null
 ): WebsiteProductItem {
   const { unitPrice, hasDiscount, originalPrice } = getEffectiveProductUnitPrice(product);
   const cleanStock = Math.max(0, Math.trunc(Number(product.stock) || 0));
   const inStock = product.status === 'active' && cleanStock > 0;
-  const resolvedCategoryId = (categoryMatch?.id ?? product.categoryId ?? '').trim() || undefined;
-  const resolvedCategoryName = (categoryMatch?.name ?? product.category ?? '').trim() || undefined;
-  const resolvedCategorySlug = (categoryMatch?.slug ?? '').trim() || undefined;
+
+  const matchList = Array.isArray(categoryMatch)
+    ? categoryMatch.filter((m): m is CategoryMatchInput => Boolean(m && (m.id || m.name)))
+    : categoryMatch && (categoryMatch.id || categoryMatch.name)
+    ? [categoryMatch]
+    : [];
+
+  const explicitlyClearedCategories =
+    Array.isArray(product.categoryIds) && product.categoryIds.length === 0 && !product.categoryId;
+
+  const matchedIds = Array.from(
+    new Set(matchList.map((m) => String(m.id || '').trim()).filter(Boolean))
+  );
+  const productCatIds = Array.isArray(product.categoryIds)
+    ? Array.from(new Set(product.categoryIds.map((id) => String(id || '').trim()).filter(Boolean)))
+    : [];
+
+  const resolvedCategoryIds = explicitlyClearedCategories
+    ? []
+    : productCatIds.length > 0
+    ? productCatIds
+    : matchedIds.length > 0
+    ? matchedIds
+    : product.categoryId
+    ? [product.categoryId]
+    : undefined;
+
+  const resolvedCategoryId = explicitlyClearedCategories
+    ? undefined
+    : (resolvedCategoryIds && resolvedCategoryIds[0]) ||
+      matchedIds[0] ||
+      (product.categoryId || '').trim() ||
+      undefined;
+
+  const matchedNames = Array.from(
+    new Set(matchList.map((m) => String(m.name || '').trim()).filter(Boolean))
+  );
+  const resolvedCategoryName =
+    matchedNames.length > 0
+      ? matchedNames.join(', ')
+      : (product.category || '').trim() || undefined;
+
+  const resolvedCategorySlugs = Array.from(
+    new Set(matchList.map((m) => String(m.slug || '').trim()).filter(Boolean))
+  );
+  const resolvedCategorySlug = resolvedCategorySlugs[0] || undefined;
 
   return {
     id: product.id,
@@ -559,8 +608,10 @@ export function buildWebsiteProductItemFromProduct(
     description: (product.description || '').trim(),
     imageUrl: (product.image || '').trim() || undefined,
     ...(resolvedCategoryId ? { categoryId: resolvedCategoryId } : {}),
+    ...(resolvedCategoryIds !== undefined ? { categoryIds: resolvedCategoryIds } : {}),
     category: resolvedCategoryName,
     ...(resolvedCategorySlug ? { categorySlug: resolvedCategorySlug } : {}),
+    ...(resolvedCategorySlugs.length > 0 ? { categorySlugs: resolvedCategorySlugs } : {}),
     stock: cleanStock,
     inStock,
     isVisible: product.isVisible !== false && product.status !== 'archived',
@@ -573,7 +624,10 @@ export function buildWebsiteProductItemFromProduct(
 export function upsertProductIntoWebsiteCatalog(
   existingItems: WebsiteProductItem[],
   product: Product,
-  options?: { visible?: boolean; categoryMatch?: { id?: string; name?: string; slug?: string } | null }
+  options?: {
+    visible?: boolean;
+    categoryMatch?: CategoryMatchInput | CategoryMatchInput[] | null;
+  }
 ): WebsiteProductItem[] {
   const targetVisible = options?.visible ?? (product.isVisible !== false && product.status === 'active');
   const normalizedProduct: Product = {
@@ -669,6 +723,7 @@ export function mergeStoreProductsWithWebsites(
     let resolvedSortOrder = prod.sortOrder;
     let resolvedIsFeatured = prod.isFeatured;
     let resolvedCategoryId = prod.categoryId;
+    let resolvedCategoryIds = prod.categoryIds;
     let resolvedCategory = prod.category;
 
     for (const site of websites) {
@@ -694,11 +749,29 @@ export function mergeStoreProductsWithWebsites(
           resolvedDiscountPrice =
             metaEntry?.discountPrice ?? publishedMatch?.discountPrice ?? undefined;
         }
-        if (resolvedCategoryId === undefined) {
-          resolvedCategoryId =
-            metaEntry?.categoryId ?? publishedMatch?.categoryId ?? undefined;
+        if (resolvedCategoryIds === undefined) {
+          resolvedCategoryIds =
+            metaEntry?.categoryIds !== undefined
+              ? metaEntry.categoryIds
+              : publishedMatch?.categoryIds;
         }
-        if ((!resolvedCategory || resolvedCategory === 'General') && (metaEntry?.category || publishedMatch?.category)) {
+        if (resolvedCategoryId === undefined && !(Array.isArray(resolvedCategoryIds) && resolvedCategoryIds.length === 0)) {
+          resolvedCategoryId =
+            metaEntry?.categoryId ??
+            (Array.isArray(resolvedCategoryIds) ? resolvedCategoryIds[0] : undefined) ??
+            publishedMatch?.categoryId ??
+            undefined;
+        }
+        if (
+          Array.isArray(resolvedCategoryIds) &&
+          resolvedCategoryIds.length === 0 &&
+          metaEntry?.category
+        ) {
+          resolvedCategory = metaEntry.category;
+        } else if (
+          (!resolvedCategory || resolvedCategory === 'General' || resolvedCategory === 'Uncategorized') &&
+          (metaEntry?.category || publishedMatch?.category)
+        ) {
           resolvedCategory = metaEntry?.category || publishedMatch?.category || resolvedCategory;
         }
         if (resolvedIsVisible === undefined || prod.websiteId === undefined) {
@@ -724,12 +797,20 @@ export function mergeStoreProductsWithWebsites(
       }
     }
 
+    const finalCategoryIds =
+      Array.isArray(resolvedCategoryIds)
+        ? resolvedCategoryIds
+        : resolvedCategoryId
+        ? [resolvedCategoryId]
+        : undefined;
+
     return {
       ...prod,
       websiteId: resolvedWebsiteId,
       image: resolvedImage,
       discountPrice: resolvedDiscountPrice,
       ...(resolvedCategoryId ? { categoryId: resolvedCategoryId } : {}),
+      ...(finalCategoryIds !== undefined ? { categoryIds: finalCategoryIds } : {}),
       category: resolvedCategory,
       isVisible: resolvedIsVisible ?? false,
       sortOrder: resolvedSortOrder,
@@ -787,12 +868,20 @@ export function computeProductWebsiteSyncState(
   const priceDrifted =
     (publishedItem.priceNumeric !== undefined && publishedItem.priceNumeric !== product.price) ||
     (publishedItem.discountPrice ?? undefined) !== expectedDiscount;
+  const prodCatIdsNorm = Array.isArray(product.categoryIds)
+    ? Array.from(new Set(product.categoryIds.filter(Boolean))).sort().join(',')
+    : product.categoryId || '';
+  const pubCatIdsNorm = Array.isArray(publishedItem.categoryIds)
+    ? Array.from(new Set(publishedItem.categoryIds.filter(Boolean))).sort().join(',')
+    : publishedItem.categoryId || '';
+
   const contentDrifted =
     publishedItem.name.trim() !== product.name.trim() ||
     (publishedItem.description || '').trim() !== (product.description || '').trim() ||
     (publishedItem.imageUrl || '') !== (product.image || '') ||
     (publishedItem.category || '') !== (product.category || '') ||
     (publishedItem.categoryId || '') !== (product.categoryId || '') ||
+    pubCatIdsNorm !== prodCatIdsNorm ||
     (publishedItem.stock !== undefined && publishedItem.stock !== product.stock);
 
   if (priceDrifted || contentDrifted || targetSite.deploymentStatus !== 'live') {

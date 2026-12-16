@@ -41,6 +41,7 @@ import {
   MerchantGatewaySecretInput,
   MerchantGatewaySecretStatus,
   ProductCategory,
+  WebsiteProductItem,
 } from '../types';
 import {
   INITIAL_STORES,
@@ -236,7 +237,7 @@ import {
   UNCATEGORIZED_LABEL,
   detachDeletedCategoryFromProducts,
   ensureUniqueCategorySlug,
-  resolveProductCategoryMatch,
+  resolveAllProductCategoryMatches,
   sanitizeCategoriesForTenant,
   sortProductCategories,
   validateProductCategoryInput,
@@ -336,6 +337,14 @@ interface AppContextType {
     product: Partial<Product>,
     options?: { silentToast?: boolean }
   ) => Promise<Product | null>;
+  batchUpdateProductCategoryAssignments: (
+    patches: Array<{
+      productId: string;
+      categoryIds: string[];
+      categoryId?: string;
+      category: string;
+    }>
+  ) => Promise<{ updatedCount: number; failedCount: number }>;
   deleteProduct: (id: string) => Promise<boolean>;
   adjustProductStock: (id: string, delta: number, reason: string) => void;
   publishProductToWebsite: (
@@ -1712,14 +1721,34 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setProductSyncStatusMap((prev) => ({ ...prev, [prod.id]: 'syncing' }));
     }
 
-    const matchedCategory = resolveProductCategoryMatch(
-      prod,
+    const storeScopedCategories = sortProductCategories(
       productCategoriesRef.current.filter((c) => !site.storeId || !c.storeId || c.storeId === site.storeId)
     );
+    const matchedCategories = resolveAllProductCategoryMatches(prod, storeScopedCategories);
+    const explicitlyClearedCategories =
+      Array.isArray(prod.categoryIds) && prod.categoryIds.length === 0 && !prod.categoryId;
+
+    const resolvedCategoryIds = explicitlyClearedCategories
+      ? []
+      : Array.isArray(prod.categoryIds) && prod.categoryIds.length > 0
+      ? Array.from(new Set(prod.categoryIds))
+      : matchedCategories.length > 0
+      ? matchedCategories.map((c) => c.id)
+      : prod.categoryId
+      ? [prod.categoryId]
+      : undefined;
+
+    const resolvedCategoryId = explicitlyClearedCategories
+      ? undefined
+      : (resolvedCategoryIds && resolvedCategoryIds[0]) || matchedCategories[0]?.id || prod.categoryId;
+
     const resolvedCategoryLabel =
-      matchedCategory?.name || (prod.category || '').trim() || UNCATEGORIZED_LABEL;
-    const resolvedCategoryId = matchedCategory?.id || prod.categoryId;
-    const resolvedCategorySlug = matchedCategory?.slug;
+      matchedCategories.length > 0
+        ? matchedCategories.map((c) => c.name).join(', ')
+        : (prod.category || '').trim() || UNCATEGORIZED_LABEL;
+
+    const resolvedCategorySlugs = matchedCategories.map((c) => c.slug).filter(Boolean);
+    const resolvedCategorySlug = resolvedCategorySlugs[0];
 
     const existingMeta = { ...(site.productCatalogMeta || {}) };
     if (opts?.deleteMetaEntry) {
@@ -1732,8 +1761,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             ? prod.discountPrice
             : undefined,
         categoryId: resolvedCategoryId || undefined,
+        categoryIds: resolvedCategoryIds,
         category: resolvedCategoryLabel,
         ...(resolvedCategorySlug ? { categorySlug: resolvedCategorySlug } : {}),
+        ...(resolvedCategorySlugs.length > 0 ? { categorySlugs: resolvedCategorySlugs } : {}),
         websiteId: prod.websiteId ?? site.id,
         isVisible: opts?.removeFromCatalog ? false : prod.isVisible !== false,
         sortOrder: prod.sortOrder,
@@ -1754,15 +1785,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const nextCatalog = shouldAppearInCatalog
       ? upsertProductIntoWebsiteCatalog(site.servicesOrProducts || [], prod, {
-          categoryMatch: matchedCategory
-            ? { id: matchedCategory.id, name: matchedCategory.name, slug: matchedCategory.slug }
-            : { id: prod.categoryId || '', name: resolvedCategoryLabel },
+          categoryMatch:
+            matchedCategories.length > 0
+              ? matchedCategories.map((c) => ({ id: c.id, name: c.name, slug: c.slug }))
+              : explicitlyClearedCategories
+              ? []
+              : { id: prod.categoryId || '', name: resolvedCategoryLabel },
         })
       : removeProductFromWebsiteCatalog(site.servicesOrProducts || [], prod.id);
-
-    const storeScopedCategories = sortProductCategories(
-      productCategoriesRef.current.filter((c) => !site.storeId || !c.storeId || c.storeId === site.storeId)
-    );
 
     if (isSupabaseConfigured && supabase && UUID_REGEX.test(site.id)) {
       const { success, error } = await updateClientWebsiteInDb(
@@ -1891,6 +1921,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ...data,
         storeId: resolvedStoreId,
         image: normalizedInput.image ?? data.image,
+        categoryIds: data.categoryIds ?? normalizedInput.categoryIds,
         discountPrice: normalizedInput.discountPrice ?? data.discountPrice,
         websiteId: normalizedInput.websiteId ?? data.websiteId,
         isVisible: normalizedInput.isVisible ?? data.isVisible,
@@ -1975,7 +2006,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     updated: Partial<Product>,
     options?: { silentToast?: boolean }
   ): Promise<Product | null> => {
-    const existing = products.find((p) => p.id === id);
+    const baseList = productsRef.current.length > 0 ? productsRef.current : products;
+    const existing = baseList.find((p) => p.id === id);
     if (!existing) {
       showToast('Product not found.', 'error');
       return null;
@@ -2001,14 +2033,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           : undefined;
     }
 
-    const prevSnapshot = products;
+    const prevSnapshot = baseList;
     const optimisticItem: Product = { ...existing, ...sanitizedPatch };
-    setProducts((prev) => prev.map((p) => (p.id === id ? optimisticItem : p)));
+    const optimisticList = baseList.map((p) => (p.id === id ? optimisticItem : p));
+    productsRef.current = optimisticList;
+    setProducts(optimisticList);
 
     if (isSupabaseConfigured && user?.id && UUID_REGEX.test(id)) {
       setProductSyncStatusMap((prev) => ({ ...prev, [id]: 'saving' }));
       const { data, error } = await updateProductInDb(id, sanitizedPatch, existing.storeId || activeStore.id);
       if (error || !data) {
+        productsRef.current = prevSnapshot;
         setProducts(prevSnapshot);
         setProductSyncStatusMap((prev) => ({ ...prev, [id]: 'error' }));
         showToast(error?.message || 'Failed to update product in database', 'error');
@@ -2022,6 +2057,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           'categoryId' in sanitizedPatch
             ? sanitizedPatch.categoryId
             : data.categoryId ?? existing.categoryId,
+        categoryIds:
+          'categoryIds' in sanitizedPatch
+            ? sanitizedPatch.categoryIds
+            : data.categoryIds ?? existing.categoryIds,
+        category:
+          'category' in sanitizedPatch
+            ? (sanitizedPatch.category || existing.category)
+            : data.category || existing.category,
         image: sanitizedPatch.image !== undefined ? sanitizedPatch.image : data.image || existing.image,
         discountPrice:
           'discountPrice' in sanitizedPatch ? sanitizedPatch.discountPrice : existing.discountPrice,
@@ -2043,15 +2086,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             : existing.isFeatured,
       };
 
-      setProducts((prev) => prev.map((p) => (p.id === id ? mergedConfirmed : p)));
+      const confirmedList = (productsRef.current.length > 0 ? productsRef.current : prevSnapshot).map((p) =>
+        p.id === id ? mergedConfirmed : p
+      );
+      productsRef.current = confirmedList;
+      setProducts(confirmedList);
 
       // Keep website catalog & productCatalogMeta synchronized whenever linked or previously published
+      const latestWebsitesCount =
+        subscribedWebsitesRef.current.length > 0 ? subscribedWebsitesRef.current.length : subscribedWebsites.length;
       const syncRes = await syncProductCatalogStateToWebsite(mergedConfirmed, {
         targetWebsiteId: mergedConfirmed.websiteId || existing.websiteId,
         forcePublish: Boolean(
           mergedConfirmed.status === 'active' &&
             mergedConfirmed.isVisible !== false &&
-            (mergedConfirmed.websiteId || subscribedWebsites.length > 0)
+            (mergedConfirmed.websiteId || latestWebsitesCount > 0)
         ),
         removeFromCatalog:
           mergedConfirmed.status !== 'active' ||
@@ -2081,6 +2130,194 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       showToast('Product details updated', 'success');
     }
     return optimisticItem;
+  };
+
+  const batchUpdateProductCategoryAssignments = async (
+    patches: Array<{
+      productId: string;
+      categoryIds: string[];
+      categoryId?: string;
+      category: string;
+    }>
+  ): Promise<{ updatedCount: number; failedCount: number }> => {
+    if (!patches || patches.length === 0) {
+      return { updatedCount: 0, failedCount: 0 };
+    }
+
+    const baseList = productsRef.current.length > 0 ? productsRef.current : products;
+    const prodById = new Map<string, Product>(baseList.map((p) => [p.id, p]));
+    const confirmedMap = new Map<string, Product>();
+    let failedCount = 0;
+
+    for (const patch of patches) {
+      const existing = prodById.get(patch.productId);
+      if (!existing) continue;
+
+      const cleanCatIds = Array.from(new Set((patch.categoryIds || []).filter(Boolean)));
+      const normalizedPatch: Partial<Product> = {
+        categoryIds: cleanCatIds,
+        categoryId: patch.categoryId || cleanCatIds[0] || undefined,
+        category: patch.category || UNCATEGORIZED_LABEL,
+      };
+
+      if (isSupabaseConfigured && user?.id && UUID_REGEX.test(existing.id)) {
+        const { data, error } = await updateProductInDb(
+          existing.id,
+          normalizedPatch,
+          existing.storeId || activeStore.id
+        );
+        if (error || !data) {
+          failedCount += 1;
+          continue;
+        }
+        confirmedMap.set(existing.id, {
+          ...existing,
+          ...data,
+          categoryIds: cleanCatIds,
+          categoryId: normalizedPatch.categoryId,
+          category: normalizedPatch.category!,
+          image: data.image || existing.image,
+          discountPrice: existing.discountPrice,
+          websiteId: data.websiteId ?? existing.websiteId,
+          isVisible: data.isVisible ?? existing.isVisible,
+          sortOrder: data.sortOrder ?? existing.sortOrder,
+          isFeatured: existing.isFeatured,
+        });
+      } else {
+        confirmedMap.set(existing.id, {
+          ...existing,
+          ...normalizedPatch,
+        });
+      }
+    }
+
+    if (confirmedMap.size === 0) {
+      return { updatedCount: 0, failedCount };
+    }
+
+    const nextProducts = baseList.map((p) => confirmedMap.get(p.id) || p);
+    productsRef.current = nextProducts;
+    setProducts(nextProducts);
+
+    // Sync all updated products per target website in ONE atomic website update call
+    const latestWebsites =
+      subscribedWebsitesRef.current.length > 0 ? subscribedWebsitesRef.current : subscribedWebsites;
+    const productsBySiteId = new Map<string, Product[]>();
+
+    for (const confirmed of confirmedMap.values()) {
+      const site = resolveTargetWebsiteForProduct(confirmed, confirmed.websiteId);
+      if (!site) continue;
+      if (!productsBySiteId.has(site.id)) productsBySiteId.set(site.id, []);
+      productsBySiteId.get(site.id)!.push(confirmed);
+    }
+
+    const today = new Date().toISOString().split('T')[0];
+    const updatedSitesMap = new Map<string, { servicesOrProducts: WebsiteProductItem[]; productCatalogMeta: Record<string, any> }>();
+
+    for (const [siteId, siteProducts] of productsBySiteId.entries()) {
+      const site = latestWebsites.find((w) => w.id === siteId);
+      if (!site) continue;
+
+      const storeScopedCategories = sortProductCategories(
+        productCategoriesRef.current.filter((c) => !site.storeId || !c.storeId || c.storeId === site.storeId)
+      );
+      const nextMeta = { ...(site.productCatalogMeta || {}) };
+      let nextCatalog = [...(site.servicesOrProducts || [])];
+
+      for (const prod of siteProducts) {
+        const matchedCategories = resolveAllProductCategoryMatches(prod, storeScopedCategories);
+        const explicitlyClearedCategories =
+          Array.isArray(prod.categoryIds) && prod.categoryIds.length === 0 && !prod.categoryId;
+        const resolvedCategoryIds = explicitlyClearedCategories
+          ? []
+          : Array.isArray(prod.categoryIds) && prod.categoryIds.length > 0
+          ? Array.from(new Set(prod.categoryIds))
+          : matchedCategories.length > 0
+          ? matchedCategories.map((c) => c.id)
+          : prod.categoryId
+          ? [prod.categoryId]
+          : undefined;
+        const resolvedCategoryId = explicitlyClearedCategories
+          ? undefined
+          : (resolvedCategoryIds && resolvedCategoryIds[0]) || matchedCategories[0]?.id || prod.categoryId;
+        const resolvedCategoryLabel =
+          matchedCategories.length > 0
+            ? matchedCategories.map((c) => c.name).join(', ')
+            : (prod.category || '').trim() || UNCATEGORIZED_LABEL;
+        const resolvedCategorySlugs = matchedCategories.map((c) => c.slug).filter(Boolean);
+        const resolvedCategorySlug = resolvedCategorySlugs[0];
+
+        nextMeta[prod.id] = {
+          imageUrl: prod.image || undefined,
+          discountPrice:
+            typeof prod.discountPrice === 'number' && prod.discountPrice >= 0 && prod.discountPrice < prod.price
+              ? prod.discountPrice
+              : undefined,
+          categoryId: resolvedCategoryId || undefined,
+          categoryIds: resolvedCategoryIds,
+          category: resolvedCategoryLabel,
+          ...(resolvedCategorySlug ? { categorySlug: resolvedCategorySlug } : {}),
+          ...(resolvedCategorySlugs.length > 0 ? { categorySlugs: resolvedCategorySlugs } : {}),
+          websiteId: prod.websiteId ?? site.id,
+          isVisible: prod.isVisible !== false,
+          sortOrder: prod.sortOrder,
+          isFeatured: prod.isFeatured === true,
+          updatedAt: new Date().toISOString(),
+        };
+
+        const currentlyInCatalog = nextCatalog.some(
+          (item) => item.productId === prod.id || item.id === prod.id
+        );
+        const shouldAppearInCatalog =
+          prod.status === 'active' &&
+          prod.isVisible !== false &&
+          (prod.websiteId === site.id || currentlyInCatalog || latestWebsites.length > 0);
+
+        nextCatalog = shouldAppearInCatalog
+          ? upsertProductIntoWebsiteCatalog(nextCatalog, prod, {
+              categoryMatch:
+                matchedCategories.length > 0
+                  ? matchedCategories.map((c) => ({ id: c.id, name: c.name, slug: c.slug }))
+                  : explicitlyClearedCategories
+                  ? []
+                  : { id: prod.categoryId || '', name: resolvedCategoryLabel },
+            })
+          : removeProductFromWebsiteCatalog(nextCatalog, prod.id);
+      }
+
+      if (isSupabaseConfigured && supabase && UUID_REGEX.test(site.id)) {
+        await updateClientWebsiteInDb(
+          site.id,
+          {
+            servicesOrProducts: nextCatalog,
+            productCatalogMeta: nextMeta,
+            ...(storeScopedCategories.length > 0 ? { productCategories: storeScopedCategories } : {}),
+          },
+          { saveAsDraftOnly: false, clearDraft: false }
+        );
+      }
+
+      updatedSitesMap.set(site.id, { servicesOrProducts: nextCatalog, productCatalogMeta: nextMeta });
+    }
+
+    if (updatedSitesMap.size > 0) {
+      const applyWebsiteBatch = (list: SubscribedWebsite[]) =>
+        list.map((w) => {
+          const patch = updatedSitesMap.get(w.id);
+          return patch
+            ? {
+                ...w,
+                servicesOrProducts: patch.servicesOrProducts,
+                productCatalogMeta: patch.productCatalogMeta,
+                lastUpdatedAt: today,
+              }
+            : w;
+        });
+      subscribedWebsitesRef.current = applyWebsiteBatch(subscribedWebsitesRef.current);
+      setSubscribedWebsites((prev) => applyWebsiteBatch(prev));
+    }
+
+    return { updatedCount: confirmedMap.size, failedCount };
   };
 
   const deleteProduct = async (id: string): Promise<boolean> => {
@@ -2141,32 +2378,71 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (options?.updatedCategory) {
           const updatedCat = options.updatedCategory;
           const prevNameLower = (options.renamedFrom?.name || '').trim().toLowerCase();
-          nextCatalog = nextCatalog.map((item) => {
+          const categoryById = new Map(storeCategories.map((c) => [c.id, c]));
+
+          const applyCategoryRenameToEntry = <
+            T extends {
+              categoryId?: string;
+              categoryIds?: string[];
+              category?: string;
+              categorySlug?: string;
+              categorySlugs?: string[];
+            }
+          >(
+            entry: T
+          ): T | null => {
+            const existingIds =
+              Array.isArray(entry.categoryIds) && entry.categoryIds.length > 0
+                ? entry.categoryIds.filter(Boolean)
+                : entry.categoryId
+                ? [entry.categoryId]
+                : [];
+            const legacyTokens = String(entry.category || '')
+              .split(',')
+              .map((t) => t.trim())
+              .filter(Boolean);
             const matches =
-              item.categoryId === updatedCat.id ||
-              (!item.categoryId &&
+              existingIds.includes(updatedCat.id) ||
+              (existingIds.length === 0 &&
                 prevNameLower.length > 0 &&
-                (item.category || '').trim().toLowerCase() === prevNameLower);
-            if (!matches) return item;
+                legacyTokens.some((t) => t.toLowerCase() === prevNameLower));
+            if (!matches) return null;
+
+            const nextIds =
+              existingIds.length > 0
+                ? Array.from(new Set(existingIds.includes(updatedCat.id) ? existingIds : [...existingIds, updatedCat.id]))
+                : [updatedCat.id];
+            const matchedCats = nextIds
+              .map((cid) => categoryById.get(cid))
+              .filter((c): c is ProductCategory => Boolean(c));
+            const nextLabel =
+              matchedCats.length > 0
+                ? matchedCats.map((c) => c.name).join(', ')
+                : prevNameLower
+                ? legacyTokens
+                    .map((t) => (t.toLowerCase() === prevNameLower ? updatedCat.name : t))
+                    .join(', ') || updatedCat.name
+                : updatedCat.name;
+            const nextSlugs = matchedCats.map((c) => c.slug).filter(Boolean);
+
             return {
-              ...item,
-              categoryId: updatedCat.id,
-              category: updatedCat.name,
-              categorySlug: updatedCat.slug,
+              ...entry,
+              categoryId: nextIds[0],
+              categoryIds: nextIds,
+              category: nextLabel,
+              categorySlug: nextSlugs[0] || updatedCat.slug,
+              ...(nextSlugs.length > 0 ? { categorySlugs: nextSlugs } : {}),
             };
-          });
+          };
+
+          nextCatalog = nextCatalog.map((item) => applyCategoryRenameToEntry(item) || item);
           if (nextMeta) {
             for (const [pid, meta] of Object.entries(nextMeta)) {
               if (!meta) continue;
-              if (
-                meta.categoryId === updatedCat.id ||
-                (!meta.categoryId && prevNameLower && (meta.category || '').trim().toLowerCase() === prevNameLower)
-              ) {
+              const updatedMeta = applyCategoryRenameToEntry(meta);
+              if (updatedMeta) {
                 nextMeta[pid] = {
-                  ...meta,
-                  categoryId: updatedCat.id,
-                  category: updatedCat.name,
-                  categorySlug: updatedCat.slug,
+                  ...updatedMeta,
                   updatedAt: new Date().toISOString(),
                 };
               }
@@ -2177,32 +2453,89 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (options?.deletedCategory) {
           const delCat = options.deletedCategory;
           const delNameLower = (delCat.name || '').trim().toLowerCase();
-          nextCatalog = nextCatalog.map((item) => {
+          const categoryById = new Map(storeCategories.map((c) => [c.id, c]));
+
+          const applyCategoryDeleteToEntry = <
+            T extends {
+              categoryId?: string;
+              categoryIds?: string[];
+              category?: string;
+              categorySlug?: string;
+              categorySlugs?: string[];
+            }
+          >(
+            entry: T
+          ): T | null => {
+            const existingIds =
+              Array.isArray(entry.categoryIds) && entry.categoryIds.length > 0
+                ? entry.categoryIds.filter(Boolean)
+                : entry.categoryId
+                ? [entry.categoryId]
+                : [];
+            const legacyTokens = String(entry.category || '')
+              .split(',')
+              .map((t) => t.trim())
+              .filter(Boolean);
             const matches =
-              item.categoryId === delCat.id ||
-              (!item.categoryId &&
+              existingIds.includes(delCat.id) ||
+              (existingIds.length === 0 &&
                 delNameLower.length > 0 &&
-                (item.category || '').trim().toLowerCase() === delNameLower);
-            if (!matches) return item;
-            const copy = { ...item };
+                legacyTokens.some((t) => t.toLowerCase() === delNameLower));
+            if (!matches) return null;
+
+            const remainingIds = existingIds.filter((cid) => cid !== delCat.id);
+            const copy = { ...entry };
+            if (remainingIds.length > 0) {
+              const remainingCats = remainingIds
+                .map((cid) => categoryById.get(cid))
+                .filter((c): c is ProductCategory => Boolean(c));
+              const nextLabel =
+                remainingCats.length > 0
+                  ? remainingCats.map((c) => c.name).join(', ')
+                  : legacyTokens
+                      .filter((t) => t.toLowerCase() !== delNameLower)
+                      .join(', ') || UNCATEGORIZED_LABEL;
+              const nextSlugs = remainingCats.map((c) => c.slug).filter(Boolean);
+              copy.categoryIds = remainingIds;
+              copy.categoryId = remainingIds[0];
+              copy.category = nextLabel;
+              if (nextSlugs.length > 0) {
+                copy.categorySlug = nextSlugs[0];
+                copy.categorySlugs = nextSlugs;
+              } else {
+                delete copy.categorySlug;
+                delete copy.categorySlugs;
+              }
+              return copy;
+            }
+
+            const remainingLegacyTokens = legacyTokens.filter(
+              (t) =>
+                t.toLowerCase() !== delNameLower &&
+                t.toLowerCase() !== UNCATEGORIZED_LABEL.toLowerCase() &&
+                t.toLowerCase() !== 'general'
+            );
             delete copy.categoryId;
             delete copy.categorySlug;
-            copy.category = UNCATEGORIZED_LABEL;
+            delete copy.categorySlugs;
+            copy.categoryIds = [];
+            copy.category =
+              remainingLegacyTokens.length > 0
+                ? remainingLegacyTokens.join(', ')
+                : UNCATEGORIZED_LABEL;
             return copy;
-          });
+          };
+
+          nextCatalog = nextCatalog.map((item) => applyCategoryDeleteToEntry(item) || item);
           if (nextMeta) {
             for (const [pid, meta] of Object.entries(nextMeta)) {
               if (!meta) continue;
-              if (
-                meta.categoryId === delCat.id ||
-                (!meta.categoryId && delNameLower && (meta.category || '').trim().toLowerCase() === delNameLower)
-              ) {
-                const copyMeta = { ...meta };
-                delete copyMeta.categoryId;
-                delete copyMeta.categorySlug;
-                copyMeta.category = UNCATEGORIZED_LABEL;
-                copyMeta.updatedAt = new Date().toISOString();
-                nextMeta[pid] = copyMeta;
+              const updatedMeta = applyCategoryDeleteToEntry(meta);
+              if (updatedMeta) {
+                nextMeta[pid] = {
+                  ...updatedMeta,
+                  updatedAt: new Date().toISOString(),
+                };
               }
             }
           }
@@ -2527,35 +2860,71 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     productCategoriesRef.current = nextCategories;
     setProductCategories(nextCategories);
 
-    // Keep linked products' category label synced if category name changed
+    // Keep linked products' category labels synced if category name changed (preserving multi-category assignments)
     const renamed = existing.name.trim() !== updatedCategory.name.trim();
     if (renamed) {
       const prevNameLower = existing.name.trim().toLowerCase();
-      setProducts((prev) =>
-        prev.map((p) => {
-          const matched =
-            p.categoryId === id ||
-            (!p.categoryId && (p.category || '').trim().toLowerCase() === prevNameLower);
-          return matched ? { ...p, categoryId: id, category: updatedCategory.name } : p;
-        })
-      );
-      if (isSupabaseConfigured && supabase && userRef.current?.id && UUID_REGEX.test(targetStoreId)) {
-        const affectedProds = productsRef.current.filter(
-          (p) =>
-            p.categoryId === id ||
-            (!p.categoryId && (p.category || '').trim().toLowerCase() === prevNameLower)
+      const categoriesById = new Map(nextCategories.map((c) => [c.id, c]));
+      const dbUpdates: Array<{ id: string; storeId: string; patch: Partial<Product> }> = [];
+
+      const applyRenameToProduct = (p: Product): Product => {
+        const existingIds =
+          Array.isArray(p.categoryIds) && p.categoryIds.length > 0
+            ? p.categoryIds.filter(Boolean)
+            : p.categoryId
+            ? [p.categoryId]
+            : [];
+        const legacyTokens = String(p.category || '')
+          .split(',')
+          .map((t) => t.trim())
+          .filter(Boolean);
+        const matched =
+          existingIds.includes(id) ||
+          (existingIds.length === 0 &&
+            prevNameLower.length > 0 &&
+            legacyTokens.some((t) => t.toLowerCase() === prevNameLower));
+        if (!matched) return p;
+
+        const nextCatIds =
+          existingIds.length > 0
+            ? Array.from(new Set(existingIds.includes(id) ? existingIds : [...existingIds, id]))
+            : [id];
+        const matchedCats = nextCatIds
+          .map((cid) => categoriesById.get(cid))
+          .filter((c): c is ProductCategory => Boolean(c));
+        const nextLabel =
+          matchedCats.length > 0
+            ? matchedCats.map((c) => c.name).join(', ')
+            : legacyTokens
+                .map((t) => (t.toLowerCase() === prevNameLower ? updatedCategory.name : t))
+                .join(', ') || updatedCategory.name;
+
+        const patch: Partial<Product> = {
+          categoryIds: nextCatIds,
+          categoryId: nextCatIds[0],
+          category: nextLabel,
+        };
+        dbUpdates.push({ id: p.id, storeId: p.storeId || targetStoreId, patch });
+        return { ...p, ...patch };
+      };
+
+      const nextProds = productsRef.current.map(applyRenameToProduct);
+      productsRef.current = nextProds;
+      setProducts(nextProds);
+
+      if (isSupabaseConfigured && supabase && userRef.current?.id && UUID_REGEX.test(targetStoreId) && dbUpdates.length > 0) {
+        const updateResults = await Promise.all(
+          dbUpdates
+            .filter((u) => UUID_REGEX.test(u.id))
+            .map((u) => updateProductInDb(u.id, u.patch, u.storeId))
         );
-        await Promise.all(
-          affectedProds
-            .filter((p) => UUID_REGEX.test(p.id))
-            .map((p) =>
-              updateProductInDb(
-                p.id,
-                { categoryId: id, category: updatedCategory.name },
-                p.storeId || targetStoreId
-              )
-            )
-        );
+        const failedUpdate = updateResults.find((r) => r.error);
+        if (failedUpdate?.error) {
+          showToast(
+            `Category renamed, but one or more product records failed to update: ${failedUpdate.error.message}`,
+            'warning'
+          );
+        }
       }
     }
 
@@ -2578,10 +2947,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     const targetStoreId = existing.storeId || activeStore.id;
+    const nextCategories = sortProductCategories(
+      productCategoriesRef.current.filter((c) => c.id !== id)
+    );
     const { updatedProducts, affectedProductIds } = detachDeletedCategoryFromProducts(
       productsRef.current,
       existing,
-      UNCATEGORIZED_LABEL
+      UNCATEGORIZED_LABEL,
+      nextCategories
     );
 
     if (isSupabaseConfigured && supabase && userRef.current?.id && UUID_REGEX.test(targetStoreId)) {
@@ -2593,18 +2966,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
 
       if (affectedProductIds.length > 0) {
-        await Promise.all(
+        const updateResults = await Promise.all(
           affectedProductIds
             .filter((pid) => UUID_REGEX.test(pid))
             .map((pid) => {
-              const prod = productsRef.current.find((p) => p.id === pid);
+              const updatedProd = updatedProducts.find((p) => p.id === pid);
+              const prevProd = productsRef.current.find((p) => p.id === pid);
               return updateProductInDb(
                 pid,
-                { categoryId: undefined, category: UNCATEGORIZED_LABEL },
-                prod?.storeId || targetStoreId
+                {
+                  categoryIds: updatedProd?.categoryIds || [],
+                  categoryId: updatedProd?.categoryId,
+                  category: updatedProd?.category || UNCATEGORIZED_LABEL,
+                },
+                updatedProd?.storeId || prevProd?.storeId || targetStoreId
               );
             })
         );
+        const failedDetach = updateResults.find((r) => r.error);
+        if (failedDetach?.error) {
+          const errMsg = failedDetach.error.message || 'Failed to update detached product categories';
+          showToast(errMsg, 'error');
+          return { success: false, detachedCount: 0, error: errMsg };
+        }
       }
     }
 
@@ -2613,9 +2997,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setProducts(updatedProducts);
     }
 
-    const nextCategories = sortProductCategories(
-      productCategoriesRef.current.filter((c) => c.id !== id)
-    );
     productCategoriesRef.current = nextCategories;
     setProductCategories(nextCategories);
 
@@ -2623,9 +3004,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       deletedCategory: existing,
     });
 
+    const movedToUncategorizedCount = affectedProductIds.filter((pid) => {
+      const updatedProd = updatedProducts.find((p) => p.id === pid);
+      return !updatedProd?.categoryIds || updatedProd.categoryIds.length === 0;
+    }).length;
+
     const msg =
       affectedProductIds.length > 0
-        ? `Deleted category "${existing.name}". ${affectedProductIds.length} product(s) moved to ${UNCATEGORIZED_LABEL}.`
+        ? movedToUncategorizedCount === affectedProductIds.length
+          ? `Deleted category "${existing.name}". ${affectedProductIds.length} product(s) moved to ${UNCATEGORIZED_LABEL}.`
+          : `Deleted category "${existing.name}". Updated category assignments on ${affectedProductIds.length} product(s).`
         : `Deleted category "${existing.name}".`;
     showToast(msg, 'info');
     return { success: true, detachedCount: affectedProductIds.length };
@@ -2682,6 +3070,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       confirmedProd = {
         ...prod,
         ...data,
+        categoryId: data.categoryId ?? prod.categoryId,
+        categoryIds: data.categoryIds ?? prod.categoryIds,
+        category: prod.category || data.category,
         image: prod.image || data.image,
         discountPrice: prod.discountPrice,
         status: 'active',
@@ -2744,6 +3135,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       confirmedProd = {
         ...prod,
         ...data,
+        categoryId: data.categoryId ?? prod.categoryId,
+        categoryIds: data.categoryIds ?? prod.categoryIds,
+        category: prod.category || data.category,
         image: prod.image || data.image,
         discountPrice: prod.discountPrice,
         isVisible: false,
@@ -5667,12 +6061,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         })
       : undefined;
     if (local && isWebsiteTrulyLive(local)) {
+      const localCategories =
+        local.productCategories && local.productCategories.length > 0
+          ? local.productCategories
+          : productCategories.filter((c) => !local.storeId || !c.storeId || c.storeId === local.storeId);
+      const activeLocalCategories = localCategories.filter((c) => c && c.isActive);
       const linkedLocalProducts = products.filter((p) => p.websiteId === local.id);
       const resolvedProducts =
         linkedLocalProducts.length > 0
           ? linkedLocalProducts
               .filter((p) => p.status === 'active' && p.isVisible !== false)
-              .map((p, idx) => buildWebsiteProductItemFromProduct(p, idx))
+              .map((p, idx) => {
+                const matchedCats = resolveAllProductCategoryMatches(p, activeLocalCategories);
+                return buildWebsiteProductItemFromProduct(
+                  p,
+                  idx,
+                  matchedCats.length > 0
+                    ? matchedCats.map((c) => ({ id: c.id, name: c.name, slug: c.slug }))
+                    : undefined
+                );
+              })
           : (local.servicesOrProducts || []).filter((item) => item.isVisible !== false);
 
       const linkedLocalPosts = blogPosts.filter((p) => p.websiteId === local.id);
@@ -7742,6 +8150,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         retryProductWebsiteSync,
         addProduct,
         updateProduct,
+        batchUpdateProductCategoryAssignments,
         deleteProduct,
         adjustProductStock,
         publishProductToWebsite,

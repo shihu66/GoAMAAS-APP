@@ -2,14 +2,17 @@ import React, { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useApp } from '../../context/AppContext';
 import { useLanguage } from '../../context/LanguageContext';
-import { ProductCategory } from '../../types';
+import { Product, ProductCategory } from '../../types';
 import {
   countProductsPerCategory,
+  doesProductBelongToCategory,
   ensureUniqueCategorySlug,
   normalizeManualCategorySlug,
+  resolveAllProductCategoryMatches,
   slugifyCategoryName,
   sortProductCategories,
   validateProductCategoryInput,
+  UNCATEGORIZED_LABEL,
 } from '../../lib/productCategories';
 import {
   Tags,
@@ -28,6 +31,9 @@ import {
   ExternalLink,
   CheckCircle2,
   AlertCircle,
+  Check,
+  FolderPlus,
+  MinusCircle,
 } from 'lucide-react';
 import { Modal } from '../../components/ui/Modal';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
@@ -44,6 +50,8 @@ export const ProductCategoriesPage: React.FC = () => {
     addProductCategory,
     updateProductCategory,
     deleteProductCategory,
+    updateProduct,
+    batchUpdateProductCategoryAssignments,
     uploadWebsiteAsset,
     showToast,
   } = useApp();
@@ -67,6 +75,13 @@ export const ProductCategoriesPage: React.FC = () => {
   const [imageUploadError, setImageUploadError] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
+
+  // Category Assigned Products Modal State
+  const [selectedCategoryForProducts, setSelectedCategoryForProducts] = useState<ProductCategory | null>(null);
+  const [productsModalTab, setProductsModalTab] = useState<'all' | 'assigned' | 'available'>('all');
+  const [productsModalSearch, setProductsModalSearch] = useState('');
+  const [selectedProductIdsForBulk, setSelectedProductIdsForBulk] = useState<string[]>([]);
+  const [isBulkOperating, setIsBulkOperating] = useState(false);
 
   const storeId = activeStore?.id || '';
   const storeWebsites = useMemo(() => {
@@ -93,15 +108,19 @@ export const ProductCategoriesPage: React.FC = () => {
     [storeCategories, storeProducts]
   );
 
-  const categorizedTotalCount = useMemo(() => {
-    let sum = 0;
-    categoryProductCounts.forEach((cnt) => {
-      sum += cnt;
-    });
-    return sum;
-  }, [categoryProductCounts]);
-
-  const uncategorizedCount = Math.max(0, storeProducts.length - categorizedTotalCount);
+  const { categorizedTotalCount, uncategorizedCount } = useMemo(() => {
+    const categorizedIds = new Set<string>();
+    for (const prod of storeProducts) {
+      if (storeCategories.some((cat) => doesProductBelongToCategory(prod, cat))) {
+        categorizedIds.add(prod.id);
+      }
+    }
+    const categorized = categorizedIds.size;
+    return {
+      categorizedTotalCount: categorized,
+      uncategorizedCount: Math.max(0, storeProducts.length - categorized),
+    };
+  }, [storeCategories, storeProducts]);
 
   const filteredCategories = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -145,6 +164,187 @@ export const ProductCategoriesPage: React.FC = () => {
     setImageUploadError(null);
     setFormError(null);
     setIsModalOpen(true);
+  };
+
+  const openAssignedProductsModal = (cat: ProductCategory) => {
+    setSelectedCategoryForProducts(cat);
+    setProductsModalTab('all');
+    setProductsModalSearch('');
+    setSelectedProductIdsForBulk([]);
+  };
+
+  const closeAssignedProductsModal = () => {
+    setSelectedCategoryForProducts(null);
+    setSelectedProductIdsForBulk([]);
+    setProductsModalSearch('');
+  };
+
+  const modalAssignedProducts = useMemo(() => {
+    if (!selectedCategoryForProducts) return [];
+    return storeProducts.filter((p) =>
+      doesProductBelongToCategory(p, selectedCategoryForProducts)
+    );
+  }, [storeProducts, selectedCategoryForProducts]);
+
+  const modalAvailableProducts = useMemo(() => {
+    if (!selectedCategoryForProducts) return [];
+    return storeProducts.filter(
+      (p) => !doesProductBelongToCategory(p, selectedCategoryForProducts)
+    );
+  }, [storeProducts, selectedCategoryForProducts]);
+
+  const activeModalList =
+    productsModalTab === 'all'
+      ? storeProducts
+      : productsModalTab === 'assigned'
+      ? modalAssignedProducts
+      : modalAvailableProducts;
+
+  const filteredModalProducts = useMemo(() => {
+    const q = productsModalSearch.trim().toLowerCase();
+    if (!q) return activeModalList;
+    return activeModalList.filter(
+      (p) =>
+        p.name.toLowerCase().includes(q) ||
+        (p.sku && p.sku.toLowerCase().includes(q)) ||
+        (p.category && p.category.toLowerCase().includes(q))
+    );
+  }, [activeModalList, productsModalSearch]);
+
+  const getProductAssignedCategoryIds = (prod: Product): string[] => {
+    if (Array.isArray(prod.categoryIds) && prod.categoryIds.length === 0 && !prod.categoryId) {
+      return [];
+    }
+    const validStoreCatIdSet = new Set(storeCategories.map((c) => c.id));
+    const rawIds =
+      Array.isArray(prod.categoryIds) && prod.categoryIds.length > 0
+        ? prod.categoryIds.filter((id) => Boolean(id) && (validStoreCatIdSet.size === 0 || validStoreCatIdSet.has(id)))
+        : prod.categoryId && (validStoreCatIdSet.size === 0 || validStoreCatIdSet.has(prod.categoryId))
+        ? [prod.categoryId]
+        : [];
+    const matchedIds = resolveAllProductCategoryMatches(prod, storeCategories).map((c) => c.id);
+    return Array.from(new Set([...rawIds, ...matchedIds]));
+  };
+
+  const buildUpdatedCategoryFields = (nextCategoryIds: string[]) => {
+    const cleanIds = Array.from(new Set(nextCategoryIds.filter(Boolean)));
+    const matchedCats = storeCategories.filter((c) => cleanIds.includes(c.id));
+    const categoryLabel =
+      matchedCats.length > 0
+        ? matchedCats.map((c) => c.name).join(', ')
+        : UNCATEGORIZED_LABEL;
+    return {
+      categoryIds: cleanIds,
+      categoryId: cleanIds[0] || undefined,
+      category: categoryLabel,
+    };
+  };
+
+  const handleAssignProductToCategory = async (prod: Product, cat: ProductCategory) => {
+    const existingIds = getProductAssignedCategoryIds(prod);
+    if (existingIds.includes(cat.id)) return;
+    const patch = buildUpdatedCategoryFields([...existingIds, cat.id]);
+    const updated = await updateProduct(prod.id, patch, { silentToast: true });
+    if (updated) {
+      showToast(`Added "${prod.name}" to ${cat.name}.`, 'success');
+    }
+  };
+
+  const handleRemoveProductFromCategory = async (prod: Product, cat: ProductCategory) => {
+    const existingIds = getProductAssignedCategoryIds(prod);
+    const nextCategoryIds = existingIds.filter((cid) => cid !== cat.id);
+    const patch = buildUpdatedCategoryFields(nextCategoryIds);
+    const updated = await updateProduct(prod.id, patch, { silentToast: true });
+    if (updated) {
+      showToast(`Removed "${prod.name}" from ${cat.name}. Product was not deleted.`, 'success');
+    }
+  };
+
+  const handleBulkAssignToCategory = async () => {
+    if (!selectedCategoryForProducts || selectedProductIdsForBulk.length === 0) return;
+    setIsBulkOperating(true);
+    try {
+      const patches: Array<{
+        productId: string;
+        categoryIds: string[];
+        categoryId?: string;
+        category: string;
+      }> = [];
+      for (const prodId of selectedProductIdsForBulk) {
+        const prod = storeProducts.find((p) => p.id === prodId);
+        if (!prod) continue;
+        const existingIds = getProductAssignedCategoryIds(prod);
+        if (!existingIds.includes(selectedCategoryForProducts.id)) {
+          const patch = buildUpdatedCategoryFields([...existingIds, selectedCategoryForProducts.id]);
+          patches.push({ productId: prod.id, ...patch });
+        }
+      }
+      if (patches.length > 0) {
+        const { updatedCount, failedCount } = await batchUpdateProductCategoryAssignments(patches);
+        if (updatedCount > 0) {
+          showToast(
+            `Added ${updatedCount} product(s) to ${selectedCategoryForProducts.name}.`,
+            failedCount > 0 ? 'warning' : 'success'
+          );
+        } else if (failedCount > 0) {
+          showToast('Failed to assign selected products to category.', 'error');
+        }
+      }
+      setSelectedProductIdsForBulk([]);
+    } finally {
+      setIsBulkOperating(false);
+    }
+  };
+
+  const handleBulkRemoveFromCategory = async () => {
+    if (!selectedCategoryForProducts || selectedProductIdsForBulk.length === 0) return;
+    setIsBulkOperating(true);
+    try {
+      const patches: Array<{
+        productId: string;
+        categoryIds: string[];
+        categoryId?: string;
+        category: string;
+      }> = [];
+      for (const prodId of selectedProductIdsForBulk) {
+        const prod = storeProducts.find((p) => p.id === prodId);
+        if (!prod) continue;
+        const existingIds = getProductAssignedCategoryIds(prod);
+        if (existingIds.includes(selectedCategoryForProducts.id)) {
+          const nextCategoryIds = existingIds.filter((cid) => cid !== selectedCategoryForProducts.id);
+          const patch = buildUpdatedCategoryFields(nextCategoryIds);
+          patches.push({ productId: prod.id, ...patch });
+        }
+      }
+      if (patches.length > 0) {
+        const { updatedCount, failedCount } = await batchUpdateProductCategoryAssignments(patches);
+        if (updatedCount > 0) {
+          showToast(
+            `Removed ${updatedCount} product(s) from ${selectedCategoryForProducts.name}. Products were not deleted.`,
+            failedCount > 0 ? 'warning' : 'success'
+          );
+        } else if (failedCount > 0) {
+          showToast('Failed to remove selected products from category.', 'error');
+        }
+      }
+      setSelectedProductIdsForBulk([]);
+    } finally {
+      setIsBulkOperating(false);
+    }
+  };
+
+  const toggleSelectAllModal = () => {
+    if (selectedProductIdsForBulk.length === filteredModalProducts.length) {
+      setSelectedProductIdsForBulk([]);
+    } else {
+      setSelectedProductIdsForBulk(filteredModalProducts.map((p) => p.id));
+    }
+  };
+
+  const toggleSelectProduct = (id: string) => {
+    setSelectedProductIdsForBulk((prev) =>
+      prev.includes(id) ? prev.filter((p) => p !== id) : [...prev, id]
+    );
   };
 
   const handleNameChange = (value: string) => {
@@ -543,14 +743,15 @@ export const ProductCategoriesPage: React.FC = () => {
                       </td>
 
                       <td className="py-3.5 px-4 text-center">
-                        <Link
-                          to={`/dashboard/products`}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-mono font-semibold hover:bg-blue-50 dark:hover:bg-blue-950/40 hover:text-blue-600"
-                          title="Products in this category"
+                        <button
+                          type="button"
+                          onClick={() => openAssignedProductsModal(cat)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 font-mono font-semibold hover:bg-blue-100 dark:hover:bg-blue-900/60 transition-colors cursor-pointer"
+                          title="View and manage assigned products"
                         >
                           <Package className="w-3 h-3" />
                           <span>{count}</span>
-                        </Link>
+                        </button>
                       </td>
 
                       <td className="py-3.5 px-4">
@@ -569,6 +770,15 @@ export const ProductCategoriesPage: React.FC = () => {
 
                       <td className="py-3.5 px-4 text-right">
                         <div className="inline-flex items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => openAssignedProductsModal(cat)}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50/70 dark:bg-blue-950/30 text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-950/60 text-[11px] font-semibold cursor-pointer whitespace-nowrap transition-colors"
+                            title="Add or remove products in this category"
+                          >
+                            <Package className="w-3.5 h-3.5" />
+                            <span>Manage Products</span>
+                          </button>
                           <button
                             type="button"
                             onClick={() => void handleToggleActive(cat)}
@@ -803,6 +1013,336 @@ export const ProductCategoriesPage: React.FC = () => {
         </form>
       </Modal>
 
+      {/* Category Assigned Products Management Modal */}
+      <Modal
+        isOpen={Boolean(selectedCategoryForProducts)}
+        onClose={closeAssignedProductsModal}
+        title={
+          selectedCategoryForProducts
+            ? `Manage Products — ${selectedCategoryForProducts.name}`
+            : 'Category Products'
+        }
+        description={
+          selectedCategoryForProducts
+            ? `View, assign, or remove products for this category. Products can be assigned to multiple categories at the same time.`
+            : ''
+        }
+        maxWidth="4xl"
+      >
+        {selectedCategoryForProducts && (
+          <div className="space-y-4">
+            {/* Modal Tabs and Search */}
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
+              <div className="flex flex-wrap items-center gap-1.5 p-1 bg-slate-100 dark:bg-slate-800/80 rounded-xl">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProductsModalTab('all');
+                    setSelectedProductIdsForBulk([]);
+                  }}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer flex items-center gap-1.5 ${
+                    productsModalTab === 'all'
+                      ? 'bg-white dark:bg-slate-900 text-blue-600 dark:text-blue-400 shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  <Package className="w-3.5 h-3.5" />
+                  <span>All Products</span>
+                  <span className="px-1.5 py-0.2 rounded-full bg-slate-200 dark:bg-slate-700 text-[10px] tabular-nums">
+                    {storeProducts.length}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProductsModalTab('assigned');
+                    setSelectedProductIdsForBulk([]);
+                  }}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer flex items-center gap-1.5 ${
+                    productsModalTab === 'assigned'
+                      ? 'bg-white dark:bg-slate-900 text-blue-600 dark:text-blue-400 shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>Assigned</span>
+                  <span className="px-1.5 py-0.2 rounded-full bg-slate-200 dark:bg-slate-700 text-[10px] tabular-nums">
+                    {modalAssignedProducts.length}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProductsModalTab('available');
+                    setSelectedProductIdsForBulk([]);
+                  }}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer flex items-center gap-1.5 ${
+                    productsModalTab === 'available'
+                      ? 'bg-white dark:bg-slate-900 text-blue-600 dark:text-blue-400 shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  <FolderPlus className="w-3.5 h-3.5" />
+                  <span>Available</span>
+                  <span className="px-1.5 py-0.2 rounded-full bg-slate-200 dark:bg-slate-700 text-[10px] tabular-nums">
+                    {modalAvailableProducts.length}
+                  </span>
+                </button>
+              </div>
+
+              <div className="relative w-full sm:w-64">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-3 pointer-events-none" />
+                <input
+                  type="text"
+                  value={productsModalSearch}
+                  onChange={(e) => setProductsModalSearch(e.target.value)}
+                  placeholder="Search products by name or SKU..."
+                  className="w-full min-h-[36px] pl-9 pr-3 py-1.5 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-hidden focus:ring-1 focus:ring-blue-500"
+                />
+              </div>
+            </div>
+
+            {/* Bulk Actions Bar */}
+            {selectedProductIdsForBulk.length > 0 && (() => {
+              const selectedAssignedCount = selectedProductIdsForBulk.filter((pid) => {
+                const p = storeProducts.find((item) => item.id === pid);
+                return p ? doesProductBelongToCategory(p, selectedCategoryForProducts) : false;
+              }).length;
+              const selectedUnassignedCount = selectedProductIdsForBulk.length - selectedAssignedCount;
+              return (
+                <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-blue-50/80 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-900/60 text-xs">
+                  <span className="font-medium text-blue-900 dark:text-blue-200">
+                    {selectedProductIdsForBulk.length} product(s) selected
+                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedProductIdsForBulk([])}
+                      className="px-2.5 py-1 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-white/60 dark:hover:bg-slate-800 text-[11px] font-medium cursor-pointer"
+                    >
+                      Clear selection
+                    </button>
+                    {selectedUnassignedCount > 0 && (
+                      <button
+                        type="button"
+                        disabled={isBulkOperating}
+                        onClick={() => void handleBulkAssignToCategory()}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-semibold text-xs shadow-xs cursor-pointer"
+                      >
+                        {isBulkOperating ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Plus className="w-3.5 h-3.5" />
+                        )}
+                        <span>
+                          Add {selectedUnassignedCount === selectedProductIdsForBulk.length ? 'Selected' : `(${selectedUnassignedCount})`} to Category
+                        </span>
+                      </button>
+                    )}
+                    {selectedAssignedCount > 0 && (
+                      <button
+                        type="button"
+                        disabled={isBulkOperating}
+                        onClick={() => void handleBulkRemoveFromCategory()}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white font-semibold text-xs shadow-xs cursor-pointer"
+                      >
+                        {isBulkOperating ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <MinusCircle className="w-3.5 h-3.5" />
+                        )}
+                        <span>
+                          Remove {selectedAssignedCount === selectedProductIdsForBulk.length ? 'Selected' : `(${selectedAssignedCount})`} from Category
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* Products List */}
+            {filteredModalProducts.length === 0 ? (
+              <div className="py-12 text-center text-xs text-slate-500">
+                {storeProducts.length === 0 ? (
+                  <div className="space-y-2">
+                    <p className="font-semibold text-slate-700 dark:text-slate-300">
+                      No products in your store yet.
+                    </p>
+                    <p className="text-slate-400 max-w-sm mx-auto">
+                      Create products in your Products catalog first, then assign them to categories here.
+                    </p>
+                  </div>
+                ) : productsModalTab === 'assigned' ? (
+                  <div className="space-y-2">
+                    <p className="font-semibold text-slate-700 dark:text-slate-300">
+                      No products assigned to "{selectedCategoryForProducts.name}" yet.
+                    </p>
+                    <p className="text-slate-400 max-w-sm mx-auto">
+                      Switch to "All Products" or "Available" above to select and assign existing products to this category.
+                    </p>
+                  </div>
+                ) : productsModalTab === 'available' ? (
+                  <div className="space-y-2">
+                    <p className="font-semibold text-slate-700 dark:text-slate-300">
+                      No additional products available to assign.
+                    </p>
+                    <p className="text-slate-400 max-w-sm mx-auto">
+                      All products in your store are already assigned to this category, or no products match your filter.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    <p className="font-semibold text-slate-700 dark:text-slate-300">
+                      No products match "{productsModalSearch}".
+                    </p>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="max-h-[50vh] overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800">
+                <div className="p-2.5 bg-slate-50 dark:bg-slate-800/60 flex items-center justify-between text-[11px] font-semibold text-slate-500 sticky top-0 z-10 backdrop-blur-xs">
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={
+                        filteredModalProducts.length > 0 &&
+                        selectedProductIdsForBulk.length === filteredModalProducts.length
+                      }
+                      onChange={toggleSelectAllModal}
+                      className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                    />
+                    <span>Select All ({filteredModalProducts.length})</span>
+                  </div>
+                  <span>Category Membership</span>
+                </div>
+
+                {filteredModalProducts.map((prod) => {
+                  const isChecked = selectedProductIdsForBulk.includes(prod.id);
+                  const isAlreadyAssigned = doesProductBelongToCategory(
+                    prod,
+                    selectedCategoryForProducts
+                  );
+                  const prodCategoryIds = getProductAssignedCategoryIds(prod);
+                  const assignedCatNames = prodCategoryIds
+                    .map((cid) => storeCategories.find((c) => c.id === cid)?.name)
+                    .filter(Boolean) as string[];
+
+                  return (
+                    <div
+                      key={prod.id}
+                      className={`p-3 flex items-center justify-between gap-3 transition-colors ${
+                        isAlreadyAssigned
+                          ? 'bg-emerald-50/35 dark:bg-emerald-950/15 hover:bg-emerald-50/60 dark:hover:bg-emerald-950/25'
+                          : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                      }`}
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          onChange={() => toggleSelectProduct(prod.id)}
+                          className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer shrink-0"
+                        />
+                        {prod.image ? (
+                          <img
+                            src={prod.image}
+                            alt={prod.name}
+                            referrerPolicy="no-referrer"
+                            className="w-10 h-10 rounded-lg object-cover border border-slate-200 dark:border-slate-700 shrink-0 bg-white dark:bg-slate-900"
+                          />
+                        ) : (
+                          <div className="w-10 h-10 rounded-lg bg-slate-100 dark:bg-slate-800 flex items-center justify-center shrink-0 text-slate-400">
+                            <Package className="w-4 h-4" />
+                          </div>
+                        )}
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <p className="font-semibold text-xs text-slate-900 dark:text-white truncate">
+                              {prod.name}
+                            </p>
+                            {isAlreadyAssigned && (
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 text-[10px] font-semibold shrink-0">
+                                <Check className="w-2.5 h-2.5" />
+                                <span>Assigned</span>
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-2 text-[11px] text-slate-500 flex-wrap mt-0.5">
+                            {prod.sku && <span>SKU: {prod.sku}</span>}
+                            <span>•</span>
+                            <span className="tabular-nums font-medium text-slate-700 dark:text-slate-300">
+                              ৳{prod.price.toLocaleString()}
+                            </span>
+                            <span>•</span>
+                            <span className="tabular-nums">Stock: {prod.stock}</span>
+                          </div>
+                          {assignedCatNames.length > 0 && (
+                            <div className="flex items-center gap-1 flex-wrap mt-1">
+                              {assignedCatNames.map((cName) => (
+                                <span
+                                  key={cName}
+                                  className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${
+                                    cName === selectedCategoryForProducts.name
+                                      ? 'bg-blue-100 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 font-semibold'
+                                      : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
+                                  }`}
+                                >
+                                  {cName}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="shrink-0">
+                        {isAlreadyAssigned ? (
+                          <button
+                            type="button"
+                            onClick={() => void handleRemoveProductFromCategory(prod, selectedCategoryForProducts)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-200 dark:border-rose-900/50 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 text-xs font-medium cursor-pointer transition-colors"
+                            title="Remove from this category (does NOT delete product)"
+                          >
+                            <MinusCircle className="w-3.5 h-3.5" />
+                            <span>Remove</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => void handleAssignProductToCategory(prod, selectedCategoryForProducts)}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer shadow-xs transition-colors"
+                            title="Add to this category"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>Add</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            <div className="flex items-center justify-between pt-3 border-t border-slate-100 dark:border-slate-800 text-xs text-slate-500">
+              <span className="text-[11px]">
+                Removing a product from a category only updates its category assignments. Products remain safely in your catalog.
+              </span>
+              <button
+                type="button"
+                onClick={closeAssignedProductsModal}
+                className="px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-medium cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
       {/* Safe Deletion Confirm Dialog */}
       <ConfirmDialog
         isOpen={Boolean(deleteTarget)}
@@ -817,7 +1357,7 @@ export const ProductCategoriesPage: React.FC = () => {
           if (!deleteTarget) return '';
           const linkedCount = categoryProductCounts.get(deleteTarget.id) || 0;
           if (linkedCount > 0) {
-            return `${linkedCount} product(s) are currently assigned to "${deleteTarget.name}". Deleting this category will NOT delete any products — they will safely become Uncategorized.`;
+            return `${linkedCount} product(s) are currently assigned to "${deleteTarget.name}". Deleting this category will NOT delete any products — it will only be detached from them (products with no remaining categories become Uncategorized).`;
           }
           return `Are you sure you want to delete "${deleteTarget.name}"? No products are currently assigned to it.`;
         })()}
