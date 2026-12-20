@@ -1,0 +1,680 @@
+-- ==============================================================================
+-- GoAMAAS Finding 1 — Manual Two-Session PostgreSQL Concurrency Test Runbook
+-- File: proposed_migrations/20261220_finding1_postgres_concurrency_tests.sql
+--
+-- STATUS: NOT EXECUTED IN THIS REPOSITORY ENVIRONMENT.
+-- These scenarios are MANUAL staging verification tests requiring two concurrent
+-- PostgreSQL sessions (psql Session A & psql Session B) connected ONLY to:
+--   STAGING Supabase project: umiheyukaddfaupsyooh
+--
+-- STRICT SAFETY RULES:
+--   1. NEVER run against production (rqmgnewipgqgmvzpbrfn).
+--   2. NEVER use real customer/merchant records or real Storage objects.
+--   3. All fixture rows use synthetic f1000000-... UUIDs and are cleaned up via
+--      ROLLBACK (inside transactions) or explicit synthetic DELETE cleanup at end.
+--   4. Do NOT report these tests as passed until actually executed on staging.
+-- ==============================================================================
+
+-- ==============================================================================
+-- GLOBAL PREREQUISITES & SYNTHETIC FIXTURE SETUP (Run in Session A once)
+-- ==============================================================================
+-- Replace <ADMIN_UUID> with the staging verified primary platform admin UUID
+-- (public.profiles.email = 'official.amaas.dev@gmail.com', role = 'admin').
+--
+-- \set admin_id '<ADMIN_UUID>'
+-- \set owner_id 'f1000000-0000-4000-8000-000000000001'
+-- \set website_id 'f1000000-0000-4000-8000-000000000011'
+-- \set website2_id 'f1000000-0000-4000-8000-000000000012'
+-- \set store_id 'f1000000-0000-4000-8000-000000000021'
+-- \set product_id 'f1000000-0000-4000-8000-000000000031'
+-- \set order_id 'f1000000-0000-4000-8000-000000000041'
+-- \set profile_id 'f1000000-0000-4000-8000-000000000051'
+-- \set audit_id 'f1000000-0000-4000-8000-000000000061'
+-- \set token_a 'f1000000-0000-4000-8000-0000000000a1'
+-- \set token_b 'f1000000-0000-4000-8000-0000000000b2'
+--
+-- Prerequisites:
+--   1. Finding 2 migration (20261219) and Finding 1 migration (20261220) applied on staging.
+--   2. Both Session A and Session B set role/claims when testing as service_role:
+--        SET LOCAL ROLE service_role;
+--      (For writer sessions simulating merchant writes, use postgres/service_role so
+--       triggers fire identically without needing merchant JWTs.)
+--   3. Because two concurrent sessions must observe committed fixtures, create ONLY
+--      isolated synthetic fixture rows prefixed with 'f1000000-' / 'f1-test-', and
+--      ALWAYS run the FINAL CLEANUP block at the bottom of this file after finishing.
+--
+-- Setup (commit synthetic fixtures — NO real merchant/customer data):
+-- BEGIN;
+--   INSERT INTO public.stores (id, owner_id, name, slug, currency)
+--   VALUES ('f1000000-0000-4000-8000-000000000021', :'owner_id', 'F1 Synthetic Store', 'f1-synthetic-store', 'BDT')
+--   ON CONFLICT (id) DO NOTHING;
+--
+--   INSERT INTO public.products (id, store_id, name, price, stock, image_url)
+--   VALUES ('f1000000-0000-4000-8000-000000000031', 'f1000000-0000-4000-8000-000000000021', 'F1 Synthetic Product', 100, 10, NULL)
+--   ON CONFLICT (id) DO NOTHING;
+--
+--   INSERT INTO public.website_lifecycle_audit_logs (
+--     id, website_id, admin_id, action, reason, previous_status, new_status,
+--     previous_deployment_status, new_deployment_status, payment_status_snapshot
+--   ) VALUES (
+--     'f1000000-0000-4000-8000-000000000061', :'website_id', :'admin_id',
+--     'delete', 'F1 synthetic concurrency test', 'active', 'deleted',
+--     'live', 'deleted', 'paid'
+--   ) ON CONFLICT (id) DO NOTHING;
+--
+--   INSERT INTO public.website_deletion_storage_cleanups (
+--     website_id, audit_log_id, admin_id, owner_user_id, preserved_store_id,
+--     is_shared_store, store_preserved, subdomain, business_name,
+--     cleanup_scope_prefixes, cleanup_object_paths, cleanup_status
+--   ) VALUES (
+--     :'website_id', 'f1000000-0000-4000-8000-000000000061', :'admin_id', :'owner_id',
+--     'f1000000-0000-4000-8000-000000000021', true, true, 'f1-synth-site', 'F1 Synthetic Site',
+--     jsonb_build_array('f1000000-0000-4000-8000-000000000001/f1000000-0000-4000-8000-000000000011'),
+--     '[]'::jsonb, 'pending'
+--   ) ON CONFLICT (website_id) DO NOTHING;
+-- COMMIT;
+
+
+-- ==============================================================================
+-- SCENARIO 1: Concurrent Writer vs admin_verify_storage_paths_for_deletion
+-- ==============================================================================
+-- Purpose: Confirm Tier 4 advisory lock serializes writer trigger and verify RPC
+--          with zero deadlocks, and reservation ends in 'referenced_aborted'.
+--
+-- Pre-state (run & commit in Session A):
+--   DELETE FROM public.storage_deletion_reservations
+--   WHERE object_path_lower = 'f1000000-0000-4000-8000-000000000001/f1000000-0000-4000-8000-000000000011/products/s1.png';
+--   UPDATE public.products SET image_url = NULL WHERE id = 'f1000000-0000-4000-8000-000000000031';
+--
+-- Step 1 — Session A (keep transaction open):
+--   BEGIN;
+--   SET LOCAL ROLE service_role;
+--   SELECT public.admin_verify_storage_paths_for_deletion(
+--     :'admin_id'::uuid,
+--     jsonb_build_array('f1000000-0000-4000-8000-000000000001/f1000000-0000-4000-8000-000000000011/products/s1.png'),
+--     :'website_id'::uuid,
+--     NULL
+--   ) AS s1_verify_res;
+--   -- Expected: success = true, safeToDeletePaths contains s1.png, serverNow & leaseExpiresAt populated (+2 min).
+--
+-- Step 2 — Session B (run while Session A is still OPEN):
+--   BEGIN;
+--   UPDATE public.products
+--   SET image_url = 'https://umiheyukaddfaupsyooh.supabase.co/storage/v1/object/public/website-assets/f1000000-0000-4000-8000-000000000001/f1000000-0000-4000-8000-000000000011/products/s1.png'
+--   WHERE id = 'f1000000-0000-4000-8000-000000000031';
+--   -- Expected: Session B BLOCKS waiting for Session A's Tier 4 advisory lock (no deadlock).
+--
+-- Step 3 — Session A:
+--   COMMIT;
+--
+-- Step 4 — Session B:
+--   -- Now Session B unblocks and completes UPDATE.
+--   COMMIT;
+--
+-- Step 5 — Explicit Assertion (Session A):
+--   DO $$
+--   DECLARE v_row RECORD;
+--   BEGIN
+--     SELECT status, referenced_by_table INTO v_row
+--     FROM public.storage_deletion_reservations
+--     WHERE object_path_lower = 'f1000000-0000-4000-8000-000000000001/f1000000-0000-4000-8000-000000000011/products/s1.png';
+--     IF v_row.status IS DISTINCT FROM 'referenced_aborted' OR v_row.referenced_by_table IS DISTINCT FROM 'products' THEN
+--       RAISE EXCEPTION 'SCENARIO 1 FAILED: status=%, referenced_by_table=%', v_row.status, v_row.referenced_by_table;
+--     END IF;
+--     RAISE NOTICE 'SCENARIO 1 PASSED';
+--   END $$;
+--
+-- Cleanup (Session A):
+--   BEGIN;
+--   UPDATE public.products SET image_url = NULL WHERE id = 'f1000000-0000-4000-8000-000000000031';
+--   DELETE FROM public.storage_deletion_reservations
+--   WHERE object_path_lower = 'f1000000-0000-4000-8000-000000000001/f1000000-0000-4000-8000-000000000011/products/s1.png';
+--   COMMIT;
+
+
+-- ==============================================================================
+-- SCENARIO 2: Two Concurrent Initial Verify Claims (Both p_verification_token IS NULL)
+-- ==============================================================================
+-- Purpose: Confirm active unexpired verification_token cannot be overwritten by
+--          a second worker calling with p_verification_token = NULL.
+--
+-- Pre-state (Session A, committed):
+--   DELETE FROM public.storage_deletion_reservations
+--   WHERE object_path_lower = 'f1000000-0000-4000-8000-000000000001/f1000000-0000-4000-8000-000000000011/products/s2.png';
+--
+-- Step 1 — Session A (hold open):
+--   BEGIN;
+--   SET LOCAL ROLE service_role;
+--   SELECT public.admin_verify_storage_paths_for_deletion(
+--     :'admin_id'::uuid,
+--     jsonb_build_array('f1000000-0000-4000-8000-000000000001/f1000000-0000-4000-8000-000000000011/products/s2.png'),
+--     :'website_id'::uuid,
+--     NULL
+--   ) AS worker_a_res;
+--   -- Record worker_a_res->>'verificationToken' as token_1.
+--   -- Expected: success = true, safeToDeletePaths = [s2.png], staleRejectedPaths = [].
+--
+-- Step 2 — Session B (start while Session A is OPEN):
+--   BEGIN;
+--   SET LOCAL ROLE service_role;
+--   SELECT public.admin_verify_storage_paths_for_deletion(
+--     :'admin_id'::uuid,
+--     jsonb_build_array('f1000000-0000-4000-8000-000000000001/f1000000-0000-4000-8000-000000000011/products/s2.png'),
+--     :'website_id'::uuid,
+--     NULL
+--   ) AS worker_b_res;
+--   -- Expected: Session B BLOCKS on Tier 1 lock until Session A commits.
+--
+-- Step 3 — Session A:
+--   COMMIT;
+--
+-- Step 4 — Session B:
+--   -- Session B unblocks and returns:
+--   -- Expected: success = true, safeToDeletePaths = [], staleRejectedPaths = [s2.png], leaseExpiresAt = NULL.
+--   ROLLBACK;
+--
+-- Step 5 — Explicit Assertion (Session A; substitute <TOKEN_1> from Step 1):
+--   DO $$
+--   DECLARE v_row RECORD;
+--   BEGIN
+--     SELECT status, verification_token, expires_at INTO v_row
+--     FROM public.storage_deletion_reservations
+--     WHERE object_path_lower = 'f1000000-0000-4000-8000-000000000001/f1000000-0000-4000-8000-000000000011/products/s2.png';
+--     IF v_row.status IS DISTINCT FROM 'reserved'
+--        OR v_row.verification_token IS DISTINCT FROM '<TOKEN_1>'::uuid
+--        OR v_row.expires_at <= NOW() THEN
+--       RAISE EXCEPTION 'SCENARIO 2 FAILED: status=%, token=%, expires_at=%', v_row.status, v_row.verification_token, v_row.expires_at;
+--     END IF;
+--     RAISE NOTICE 'SCENARIO 2 PASSED';
+--   END $$;
+--
+-- Cleanup (Session A):
+--   BEGIN;
+--   DELETE FROM public.storage_deletion_reservations
+--   WHERE object_path_lower = 'f1000000-0000-4000-8000-000000000001/f1000000-0000-4000-8000-000000000011/products/s2.png';
+--   COMMIT;
+
+
+-- ==============================================================================
+-- SCENARIO 3: Stale Worker Recording Result After Lease Expiry & Reclaim
+-- ==============================================================================
+-- Purpose: Confirm Worker A's expired token cannot mark a reservation 'deleted'
+--          or overwrite Worker B's reclaimed lease, and job routes to manual_review_required.
+--
+-- Pre-state (Session A, committed):
+--   BEGIN;
+--   INSERT INTO public.storage_deletion_reservations (
+--     object_path, object_path_lower, website_id, owner_user_id, store_id,
+--     store_preserved, verification_token, status, reserved_at, expires_at, updated_at
+--   ) VALUES (
+--     'f1000000-0000-4000-8000-000000000001/f1000000-0000-4000-8000-000000000011/products/s3.png',
+--     'f1000000-0000-4000-8000-000000000001/f1000000-0000-4000-8000-000000000011/products/s3.png',
+--     :'website_id', :'owner_id', 'f1000000-0000-4000-8000-000000000021',
+--     true, 'f1000000-0000-4000-8000-0000000000a1', 'reserved',
+--     NOW() - INTERVAL '10 minutes', NOW() - INTERVAL '1 minute', NOW() - INTERVAL '1 minute'
+--   ) ON CONFLICT (object_path_lower) DO UPDATE SET
+--     verification_token = EXCLUDED.verification_token,
+--     status = 'reserved',
+--     expires_at = EXCLUDED.expires_at;
+--   COMMIT;
+--
+-- Step 1 — Session B (Worker B reclaims expired lease with NULL token):
+--   BEGIN;
+--   SET LOCAL ROLE service_role;
+--   SELECT public.admin_verify_storage_paths_for_deletion(
+--     :'admin_id'::uuid,
+--     jsonb_build_array('f1000000-0000-4000-8000-000000000001/f1000000-0000-4000-8000-000000000011/products/s3.png'),
+--     :'website_id'::uuid,
+--     NULL
+--   ) AS worker_b_reclaim;
+--   -- Expected: success = true, safeToDeletePaths = [s3.png], verificationToken = token_b (<TOKEN_B>).
+--   COMMIT;
+--
+-- Step 2 — Session A (stale Worker A attempts to record deletion using expired token_a):
+--   BEGIN;
+--   SET LOCAL ROLE service_role;
+--   SELECT public.admin_record_website_storage_cleanup_result(
+--     :'website_id'::uuid,
+--     :'admin_id'::uuid,
+--     'completed',
+--     1,
+--     '[]'::jsonb,
+--     NULL,
+--     NULL,
+--     jsonb_build_array('f1000000-0000-4000-8000-000000000001/f1000000-0000-4000-8000-000000000011/products/s3.png'),
+--     'f1000000-0000-4000-8000-0000000000a1'::uuid
+--   ) AS stale_record_res;
+--   -- Expected:
+--   --   success = true, staleLeaseRejected = true,
+--   --   rejectedReservationPaths = [s3.png],
+--   --   cleanupStatus = 'manual_review_required',
+--   --   deletedObjectsCount = 0.
+--   -- Assertion (inside same txn before ROLLBACK; substitute <TOKEN_B>):
+--   DO $$
+--   DECLARE v_row RECORD;
+--   BEGIN
+--     SELECT status, verification_token INTO v_row
+--     FROM public.storage_deletion_reservations
+--     WHERE object_path_lower = 'f1000000-0000-4000-8000-000000000001/f1000000-0000-4000-8000-000000000011/products/s3.png';
+--     IF v_row.status IS DISTINCT FROM 'reserved'
+--        OR v_row.verification_token IS DISTINCT FROM '<TOKEN_B>'::uuid THEN
+--       RAISE EXCEPTION 'SCENARIO 3 FAILED: status=%, token=%', v_row.status, v_row.verification_token;
+--     END IF;
+--     RAISE NOTICE 'SCENARIO 3 PASSED';
+--   END $$;
+--   ROLLBACK;
+--
+-- Cleanup (Session A):
+--   BEGIN;
+--   DELETE FROM public.storage_deletion_reservations
+--   WHERE object_path_lower = 'f1000000-0000-4000-8000-000000000001/f1000000-0000-4000-8000-000000000011/products/s3.png';
+--   COMMIT;
+
+
+-- ==============================================================================
+-- SCENARIO 4: Deleted-Only Reservation Fast-Path & Post-Delete Dangling Ref
+-- ==============================================================================
+-- Purpose: Confirm when ONLY status = 'deleted' rows exist (zero 'reserved' rows),
+--          guard_reserved_storage_paths() does NOT early-exit, preserves 'deleted',
+--          records post-delete metadata idempotently, and both read RPCs expose it
+--          even when cleanup_status = 'completed'.
+--
+-- Pre-state (run inside single rollback-safe transaction in Session A):
+--   BEGIN;
+--   -- Ensure no active 'reserved' rows exist for this test; note if staging has other
+--   -- real 'reserved' rows, verify fast-path on a clean staging state or rely on Scenario 4b.
+--   UPDATE public.website_deletion_storage_cleanups
+--   SET cleanup_status = 'completed', manual_review_required = false
+--   WHERE website_id = :'website_id';
+--
+--   INSERT INTO public.storage_deletion_reservations (
+--     object_path, object_path_lower, website_id, owner_user_id, store_id,
+--     store_preserved, status, referenced_by_table, aborted_reason, expires_at
+--   ) VALUES (
+--     'f1000000-0000-4000-8000-000000000001/f1000000-0000-4000-8000-000000000011/products/s4.png',
+--     'f1000000-0000-4000-8000-000000000001/f1000000-0000-4000-8000-000000000011/products/s4.png',
+--     :'website_id', :'owner_id', 'f1000000-0000-4000-8000-000000000021',
+--     true, 'deleted', NULL, NULL, NOW() - INTERVAL '1 hour'
+--   );
+--
+-- Step 1 — First post-delete reference via public.products:
+--   UPDATE public.products
+--   SET image_url = 'https://umiheyukaddfaupsyooh.supabase.co/storage/v1/object/public/website-assets/f1000000-0000-4000-8000-000000000001/f1000000-0000-4000-8000-000000000011/products/s4.png'
+--   WHERE id = 'f1000000-0000-4000-8000-000000000031';
+--
+-- Step 2 — Second post-delete reference via public.stores (verify idempotency):
+--   UPDATE public.stores
+--   SET logo_url = 'https://umiheyukaddfaupsyooh.supabase.co/storage/v1/object/public/website-assets/f1000000-0000-4000-8000-000000000001/f1000000-0000-4000-8000-000000000011/products/s4.png'
+--   WHERE id = 'f1000000-0000-4000-8000-000000000021';
+--
+-- Step 3 — Explicit Assertions (same txn):
+--   DO $$
+--   DECLARE v_row RECORD;
+--   BEGIN
+--     SELECT status, referenced_by_table, aborted_reason INTO v_row
+--     FROM public.storage_deletion_reservations
+--     WHERE object_path_lower = 'f1000000-0000-4000-8000-000000000001/f1000000-0000-4000-8000-000000000011/products/s4.png';
+--     IF v_row.status IS DISTINCT FROM 'deleted' THEN
+--       RAISE EXCEPTION 'SCENARIO 4 FAILED: expected status=deleted, got %', v_row.status;
+--     END IF;
+--     IF v_row.referenced_by_table IS DISTINCT FROM 'products' THEN
+--       RAISE EXCEPTION 'SCENARIO 4 FAILED: idempotency broken, referenced_by_table=%', v_row.referenced_by_table;
+--     END IF;
+--     IF v_row.aborted_reason NOT LIKE 'Post-delete reference written to products%' THEN
+--       RAISE EXCEPTION 'SCENARIO 4 FAILED: unexpected aborted_reason=%', v_row.aborted_reason;
+--     END IF;
+--     RAISE NOTICE 'SCENARIO 4 TRIGGER ASSERTIONS PASSED';
+--   END $$;
+--
+-- Step 4 — Verify both admin read RPCs surface the dangling ref on the 'completed' job:
+--   SET LOCAL ROLE service_role;
+--   SELECT public.admin_get_website_storage_cleanup_job(:'admin_id'::uuid, :'website_id'::uuid) AS s4_single_job;
+--   SELECT public.admin_get_pending_website_storage_cleanups(:'admin_id'::uuid, 50) AS s4_pending_jobs;
+--   -- Expected:
+--   --   s4_single_job->'job'->>'hasPostDeleteDanglingReferences' = 'true'
+--   --   s4_single_job->'job'->'postDeleteReferencedPaths' contains s4.png (referencedByTable = 'products')
+--   --   s4_single_job->'job'->'abortedReferencePaths' = []
+--   --   s4_pending_jobs->'jobs' includes website_id even though cleanupStatus = 'completed'.
+--
+-- Cleanup:
+--   ROLLBACK;
+
+
+-- ==============================================================================
+-- SCENARIO 5: admin_permanently_delete_website Active Same-Website Token Protection
+-- ==============================================================================
+-- Purpose: Confirm the guarded ON CONFLICT ... WHERE upsert inside
+--          admin_permanently_delete_website() NEVER overwrites an active unexpired
+--          verification_token even when website_id = EXCLUDED.website_id, and routes
+--          the conflicted path into manual_review_paths before inserting wdsc.
+--
+-- Pre-state (run inside single rollback-safe transaction in Session A):
+--   BEGIN;
+--   INSERT INTO public.subscribed_websites (
+--     id, user_id, store_id, business_name, subdomain, full_domain,
+--     status, deployment_status, payment_status, config
+--   ) VALUES (
+--     :'website2_id', :'owner_id', 'f1000000-0000-4000-8000-000000000021',
+--     'F1 Active Token Site', 'f1-active-tok', 'f1-active-tok.amaas.xyz',
+--     'active', 'live', 'paid',
+--     jsonb_build_object(
+--       'heroImage',
+--       'https://umiheyukaddfaupsyooh.supabase.co/storage/v1/object/public/website-assets/f1000000-0000-4000-8000-000000000001/f1000000-0000-4000-8000-000000000012/hero/s5.png'
+--     )
+--   );
+--
+--   INSERT INTO public.storage_deletion_reservations (
+--     object_path, object_path_lower, website_id, owner_user_id, store_id,
+--     store_preserved, verification_token, status, reserved_at, expires_at, updated_at
+--   ) VALUES (
+--     'f1000000-0000-4000-8000-000000000001/f1000000-0000-4000-8000-000000000012/hero/s5.png',
+--     'f1000000-0000-4000-8000-000000000001/f1000000-0000-4000-8000-000000000012/hero/s5.png',
+--     :'website2_id', :'owner_id', 'f1000000-0000-4000-8000-000000000021',
+--     true, 'f1000000-0000-4000-8000-0000000000a1', 'reserved',
+--     NOW(), NOW() + INTERVAL '2 minutes', NOW()
+--   );
+--
+-- Step 1 — Execute delete RPC under service_role:
+--   SET LOCAL ROLE service_role;
+--   SELECT public.admin_permanently_delete_website(
+--     :'website2_id'::uuid,
+--     :'admin_id'::uuid,
+--     'f1-active-tok',
+--     'F1 Scenario 5 synthetic active token protection test'
+--   ) AS s5_delete_res;
+--   -- Expected:
+--   --   success = true
+--   --   manualReviewRequired = true
+--   --   manualReviewObjectPaths contains s5.png
+--   --   cleanupObjectPaths does NOT contain s5.png
+--
+-- Step 2 — Explicit Assertions:
+--   DO $$
+--   DECLARE v_res RECORD; v_job RECORD;
+--   BEGIN
+--     SELECT status, verification_token INTO v_res
+--     FROM public.storage_deletion_reservations
+--     WHERE object_path_lower = 'f1000000-0000-4000-8000-000000000001/f1000000-0000-4000-8000-000000000012/hero/s5.png';
+--     IF v_res.status IS DISTINCT FROM 'reserved'
+--        OR v_res.verification_token IS DISTINCT FROM 'f1000000-0000-4000-8000-0000000000a1'::uuid THEN
+--       RAISE EXCEPTION 'SCENARIO 5 FAILED: active token overwritten (status=%, token=%)', v_res.status, v_res.verification_token;
+--     END IF;
+--     SELECT manual_review_required, cleanup_status INTO v_job
+--     FROM public.website_deletion_storage_cleanups
+--     WHERE website_id = 'f1000000-0000-4000-8000-000000000012';
+--     IF v_job.manual_review_required IS DISTINCT FROM true OR v_job.cleanup_status IS DISTINCT FROM 'manual_review_required' THEN
+--       RAISE EXCEPTION 'SCENARIO 5 FAILED: job manual_review_required=%, status=%', v_job.manual_review_required, v_job.cleanup_status;
+--     END IF;
+--     RAISE NOTICE 'SCENARIO 5 PASSED';
+--   END $$;
+--
+-- Cleanup:
+--   ROLLBACK;
+
+
+-- ==============================================================================
+-- SCENARIO 6: Unchanged profiles.store_id UPDATE Short-Circuit
+-- ==============================================================================
+-- Purpose: Confirm updating profiles.store_id while avatar_url is unchanged
+--          short-circuits guard_reserved_storage_paths() immediately without
+--          waiting on Tier 4 advisory lock or aborting the reservation.
+--
+-- Pre-state (Session A, committed):
+--   BEGIN;
+--   -- Use an existing synthetic staging profile ID or insert if profiles has no auth.users FK.
+--   -- If profiles.id references auth.users, substitute a dedicated synthetic staging auth user UUID.
+--   INSERT INTO public.profiles (id, email, role, store_id, avatar_url)
+--   VALUES (
+--     'f1000000-0000-4000-8000-000000000051',
+--     'f1-synth-profile@example.invalid',
+--     'merchant',
+--     'f1000000-0000-4000-8000-000000000021',
+--     'https://umiheyukaddfaupsyooh.supabase.co/storage/v1/object/public/website-assets/f1000000-0000-4000-8000-000000000001/f1000000-0000-4000-8000-000000000011/avatars/s6.png'
+--   ) ON CONFLICT (id) DO NOTHING;
+--   INSERT INTO public.storage_deletion_reservations (
+--     object_path, object_path_lower, website_id, owner_user_id, store_id,
+--     store_preserved, status, expires_at
+--   ) VALUES (
+--     'f1000000-0000-4000-8000-000000000001/f1000000-0000-4000-8000-000000000011/avatars/s6.png',
+--     'f1000000-0000-4000-8000-000000000001/f1000000-0000-4000-8000-000000000011/avatars/s6.png',
+--     :'website_id', :'owner_id', 'f1000000-0000-4000-8000-000000000021',
+--     true, 'reserved', NOW() + INTERVAL '2 minutes'
+--   ) ON CONFLICT (object_path_lower) DO UPDATE SET status = 'reserved', expires_at = NOW() + INTERVAL '2 minutes';
+--   COMMIT;
+--
+-- Step 1 — Session A (hold Tier 4 advisory lock explicitly):
+--   BEGIN;
+--   SELECT pg_catalog.pg_advisory_xact_lock(
+--     pg_catalog.hashtextextended('storage_path:f1000000-0000-4000-8000-000000000001/f1000000-0000-4000-8000-000000000011/avatars/s6.png', 0)
+--   );
+--
+-- Step 2 — Session B (update store_id while leaving avatar_url untouched):
+--   BEGIN;
+--   UPDATE public.profiles SET store_id = NULL WHERE id = 'f1000000-0000-4000-8000-000000000051';
+--   -- Expected: returns IMMEDIATELY (does NOT block on Session A's Tier 4 lock!).
+--   COMMIT;
+--
+-- Step 3 — Session A:
+--   ROLLBACK;
+--
+-- Step 4 — Explicit Assertion (Session A):
+--   DO $$
+--   DECLARE v_status TEXT;
+--   BEGIN
+--     SELECT status INTO v_status FROM public.storage_deletion_reservations
+--     WHERE object_path_lower = 'f1000000-0000-4000-8000-000000000001/f1000000-0000-4000-8000-000000000011/avatars/s6.png';
+--     IF v_status IS DISTINCT FROM 'reserved' THEN
+--       RAISE EXCEPTION 'SCENARIO 6 FAILED: expected status=reserved, got %', v_status;
+--     END IF;
+--     RAISE NOTICE 'SCENARIO 6 PASSED';
+--   END $$;
+--
+-- Cleanup (Session A):
+--   BEGIN;
+--   DELETE FROM public.storage_deletion_reservations
+--   WHERE object_path_lower = 'f1000000-0000-4000-8000-000000000001/f1000000-0000-4000-8000-000000000011/avatars/s6.png';
+--   DELETE FROM public.profiles WHERE id = 'f1000000-0000-4000-8000-000000000051';
+--   COMMIT;
+
+
+-- ==============================================================================
+-- SCENARIO 7: Residual Exclusive-Store Cascade Edge (DELETE stores vs UPDATE orders)
+-- ==============================================================================
+-- Purpose: Observe behavior when a concurrent merchant UPDATE on orders.items
+--          races with DELETE FROM public.stores inside admin_permanently_delete_website().
+--          Expected outcome: clean serialization OR safe rollback returning
+--          code = 'CONCURRENT_MODIFICATION_RETRY' (never partial deletion).
+--
+-- Pre-state (Session A, committed — dedicated exclusive synthetic store & site):
+--   BEGIN;
+--   INSERT INTO public.stores (id, owner_id, name, slug, currency)
+--   VALUES ('f1000000-0000-4000-8000-000000000022', :'owner_id', 'F1 Excl Store', 'f1-excl-store', 'BDT')
+--   ON CONFLICT (id) DO NOTHING;
+--   INSERT INTO public.subscribed_websites (
+--     id, user_id, store_id, business_name, subdomain, full_domain,
+--     status, deployment_status, payment_status, config
+--   ) VALUES (
+--     'f1000000-0000-4000-8000-000000000013', :'owner_id', 'f1000000-0000-4000-8000-000000000022',
+--     'F1 Excl Site', 'f1-excl-site', 'f1-excl-site.amaas.xyz',
+--     'active', 'live', 'paid', '{}'::jsonb
+--   ) ON CONFLICT (id) DO NOTHING;
+--   INSERT INTO public.orders (id, store_id, items, total_amount, status)
+--   VALUES (
+--     'f1000000-0000-4000-8000-000000000041',
+--     'f1000000-0000-4000-8000-000000000022',
+--     '[{"name":"F1 Item","qty":1,"price":100}]'::jsonb,
+--     100, 'pending'
+--   ) ON CONFLICT (id) DO NOTHING;
+--   INSERT INTO public.storage_deletion_reservations (
+--     object_path, object_path_lower, website_id, owner_user_id, store_id,
+--     store_preserved, status, expires_at
+--   ) VALUES (
+--     'f1000000-0000-4000-8000-000000000001/f1000000-0000-4000-8000-000000000013/products/s7.png',
+--     'f1000000-0000-4000-8000-000000000001/f1000000-0000-4000-8000-000000000013/products/s7.png',
+--     'f1000000-0000-4000-8000-000000000013', :'owner_id', 'f1000000-0000-4000-8000-000000000022',
+--     false, 'reserved', NOW() + INTERVAL '2 minutes'
+--   ) ON CONFLICT (object_path_lower) DO UPDATE SET status = 'reserved', expires_at = NOW() + INTERVAL '2 minutes';
+--   COMMIT;
+--
+-- Step 1 — Session B (update order to reference s7.png while holding txn open):
+--   BEGIN;
+--   UPDATE public.orders
+--   SET items = jsonb_build_array(jsonb_build_object(
+--     'name', 'F1 Item', 'qty', 1, 'price', 100,
+--     'imageUrl', 'https://umiheyukaddfaupsyooh.supabase.co/storage/v1/object/public/website-assets/f1000000-0000-4000-8000-000000000001/f1000000-0000-4000-8000-000000000013/products/s7.png'
+--   ))
+--   WHERE id = 'f1000000-0000-4000-8000-000000000041';
+--
+-- Step 2 — Session A (attempt exclusive website+store deletion):
+--   BEGIN;
+--   SET LOCAL ROLE service_role;
+--   SELECT public.admin_permanently_delete_website(
+--     'f1000000-0000-4000-8000-000000000013'::uuid,
+--     :'admin_id'::uuid,
+--     'f1-excl-site',
+--     'F1 Scenario 7 cascade deadlock guard test'
+--   ) AS s7_res;
+--   -- Expected: blocks until Session B resolves OR returns:
+--   --   success = false, code = 'CONCURRENT_MODIFICATION_RETRY'.
+--
+-- Step 3 — Session B:
+--   ROLLBACK;
+--
+-- Step 4 — Session A:
+--   -- Inspect s7_res: must be either success=true (clean deletion) OR
+--   -- code='CONCURRENT_MODIFICATION_RETRY' (clean rollback, website & store still exist).
+--   DO $$
+--   DECLARE
+--     v_site_exists BOOLEAN;
+--     v_store_exists BOOLEAN;
+--   BEGIN
+--     SELECT EXISTS (
+--       SELECT 1 FROM public.subscribed_websites WHERE id = 'f1000000-0000-4000-8000-000000000013'
+--     ) INTO v_site_exists;
+--     SELECT EXISTS (
+--       SELECT 1 FROM public.stores WHERE id = 'f1000000-0000-4000-8000-000000000022'
+--     ) INTO v_store_exists;
+--     IF v_site_exists IS DISTINCT FROM v_store_exists THEN
+--       RAISE EXCEPTION 'SCENARIO 7 FAILED: partial deletion detected (site_exists=%, store_exists=%)', v_site_exists, v_store_exists;
+--     END IF;
+--     RAISE NOTICE 'SCENARIO 7 ATOMICITY ASSERTION PASSED (site_exists=%, store_exists=%)', v_site_exists, v_store_exists;
+--   END $$;
+--   ROLLBACK;
+--
+-- Cleanup (Session A):
+--   BEGIN;
+--   DELETE FROM public.storage_deletion_reservations
+--   WHERE object_path_lower = 'f1000000-0000-4000-8000-000000000001/f1000000-0000-4000-8000-000000000013/products/s7.png';
+--   DELETE FROM public.orders WHERE id = 'f1000000-0000-4000-8000-000000000041';
+--   DELETE FROM public.subscribed_websites WHERE id = 'f1000000-0000-4000-8000-000000000013';
+--   DELETE FROM public.stores WHERE id = 'f1000000-0000-4000-8000-000000000022';
+--   COMMIT;
+
+
+-- ==============================================================================
+-- SCENARIO 8: Concurrent Writer vs admin_record_website_storage_cleanup_result
+-- ==============================================================================
+-- Purpose: Confirm writer trigger and record RPC both lock Tier 4 -> Tier 5 in
+--          sorted order with zero deadlocks; if writer wins first, record RPC
+--          rejects the path (staleLeaseRejected = true) and forces manual_review_required.
+--
+-- Pre-state (Session A, committed):
+--   BEGIN;
+--   UPDATE public.products SET image_url = NULL WHERE id = 'f1000000-0000-4000-8000-000000000031';
+--   INSERT INTO public.storage_deletion_reservations (
+--     object_path, object_path_lower, website_id, owner_user_id, store_id,
+--     store_preserved, verification_token, status, reserved_at, expires_at, updated_at
+--   ) VALUES (
+--     'f1000000-0000-4000-8000-000000000001/f1000000-0000-4000-8000-000000000011/products/s8.png',
+--     'f1000000-0000-4000-8000-000000000001/f1000000-0000-4000-8000-000000000011/products/s8.png',
+--     :'website_id', :'owner_id', 'f1000000-0000-4000-8000-000000000021',
+--     true, 'f1000000-0000-4000-8000-0000000000a1', 'reserved',
+--     NOW(), NOW() + INTERVAL '2 minutes', NOW()
+--   ) ON CONFLICT (object_path_lower) DO UPDATE SET
+--     verification_token = EXCLUDED.verification_token,
+--     status = 'reserved',
+--     referenced_by_table = NULL,
+--     aborted_reason = NULL,
+--     expires_at = EXCLUDED.expires_at;
+--   COMMIT;
+--
+-- Step 1 — Session B (writer wins Tier 4 lock first and holds txn open):
+--   BEGIN;
+--   UPDATE public.products
+--   SET image_url = 'https://umiheyukaddfaupsyooh.supabase.co/storage/v1/object/public/website-assets/f1000000-0000-4000-8000-000000000001/f1000000-0000-4000-8000-000000000011/products/s8.png'
+--   WHERE id = 'f1000000-0000-4000-8000-000000000031';
+--
+-- Step 2 — Session A (record RPC runs concurrently):
+--   BEGIN;
+--   SET LOCAL ROLE service_role;
+--   SELECT public.admin_record_website_storage_cleanup_result(
+--     :'website_id'::uuid,
+--     :'admin_id'::uuid,
+--     'completed',
+--     1,
+--     '[]'::jsonb,
+--     NULL,
+--     NULL,
+--     jsonb_build_array('f1000000-0000-4000-8000-000000000001/f1000000-0000-4000-8000-000000000011/products/s8.png'),
+--     'f1000000-0000-4000-8000-0000000000a1'::uuid
+--   ) AS s8_record_res;
+--   -- Expected: Session A BLOCKS on Tier 4 advisory lock (zero deadlock).
+--
+-- Step 3 — Session B:
+--   COMMIT;
+--
+-- Step 4 — Session A:
+--   -- Expected s8_record_res:
+--   --   success = true,
+--   --   staleLeaseRejected = true,
+--   --   rejectedReservationPaths contains s8.png,
+--   --   lateConcurrentReferencePaths contains s8.png,
+--   --   cleanupStatus = 'manual_review_required',
+--   --   deletedObjectsCount = 0.
+--   DO $$
+--   DECLARE v_row RECORD;
+--   BEGIN
+--     SELECT status, referenced_by_table INTO v_row
+--     FROM public.storage_deletion_reservations
+--     WHERE object_path_lower = 'f1000000-0000-4000-8000-000000000001/f1000000-0000-4000-8000-000000000011/products/s8.png';
+--     IF v_row.status IS DISTINCT FROM 'referenced_aborted' OR v_row.referenced_by_table IS DISTINCT FROM 'products' THEN
+--       RAISE EXCEPTION 'SCENARIO 8 FAILED: status=%, referenced_by_table=%', v_row.status, v_row.referenced_by_table;
+--     END IF;
+--     RAISE NOTICE 'SCENARIO 8 PASSED';
+--   END $$;
+--   ROLLBACK;
+--
+-- Cleanup (Session A):
+--   BEGIN;
+--   UPDATE public.products SET image_url = NULL WHERE id = 'f1000000-0000-4000-8000-000000000031';
+--   DELETE FROM public.storage_deletion_reservations
+--   WHERE object_path_lower = 'f1000000-0000-4000-8000-000000000001/f1000000-0000-4000-8000-000000000011/products/s8.png';
+--   COMMIT;
+
+
+-- ==============================================================================
+-- FINAL SYNTHETIC FIXTURE CLEANUP (Run after all scenarios complete on staging)
+-- ==============================================================================
+-- BEGIN;
+--   DELETE FROM public.storage_deletion_reservations
+--   WHERE object_path_lower LIKE 'f1000000-0000-4000-8000-000000000001/%';
+--   DELETE FROM public.website_deletion_storage_cleanups
+--   WHERE website_id IN (
+--     'f1000000-0000-4000-8000-000000000011',
+--     'f1000000-0000-4000-8000-000000000012',
+--     'f1000000-0000-4000-8000-000000000013'
+--   );
+--   DELETE FROM public.website_lifecycle_audit_logs
+--   WHERE id = 'f1000000-0000-4000-8000-000000000061';
+--   DELETE FROM public.orders WHERE id = 'f1000000-0000-4000-8000-000000000041';
+--   DELETE FROM public.products WHERE id = 'f1000000-0000-4000-8000-000000000031';
+--   DELETE FROM public.subscribed_websites WHERE id IN (
+--     'f1000000-0000-4000-8000-000000000012',
+--     'f1000000-0000-4000-8000-000000000013'
+--   );
+--   DELETE FROM public.stores WHERE id IN (
+--     'f1000000-0000-4000-8000-000000000021',
+--     'f1000000-0000-4000-8000-000000000022'
+--   );
+--   DELETE FROM public.profiles WHERE id = 'f1000000-0000-4000-8000-000000000051';
+-- COMMIT;
