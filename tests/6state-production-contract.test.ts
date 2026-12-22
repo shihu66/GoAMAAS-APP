@@ -1103,5 +1103,58 @@ describe('API & UI 6-state contract compatibility', () => {
     assert.equal(alert.hasPostDeleteDangling, true);
     assert.equal(alert.hasPreDeleteAbort, true);
     assert.equal(alert.primaryBadgeTone, 'rose');
+
+    // DB-authoritative manual_review_required must NEVER be downgraded to completed
+    const dbManualDeleteOutcome = buildDeleteRecordingOutcome({
+      cleanupRecordedStatus: 'completed',
+      deletedCount: 1,
+      manualReviewRequired: false,
+      recordRes: {
+        recorded: true,
+        cleanupStatus: 'manual_review_required',
+        deletedObjectsCount: 1,
+        manualReviewRequired: true,
+        manualReviewPaths: ['owner/site/held.png'],
+        lateConcurrentReferencePaths: [],
+      },
+    });
+    assert.equal(dbManualDeleteOutcome.storageCleanupStatus, 'manual_review_required');
+    assert.equal(dbManualDeleteOutcome.manualReviewRequired, true);
+    assert.match(dbManualDeleteOutcome.storageCleanupWarning || '', /manual_review_required/);
+
+    const dbManualDeleteFeedback = buildWebsiteDeleteWorkflowFeedback({
+      websiteId: '66666666-6666-4666-8666-666666666666',
+      businessName: 'Site',
+      fullDomainUrl: 'site.amaas.xyz',
+      res: {
+        success: true,
+        message: 'Website deleted.',
+        manualReviewAssetPaths: ['owner/site/held.png'],
+        ...dbManualDeleteOutcome,
+      },
+    });
+    assert.equal(dbManualDeleteFeedback.tone, 'warning');
+
+    const dbManualRetryResp = buildStorageCleanupRetryResponse({
+      websiteId: '66666666-6666-4666-8666-666666666666',
+      finalStatus: 'completed',
+      recordRes: {
+        recorded: true,
+        cleanupStatus: 'completed',
+        deletedObjectsCount: 0,
+        manualReviewRequired: true,
+        manualReviewPaths: ['owner/site/held.png'],
+        lateConcurrentReferencePaths: [],
+      },
+      deletedCount: 0,
+      failedPaths: [],
+      finalManualArr: [],
+      finalManualRequired: false,
+      finalPreservedArr: [],
+      concurrentConflicts: [],
+    });
+    assert.equal(dbManualRetryResp.cleanupStatus, 'manual_review_required');
+    assert.equal(dbManualRetryResp.manualReviewRequired, true);
+    assert.equal(dbManualRetryResp.code, 'STORAGE_CLEANUP_MANUAL_REVIEW_REQUIRED');
   });
 });

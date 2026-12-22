@@ -1558,7 +1558,11 @@ export function buildStorageCleanupRetryResponse(
 
   let rawEffectiveStatus =
     recordRes.recorded && recordRes.cleanupStatus ? recordRes.cleanupStatus : finalStatus;
-  if (recordRes.recorded && (staleRejected || hasLateConflicts) && rawEffectiveStatus === 'completed') {
+  if (
+    recordRes.recorded &&
+    (staleRejected || hasLateConflicts || recordRes.manualReviewRequired === true) &&
+    rawEffectiveStatus === 'completed'
+  ) {
     rawEffectiveStatus = 'manual_review_required';
   }
   const effectiveManualArr =
@@ -1678,22 +1682,30 @@ export function buildDeleteRecordingOutcome(params: {
       : [];
     const staleRejected = recordRes.staleLeaseRejected === true || rejectedPaths.length > 0;
     const hasLateConflicts = recordRes.lateConcurrentReferencePaths.length > 0;
+    const dbRequiresManualReview =
+      recordRes.manualReviewRequired === true ||
+      recordRes.cleanupStatus === 'manual_review_required';
     const resolvedStatus =
-      (staleRejected || hasLateConflicts) && cleanupRecordedStatus === 'completed'
+      (staleRejected || hasLateConflicts || dbRequiresManualReview) &&
+      cleanupRecordedStatus === 'completed'
         ? 'manual_review_required'
-        : recordRes.cleanupStatus && (staleRejected || hasLateConflicts)
+        : recordRes.cleanupStatus
         ? recordRes.cleanupStatus
         : cleanupRecordedStatus;
+    const resolvedManualRequired =
+      manualReviewRequired || staleRejected || hasLateConflicts || dbRequiresManualReview;
     const resolvedWarning =
       existingWarning ||
       (staleRejected
         ? 'Database deletion committed, but one or more storage paths failed reservation token or lease-expiry fencing and were flagged for manual review.'
         : hasLateConflicts
         ? 'Database deletion committed, but a late concurrent reference was detected for one or more reserved paths; manual review is required.'
+        : dbRequiresManualReview
+        ? 'Database deletion committed, but one or more storage paths remain held in manual_review_required status until reviewed by an operator.'
         : undefined);
     return {
       storageCleanupStatus: resolvedStatus,
-      manualReviewRequired: manualReviewRequired || staleRejected || hasLateConflicts,
+      manualReviewRequired: resolvedManualRequired,
       ...(resolvedWarning ? { storageCleanupWarning: resolvedWarning } : {}),
       ...(staleRejected ? { staleLeaseRejected: true as const } : {}),
       ...(rejectedPaths.length > 0 ? { rejectedReservationPaths: rejectedPaths } : {}),
@@ -3980,6 +3992,12 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
         addConcurrentConflict(lateRef);
       }
 
+      if (Array.isArray(recordRes.manualReviewPaths)) {
+        for (const mp of recordRes.manualReviewPaths) {
+          recordManualReviewIfNotProtected(mp);
+        }
+      }
+
       deleteRecordingOutcome = buildDeleteRecordingOutcome({
         cleanupRecordedStatus,
         deletedCount: storageCleanup.deletedCount,
@@ -4012,7 +4030,7 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
       deletedStorageObjects: storageCleanup.deletedCount,
       storageCleanupStatus: deleteRecordingOutcome.storageCleanupStatus,
       manualReviewRequired: deleteRecordingOutcome.manualReviewRequired,
-      manualReviewAssetPaths,
+      manualReviewAssetPaths: Array.from(manualReviewPaths),
       preservedReferencedAssetPaths,
       ...(deleteRecordingOutcome.storageCleanupRecordingFailed
         ? { storageCleanupRecordingFailed: true }
