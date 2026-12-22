@@ -622,6 +622,7 @@ async function runTests() {
           productId: PROD_1_ID,
           name: 'Kurta',
           sku: 'KRT-01',
+          category: 'Apparel',
           price: '৳2,000',
           priceNumeric: 2000,
           description: 'Fine cotton',
@@ -632,6 +633,10 @@ async function runTests() {
       ],
     };
     assert.equal(computeProductWebsiteSyncState(prod, [site as SubscribedWebsite]).state, 'published');
+    assert.equal(
+      computeProductWebsiteSyncState({ ...prod, category: 'Menswear' }, [site as SubscribedWebsite]).state,
+      'update_pending'
+    );
   });
 
   console.log('================================================================');

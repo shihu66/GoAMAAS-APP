@@ -7,6 +7,8 @@ import {
   countProductsPerCategory,
   doesProductBelongToCategory,
   ensureUniqueCategorySlug,
+  getCategoryScopeLabel,
+  isProductCompatibleWithCategory,
   normalizeManualCategorySlug,
   resolveAllProductCategoryMatches,
   slugifyCategoryName,
@@ -34,6 +36,8 @@ import {
   Check,
   FolderPlus,
   MinusCircle,
+  Globe,
+  Store,
 } from 'lucide-react';
 import { Modal } from '../../components/ui/Modal';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
@@ -59,6 +63,7 @@ export const ProductCategoriesPage: React.FC = () => {
 
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'disabled'>('all');
+  const [scopeFilter, setScopeFilter] = useState<string>('all');
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingCategory, setEditingCategory] = useState<ProductCategory | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<ProductCategory | null>(null);
@@ -70,6 +75,7 @@ export const ProductCategoriesPage: React.FC = () => {
   const [imageUrl, setImageUrl] = useState('');
   const [sortOrder, setSortOrder] = useState<number>(0);
   const [isActive, setIsActive] = useState<boolean>(true);
+  const [scopeWebsiteId, setScopeWebsiteId] = useState<string>('');
 
   const [isUploadingImage, setIsUploadingImage] = useState(false);
   const [imageUploadError, setImageUploadError] = useState<string | null>(null);
@@ -104,14 +110,14 @@ export const ProductCategoriesPage: React.FC = () => {
   }, [products, storeId]);
 
   const categoryProductCounts = useMemo(
-    () => countProductsPerCategory(storeCategories, storeProducts),
+    () => countProductsPerCategory(storeCategories, storeProducts, { enforceLegacyScope: true }),
     [storeCategories, storeProducts]
   );
 
   const { categorizedTotalCount, uncategorizedCount } = useMemo(() => {
     const categorizedIds = new Set<string>();
     for (const prod of storeProducts) {
-      if (storeCategories.some((cat) => doesProductBelongToCategory(prod, cat))) {
+      if (storeCategories.some((cat) => doesProductBelongToCategory(prod, cat, { enforceLegacyScope: true }))) {
         categorizedIds.add(prod.id);
       }
     }
@@ -127,6 +133,8 @@ export const ProductCategoriesPage: React.FC = () => {
     return storeCategories.filter((cat) => {
       if (statusFilter === 'active' && !cat.isActive) return false;
       if (statusFilter === 'disabled' && cat.isActive) return false;
+      if (scopeFilter === 'store' && cat.websiteId) return false;
+      if (scopeFilter !== 'all' && scopeFilter !== 'store' && cat.websiteId !== scopeFilter) return false;
       if (!q) return true;
       return (
         cat.name.toLowerCase().includes(q) ||
@@ -134,7 +142,7 @@ export const ProductCategoriesPage: React.FC = () => {
         (cat.description || '').toLowerCase().includes(q)
       );
     });
-  }, [storeCategories, search, statusFilter]);
+  }, [storeCategories, search, statusFilter, scopeFilter]);
 
   const openCreateModal = () => {
     const nextOrder =
@@ -147,6 +155,7 @@ export const ProductCategoriesPage: React.FC = () => {
     setImageUrl('');
     setSortOrder(nextOrder);
     setIsActive(true);
+    setScopeWebsiteId('');
     setImageUploadError(null);
     setFormError(null);
     setIsModalOpen(true);
@@ -161,6 +170,7 @@ export const ProductCategoriesPage: React.FC = () => {
     setImageUrl(cat.imageUrl || '');
     setSortOrder(cat.sortOrder ?? 0);
     setIsActive(cat.isActive);
+    setScopeWebsiteId(cat.websiteId || '');
     setImageUploadError(null);
     setFormError(null);
     setIsModalOpen(true);
@@ -179,19 +189,38 @@ export const ProductCategoriesPage: React.FC = () => {
     setProductsModalSearch('');
   };
 
-  const modalAssignedProducts = useMemo(() => {
-    if (!selectedCategoryForProducts) return [];
-    return storeProducts.filter((p) =>
-      doesProductBelongToCategory(p, selectedCategoryForProducts)
+  const activeCategoryForProducts = useMemo(() => {
+    if (!selectedCategoryForProducts) return null;
+    return (
+      storeCategories.find((c) => c.id === selectedCategoryForProducts.id) ||
+      selectedCategoryForProducts
     );
-  }, [storeProducts, selectedCategoryForProducts]);
+  }, [storeCategories, selectedCategoryForProducts]);
+
+  const modalAssignedProducts = useMemo(() => {
+    if (!activeCategoryForProducts) return [];
+    return storeProducts.filter((p) =>
+      doesProductBelongToCategory(p, activeCategoryForProducts, { enforceLegacyScope: true })
+    );
+  }, [storeProducts, activeCategoryForProducts]);
 
   const modalAvailableProducts = useMemo(() => {
-    if (!selectedCategoryForProducts) return [];
+    if (!activeCategoryForProducts) return [];
     return storeProducts.filter(
-      (p) => !doesProductBelongToCategory(p, selectedCategoryForProducts)
+      (p) =>
+        !doesProductBelongToCategory(p, activeCategoryForProducts, { enforceLegacyScope: true }) &&
+        isProductCompatibleWithCategory(p, activeCategoryForProducts)
     );
-  }, [storeProducts, selectedCategoryForProducts]);
+  }, [storeProducts, activeCategoryForProducts]);
+
+  const modalIncompatibleCount = useMemo(() => {
+    if (!activeCategoryForProducts || !activeCategoryForProducts.websiteId) return 0;
+    return storeProducts.filter(
+      (p) =>
+        !doesProductBelongToCategory(p, activeCategoryForProducts, { enforceLegacyScope: true }) &&
+        !isProductCompatibleWithCategory(p, activeCategoryForProducts)
+    ).length;
+  }, [storeProducts, activeCategoryForProducts]);
 
   const activeModalList =
     productsModalTab === 'all'
@@ -222,7 +251,9 @@ export const ProductCategoriesPage: React.FC = () => {
         : prod.categoryId && (validStoreCatIdSet.size === 0 || validStoreCatIdSet.has(prod.categoryId))
         ? [prod.categoryId]
         : [];
-    const matchedIds = resolveAllProductCategoryMatches(prod, storeCategories).map((c) => c.id);
+    const matchedIds = resolveAllProductCategoryMatches(prod, storeCategories, {
+      enforceLegacyScope: true,
+    }).map((c) => c.id);
     return Array.from(new Set([...rawIds, ...matchedIds]));
   };
 
@@ -241,6 +272,14 @@ export const ProductCategoriesPage: React.FC = () => {
   };
 
   const handleAssignProductToCategory = async (prod: Product, cat: ProductCategory) => {
+    if (!isProductCompatibleWithCategory(prod, cat)) {
+      const catScope = getCategoryScopeLabel(cat, storeWebsites);
+      showToast(
+        `"${prod.name}" cannot be added to website-only category "${cat.name}" (${catScope}). Link the product to ${catScope} or use a store-level category.`,
+        'warning'
+      );
+      return;
+    }
     const existingIds = getProductAssignedCategoryIds(prod);
     if (existingIds.includes(cat.id)) return;
     const patch = buildUpdatedCategoryFields([...existingIds, cat.id]);
@@ -261,7 +300,7 @@ export const ProductCategoriesPage: React.FC = () => {
   };
 
   const handleBulkAssignToCategory = async () => {
-    if (!selectedCategoryForProducts || selectedProductIdsForBulk.length === 0) return;
+    if (!activeCategoryForProducts || selectedProductIdsForBulk.length === 0) return;
     setIsBulkOperating(true);
     try {
       const patches: Array<{
@@ -270,25 +309,36 @@ export const ProductCategoriesPage: React.FC = () => {
         categoryId?: string;
         category: string;
       }> = [];
+      let skippedIncompatible = 0;
       for (const prodId of selectedProductIdsForBulk) {
         const prod = storeProducts.find((p) => p.id === prodId);
         if (!prod) continue;
         const existingIds = getProductAssignedCategoryIds(prod);
-        if (!existingIds.includes(selectedCategoryForProducts.id)) {
-          const patch = buildUpdatedCategoryFields([...existingIds, selectedCategoryForProducts.id]);
-          patches.push({ productId: prod.id, ...patch });
+        if (existingIds.includes(activeCategoryForProducts.id)) continue;
+        if (!isProductCompatibleWithCategory(prod, activeCategoryForProducts)) {
+          skippedIncompatible += 1;
+          continue;
         }
+        const patch = buildUpdatedCategoryFields([...existingIds, activeCategoryForProducts.id]);
+        patches.push({ productId: prod.id, ...patch });
       }
       if (patches.length > 0) {
-        const { updatedCount, failedCount } = await batchUpdateProductCategoryAssignments(patches);
+        const { updatedCount, failedCount, errors } = await batchUpdateProductCategoryAssignments(patches);
         if (updatedCount > 0) {
+          const skipSuffix =
+            skippedIncompatible > 0 ? ` (${skippedIncompatible} incompatible storefront skipped)` : '';
           showToast(
-            `Added ${updatedCount} product(s) to ${selectedCategoryForProducts.name}.`,
-            failedCount > 0 ? 'warning' : 'success'
+            `Added ${updatedCount} product(s) to ${activeCategoryForProducts.name}${skipSuffix}.`,
+            failedCount > 0 || skippedIncompatible > 0 ? 'warning' : 'success'
           );
         } else if (failedCount > 0) {
-          showToast('Failed to assign selected products to category.', 'error');
+          showToast(errors?.[0] || 'Failed to assign selected products to category.', 'error');
         }
+      } else if (skippedIncompatible > 0) {
+        showToast(
+          `Skipped ${skippedIncompatible} product(s) because they do not belong to this category's website.`,
+          'warning'
+        );
       }
       setSelectedProductIdsForBulk([]);
     } finally {
@@ -297,7 +347,7 @@ export const ProductCategoriesPage: React.FC = () => {
   };
 
   const handleBulkRemoveFromCategory = async () => {
-    if (!selectedCategoryForProducts || selectedProductIdsForBulk.length === 0) return;
+    if (!activeCategoryForProducts || selectedProductIdsForBulk.length === 0) return;
     setIsBulkOperating(true);
     try {
       const patches: Array<{
@@ -310,8 +360,8 @@ export const ProductCategoriesPage: React.FC = () => {
         const prod = storeProducts.find((p) => p.id === prodId);
         if (!prod) continue;
         const existingIds = getProductAssignedCategoryIds(prod);
-        if (existingIds.includes(selectedCategoryForProducts.id)) {
-          const nextCategoryIds = existingIds.filter((cid) => cid !== selectedCategoryForProducts.id);
+        if (existingIds.includes(activeCategoryForProducts.id)) {
+          const nextCategoryIds = existingIds.filter((cid) => cid !== activeCategoryForProducts.id);
           const patch = buildUpdatedCategoryFields(nextCategoryIds);
           patches.push({ productId: prod.id, ...patch });
         }
@@ -320,7 +370,7 @@ export const ProductCategoriesPage: React.FC = () => {
         const { updatedCount, failedCount } = await batchUpdateProductCategoryAssignments(patches);
         if (updatedCount > 0) {
           showToast(
-            `Removed ${updatedCount} product(s) from ${selectedCategoryForProducts.name}. Products were not deleted.`,
+            `Removed ${updatedCount} product(s) from ${activeCategoryForProducts.name}. Products were not deleted.`,
             failedCount > 0 ? 'warning' : 'success'
           );
         } else if (failedCount > 0) {
@@ -333,11 +383,23 @@ export const ProductCategoriesPage: React.FC = () => {
     }
   };
 
+  const selectableModalProducts = useMemo(() => {
+    if (!activeCategoryForProducts) return filteredModalProducts;
+    return filteredModalProducts.filter(
+      (p) =>
+        doesProductBelongToCategory(p, activeCategoryForProducts, { enforceLegacyScope: true }) ||
+        isProductCompatibleWithCategory(p, activeCategoryForProducts)
+    );
+  }, [filteredModalProducts, activeCategoryForProducts]);
+
   const toggleSelectAllModal = () => {
-    if (selectedProductIdsForBulk.length === filteredModalProducts.length) {
+    if (
+      selectableModalProducts.length > 0 &&
+      selectedProductIdsForBulk.length === selectableModalProducts.length
+    ) {
       setSelectedProductIdsForBulk([]);
     } else {
-      setSelectedProductIdsForBulk(filteredModalProducts.map((p) => p.id));
+      setSelectedProductIdsForBulk(selectableModalProducts.map((p) => p.id));
     }
   };
 
@@ -399,7 +461,7 @@ export const ProductCategoriesPage: React.FC = () => {
       const res = await uploadWebsiteAsset({
         file,
         folder: 'categories',
-        websiteId: primaryWebsite?.id,
+        websiteId: scopeWebsiteId || primaryWebsite?.id,
       });
       if (res.publicUrl && !res.error) {
         setImageUrl(res.publicUrl);
@@ -443,10 +505,31 @@ export const ProductCategoriesPage: React.FC = () => {
       return;
     }
 
+    if (editingCategory) {
+      const prevWebsiteId = editingCategory.websiteId || '';
+      const scopeChanged = scopeWebsiteId !== prevWebsiteId;
+      if (scopeChanged && scopeWebsiteId) {
+        const conflictingAssigned = storeProducts.filter(
+          (p) =>
+            doesProductBelongToCategory(p, editingCategory, { enforceLegacyScope: true }) &&
+            !isProductCompatibleWithCategory(p, { storeId, websiteId: scopeWebsiteId })
+        );
+        if (conflictingAssigned.length > 0) {
+          const targetLabel = getCategoryScopeLabel({ websiteId: scopeWebsiteId }, storeWebsites);
+          setFormError(
+            `Cannot restrict this category to "${targetLabel}": ${conflictingAssigned.length} assigned product(s) belong to another website or have no website assigned. Remove or reassign them first.`
+          );
+          return;
+        }
+      }
+    }
+
     setIsSaving(true);
     setFormError(null);
     try {
       if (editingCategory) {
+        const prevWebsiteId = editingCategory.websiteId || '';
+        const scopeChanged = scopeWebsiteId !== prevWebsiteId;
         const res = await updateProductCategory(editingCategory.id, {
           name: validation.normalized.name,
           slug: validation.normalized.slug,
@@ -454,7 +537,7 @@ export const ProductCategoriesPage: React.FC = () => {
           imageUrl: validation.normalized.imageUrl,
           sortOrder: validation.normalized.sortOrder,
           isActive,
-          websiteId: editingCategory.websiteId || primaryWebsite?.id,
+          ...(scopeChanged ? { websiteId: scopeWebsiteId || undefined } : {}),
         });
         if (res.error) {
           setFormError(res.error);
@@ -463,7 +546,7 @@ export const ProductCategoriesPage: React.FC = () => {
       } else {
         const res = await addProductCategory({
           storeId,
-          websiteId: primaryWebsite?.id,
+          websiteId: scopeWebsiteId || undefined,
           name: validation.normalized.name,
           slug: validation.normalized.slug,
           description: validation.normalized.description,
@@ -590,25 +673,43 @@ export const ProductCategoriesPage: React.FC = () => {
           />
         </div>
 
-        <div className="flex items-center gap-1.5">
-          {[
-            { id: 'all', label: 'All' },
-            { id: 'active', label: 'Active' },
-            { id: 'disabled', label: 'Disabled' },
-          ].map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => setStatusFilter(tab.id as any)}
-              className={`px-3 py-1.5 rounded-lg font-medium transition-colors cursor-pointer ${
-                statusFilter === tab.id
-                  ? 'bg-blue-600 text-white'
-                  : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
-              }`}
+        <div className="flex flex-wrap items-center gap-2">
+          {storeWebsites.length > 0 && (
+            <select
+              value={scopeFilter}
+              onChange={(e) => setScopeFilter(e.target.value)}
+              aria-label="Filter by category scope"
+              className="min-h-[34px] px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-medium text-xs"
             >
-              {tab.label}
-            </button>
-          ))}
+              <option value="all">All Scopes</option>
+              <option value="store">Store-level Only</option>
+              {storeWebsites.map((site) => (
+                <option key={site.id} value={site.id}>
+                  {site.businessName || site.subdomain}
+                </option>
+              ))}
+            </select>
+          )}
+          <div className="flex items-center gap-1.5">
+            {[
+              { id: 'all', label: 'All' },
+              { id: 'active', label: 'Active' },
+              { id: 'disabled', label: 'Disabled' },
+            ].map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setStatusFilter(tab.id as any)}
+                className={`px-3 py-1.5 rounded-lg font-medium transition-colors cursor-pointer ${
+                  statusFilter === tab.id
+                    ? 'bg-blue-600 text-white'
+                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 
@@ -642,6 +743,7 @@ export const ProductCategoriesPage: React.FC = () => {
             onClick: () => {
               setSearch('');
               setStatusFilter('all');
+              setScopeFilter('all');
             },
           }}
         />
@@ -653,6 +755,7 @@ export const ProductCategoriesPage: React.FC = () => {
                 <tr>
                   <th className="py-3 px-4">Order</th>
                   <th className="py-3 px-4">Category</th>
+                  <th className="py-3 px-4">Scope</th>
                   <th className="py-3 px-4">Slug & URL</th>
                   <th className="py-3 px-4 text-center">Products</th>
                   <th className="py-3 px-4">Status</th>
@@ -663,9 +766,13 @@ export const ProductCategoriesPage: React.FC = () => {
                 {filteredCategories.map((cat) => {
                   const fullIdx = storeCategories.findIndex((c) => c.id === cat.id);
                   const count = categoryProductCounts.get(cat.id) || 0;
-                  const storefrontUrl = primaryWebsite
-                    ? `/s/${primaryWebsite.subdomain}/category/${encodeURIComponent(cat.slug)}`
+                  const targetSiteForUrl = cat.websiteId
+                    ? storeWebsites.find((w) => w.id === cat.websiteId) || null
+                    : primaryWebsite;
+                  const storefrontUrl = targetSiteForUrl
+                    ? `/s/${targetSiteForUrl.subdomain}/category/${encodeURIComponent(cat.slug)}`
                     : null;
+                  const scopeLabel = getCategoryScopeLabel(cat, storeWebsites);
 
                   return (
                     <tr
@@ -721,6 +828,26 @@ export const ProductCategoriesPage: React.FC = () => {
                             </p>
                           </div>
                         </div>
+                      </td>
+
+                      <td className="py-3.5 px-4 whitespace-nowrap">
+                        {cat.websiteId ? (
+                          <span
+                            className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 border border-indigo-200/80 dark:border-indigo-900/60 text-[11px] font-medium max-w-[180px]"
+                            title={`Website-only category: ${scopeLabel}`}
+                          >
+                            <Globe className="w-3 h-3 shrink-0" />
+                            <span className="truncate">{scopeLabel}</span>
+                          </span>
+                        ) : (
+                          <span
+                            className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-900/60 text-[11px] font-medium"
+                            title="Store-level category usable across all websites and legacy products in this store"
+                          >
+                            <Store className="w-3 h-3 shrink-0" />
+                            <span>Store-level</span>
+                          </span>
+                        )}
                       </td>
 
                       <td className="py-3.5 px-4">
@@ -949,6 +1076,37 @@ export const ProductCategoriesPage: React.FC = () => {
 
           <div>
             <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+              Category Scope
+            </label>
+            {storeWebsites.length > 0 ? (
+              <select
+                value={scopeWebsiteId}
+                onChange={(e) => {
+                  setScopeWebsiteId(e.target.value);
+                  setFormError(null);
+                }}
+                className="w-full min-h-[40px] px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white"
+              >
+                <option value="">Store-level — All websites &amp; legacy products</option>
+                {storeWebsites.map((site) => (
+                  <option key={site.id} value={site.id}>
+                    Website-only — {site.businessName || site.subdomain} ({site.subdomain})
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <div className="px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
+                <Store className="w-3.5 h-3.5 text-emerald-600" />
+                <span>Store-level — All websites &amp; legacy products</span>
+              </div>
+            )}
+            <p className="text-[11px] text-slate-500 mt-1">
+              Store-level categories work across every website in this store (including legacy products with no website). Website-only categories can only hold products linked to that exact website.
+            </p>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
               Description
             </label>
             <textarea
@@ -1015,22 +1173,51 @@ export const ProductCategoriesPage: React.FC = () => {
 
       {/* Category Assigned Products Management Modal */}
       <Modal
-        isOpen={Boolean(selectedCategoryForProducts)}
+        isOpen={Boolean(activeCategoryForProducts)}
         onClose={closeAssignedProductsModal}
         title={
-          selectedCategoryForProducts
-            ? `Manage Products — ${selectedCategoryForProducts.name}`
+          activeCategoryForProducts
+            ? `Manage Products — ${activeCategoryForProducts.name}`
             : 'Category Products'
         }
         description={
-          selectedCategoryForProducts
+          activeCategoryForProducts
             ? `View, assign, or remove products for this category. Products can be assigned to multiple categories at the same time.`
             : ''
         }
         maxWidth="4xl"
       >
-        {selectedCategoryForProducts && (
+        {activeCategoryForProducts && (
           <div className="space-y-4">
+            {/* Scope Notice Banner */}
+            <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-[11px] text-slate-600 dark:text-slate-300">
+              <div className="flex items-center gap-2">
+                {activeCategoryForProducts.websiteId ? (
+                  <>
+                    <Globe className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                    <span>
+                      <strong className="text-slate-900 dark:text-white">
+                        Website-only ({getCategoryScopeLabel(activeCategoryForProducts, storeWebsites)}):
+                      </strong>{' '}
+                      Only products linked to this website can be added.
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <Store className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                    <span>
+                      <strong className="text-slate-900 dark:text-white">Store-level:</strong>{' '}
+                      Compatible with all products in this store, including legacy products without a website.
+                    </span>
+                  </>
+                )}
+              </div>
+              {modalIncompatibleCount > 0 && (
+                <span className="text-amber-700 dark:text-amber-300 font-medium">
+                  {modalIncompatibleCount} product(s) belong to another storefront or have no storefront
+                </span>
+              )}
+            </div>
             {/* Modal Tabs and Search */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
               <div className="flex flex-wrap items-center gap-1.5 p-1 bg-slate-100 dark:bg-slate-800/80 rounded-xl">
@@ -1108,7 +1295,9 @@ export const ProductCategoriesPage: React.FC = () => {
             {selectedProductIdsForBulk.length > 0 && (() => {
               const selectedAssignedCount = selectedProductIdsForBulk.filter((pid) => {
                 const p = storeProducts.find((item) => item.id === pid);
-                return p ? doesProductBelongToCategory(p, selectedCategoryForProducts) : false;
+                return p
+                  ? doesProductBelongToCategory(p, activeCategoryForProducts, { enforceLegacyScope: true })
+                  : false;
               }).length;
               const selectedUnassignedCount = selectedProductIdsForBulk.length - selectedAssignedCount;
               return (
@@ -1178,7 +1367,7 @@ export const ProductCategoriesPage: React.FC = () => {
                 ) : productsModalTab === 'assigned' ? (
                   <div className="space-y-2">
                     <p className="font-semibold text-slate-700 dark:text-slate-300">
-                      No products assigned to "{selectedCategoryForProducts.name}" yet.
+                      No products assigned to "{activeCategoryForProducts.name}" yet.
                     </p>
                     <p className="text-slate-400 max-w-sm mx-auto">
                       Switch to "All Products" or "Available" above to select and assign existing products to this category.
@@ -1187,10 +1376,10 @@ export const ProductCategoriesPage: React.FC = () => {
                 ) : productsModalTab === 'available' ? (
                   <div className="space-y-2">
                     <p className="font-semibold text-slate-700 dark:text-slate-300">
-                      No additional products available to assign.
+                      No additional compatible products available to assign.
                     </p>
                     <p className="text-slate-400 max-w-sm mx-auto">
-                      All products in your store are already assigned to this category, or no products match your filter.
+                      All compatible products are already assigned, or switch to a store-level category to include products from other websites.
                     </p>
                   </div>
                 ) : (
@@ -1207,14 +1396,15 @@ export const ProductCategoriesPage: React.FC = () => {
                   <div className="flex items-center gap-2">
                     <input
                       type="checkbox"
+                      disabled={selectableModalProducts.length === 0}
                       checked={
-                        filteredModalProducts.length > 0 &&
-                        selectedProductIdsForBulk.length === filteredModalProducts.length
+                        selectableModalProducts.length > 0 &&
+                        selectedProductIdsForBulk.length === selectableModalProducts.length
                       }
                       onChange={toggleSelectAllModal}
-                      className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                      className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer disabled:opacity-40"
                     />
-                    <span>Select All ({filteredModalProducts.length})</span>
+                    <span>Select All ({selectableModalProducts.length})</span>
                   </div>
                   <span>Category Membership</span>
                 </div>
@@ -1223,8 +1413,18 @@ export const ProductCategoriesPage: React.FC = () => {
                   const isChecked = selectedProductIdsForBulk.includes(prod.id);
                   const isAlreadyAssigned = doesProductBelongToCategory(
                     prod,
-                    selectedCategoryForProducts
+                    activeCategoryForProducts,
+                    { enforceLegacyScope: true }
                   );
+                  const isCompatible = isProductCompatibleWithCategory(
+                    prod,
+                    activeCategoryForProducts
+                  );
+                  const prodSiteLabel = prod.websiteId
+                    ? storeWebsites.find((w) => w.id === prod.websiteId)?.businessName ||
+                      storeWebsites.find((w) => w.id === prod.websiteId)?.subdomain ||
+                      'Linked website'
+                    : 'No storefront (legacy)';
                   const prodCategoryIds = getProductAssignedCategoryIds(prod);
                   const assignedCatNames = prodCategoryIds
                     .map((cid) => storeCategories.find((c) => c.id === cid)?.name)
@@ -1236,15 +1436,18 @@ export const ProductCategoriesPage: React.FC = () => {
                       className={`p-3 flex items-center justify-between gap-3 transition-colors ${
                         isAlreadyAssigned
                           ? 'bg-emerald-50/35 dark:bg-emerald-950/15 hover:bg-emerald-50/60 dark:hover:bg-emerald-950/25'
+                          : !isCompatible
+                          ? 'bg-slate-50/70 dark:bg-slate-900/40 opacity-75'
                           : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
                       }`}
                     >
                       <div className="flex items-center gap-3 min-w-0">
                         <input
                           type="checkbox"
+                          disabled={!isAlreadyAssigned && !isCompatible}
                           checked={isChecked}
                           onChange={() => toggleSelectProduct(prod.id)}
-                          className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer shrink-0"
+                          className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer shrink-0 disabled:opacity-40 disabled:cursor-not-allowed"
                         />
                         {prod.image ? (
                           <img
@@ -1269,6 +1472,11 @@ export const ProductCategoriesPage: React.FC = () => {
                                 <span>Assigned</span>
                               </span>
                             )}
+                            {isAlreadyAssigned && !isCompatible && (
+                              <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 text-[10px] font-semibold shrink-0">
+                                Scope mismatch
+                              </span>
+                            )}
                           </div>
                           <div className="flex items-center gap-2 text-[11px] text-slate-500 flex-wrap mt-0.5">
                             {prod.sku && <span>SKU: {prod.sku}</span>}
@@ -1278,6 +1486,8 @@ export const ProductCategoriesPage: React.FC = () => {
                             </span>
                             <span>•</span>
                             <span className="tabular-nums">Stock: {prod.stock}</span>
+                            <span>•</span>
+                            <span className="text-slate-600 dark:text-slate-400">{prodSiteLabel}</span>
                           </div>
                           {assignedCatNames.length > 0 && (
                             <div className="flex items-center gap-1 flex-wrap mt-1">
@@ -1285,7 +1495,7 @@ export const ProductCategoriesPage: React.FC = () => {
                                 <span
                                   key={cName}
                                   className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${
-                                    cName === selectedCategoryForProducts.name
+                                    cName === activeCategoryForProducts.name
                                       ? 'bg-blue-100 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 font-semibold'
                                       : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
                                   }`}
@@ -1302,17 +1512,24 @@ export const ProductCategoriesPage: React.FC = () => {
                         {isAlreadyAssigned ? (
                           <button
                             type="button"
-                            onClick={() => void handleRemoveProductFromCategory(prod, selectedCategoryForProducts)}
+                            onClick={() => void handleRemoveProductFromCategory(prod, activeCategoryForProducts)}
                             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-200 dark:border-rose-900/50 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 text-xs font-medium cursor-pointer transition-colors"
                             title="Remove from this category (does NOT delete product)"
                           >
                             <MinusCircle className="w-3.5 h-3.5" />
                             <span>Remove</span>
                           </button>
+                        ) : !isCompatible ? (
+                          <span
+                            className="inline-flex items-center px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 text-[11px] font-medium"
+                            title="This category is restricted to a different website"
+                          >
+                            {prod.websiteId ? 'Other website' : 'No website'}
+                          </span>
                         ) : (
                           <button
                             type="button"
-                            onClick={() => void handleAssignProductToCategory(prod, selectedCategoryForProducts)}
+                            onClick={() => void handleAssignProductToCategory(prod, activeCategoryForProducts)}
                             className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer shadow-xs transition-colors"
                             title="Add to this category"
                           >

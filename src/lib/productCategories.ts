@@ -19,6 +19,121 @@ export interface StorefrontCategorySummary {
   productCount: number;
 }
 
+export interface CategoryScopeMatchOptions {
+  /**
+   * When true (dashboard / store-wide product catalog), legacy `product.category`
+   * text fallback only matches categories whose store & website scope are
+   * compatible with the product (so a legacy NULL-website product or Website B
+   * product will not match a Website A-only category by name). Explicit
+   * `categoryIds` / `categoryId` / `categorySlug` matches are always preserved
+   * so existing assignments are never silently hidden.
+   */
+  enforceLegacyScope?: boolean;
+}
+
+export function isProductCompatibleWithCategory(
+  product: { storeId?: string | null; websiteId?: string | null } | null | undefined,
+  category: Pick<ProductCategory, 'storeId' | 'websiteId'> | null | undefined
+): boolean {
+  if (!product || !category) return false;
+  const prodStoreId = String(product.storeId || '').trim();
+  const catStoreId = String(category.storeId || '').trim();
+  if (prodStoreId && catStoreId && prodStoreId !== catStoreId) {
+    return false;
+  }
+  const catWebsiteId = String(category.websiteId || '').trim();
+  if (!catWebsiteId) {
+    return true;
+  }
+  const prodWebsiteId = String(product.websiteId || '').trim();
+  return Boolean(prodWebsiteId) && prodWebsiteId === catWebsiteId;
+}
+
+function isLegacyTextCompatibleWithCategory(
+  product: { storeId?: string | null; websiteId?: string | null },
+  category: Pick<ProductCategory, 'storeId' | 'websiteId'>,
+  enforceLegacyScope = false
+): boolean {
+  if (enforceLegacyScope) {
+    return isProductCompatibleWithCategory(product, category);
+  }
+  const prodStoreId = String(product.storeId || '').trim();
+  const catStoreId = String(category.storeId || '').trim();
+  if (prodStoreId && catStoreId && prodStoreId !== catStoreId) {
+    return false;
+  }
+  const prodWebsiteId = String(product.websiteId || '').trim();
+  const catWebsiteId = String(category.websiteId || '').trim();
+  if (prodWebsiteId && catWebsiteId && prodWebsiteId !== catWebsiteId) {
+    return false;
+  }
+  return true;
+}
+
+export function getCategoryScopeLabel(
+  category: Pick<ProductCategory, 'websiteId'> | null | undefined,
+  websites: Array<{
+    id: string;
+    businessName?: string;
+    subdomain?: string;
+    fullDomainUrl?: string;
+  }> = []
+): string {
+  const siteId = String(category?.websiteId || '').trim();
+  if (!siteId) return 'Store-level';
+  const site = (websites || []).find((w) => w.id === siteId);
+  if (!site) return 'Website-only';
+  return site.businessName || site.subdomain || site.fullDomainUrl || 'Website-only';
+}
+
+export function partitionCategoriesByProductCompatibility(
+  categoryIds: string[] | null | undefined,
+  categories: ProductCategory[],
+  productWebsiteId?: string | null,
+  productStoreId?: string | null
+): {
+  compatibleIds: string[];
+  incompatibleIds: string[];
+  compatibleCategories: ProductCategory[];
+  incompatibleCategories: ProductCategory[];
+} {
+  const cleanIds = Array.from(
+    new Set((categoryIds || []).map((id) => String(id || '').trim()).filter(Boolean))
+  );
+  const catById = new Map((categories || []).map((c) => [c.id, c]));
+  const compatibleIds: string[] = [];
+  const incompatibleIds: string[] = [];
+  const compatibleCategories: ProductCategory[] = [];
+  const incompatibleCategories: ProductCategory[] = [];
+
+  for (const cid of cleanIds) {
+    const cat = catById.get(cid);
+    if (!cat) {
+      compatibleIds.push(cid);
+      continue;
+    }
+    if (
+      isProductCompatibleWithCategory(
+        { storeId: productStoreId, websiteId: productWebsiteId },
+        cat
+      )
+    ) {
+      compatibleIds.push(cid);
+      compatibleCategories.push(cat);
+    } else {
+      incompatibleIds.push(cid);
+      incompatibleCategories.push(cat);
+    }
+  }
+
+  return {
+    compatibleIds,
+    incompatibleIds,
+    compatibleCategories,
+    incompatibleCategories,
+  };
+}
+
 export function slugifyCategoryName(input: string): string {
   const normalized = String(input || '')
     .normalize('NFKD')
@@ -294,13 +409,16 @@ function splitLegacyCategoryNames(rawCategory?: string | null): string[] {
 
 export function resolveAllProductCategoryMatches(
   product: {
+    storeId?: string | null;
+    websiteId?: string | null;
     categoryId?: string | null;
     categoryIds?: string[] | null;
     category?: string | null;
     categorySlug?: string | null;
     categorySlugs?: string[] | null;
   },
-  categories: ProductCategory[]
+  categories: ProductCategory[],
+  options?: CategoryScopeMatchOptions
 ): ProductCategory[] {
   if (!product || !Array.isArray(categories) || categories.length === 0) return [];
 
@@ -338,9 +456,22 @@ export function resolveAllProductCategoryMatches(
   }
 
   if (matched.length === 0 && prodCatIds.length === 0 && !prodCatId) {
+    const enforceScope = Boolean(options?.enforceLegacyScope);
+    const prodWebsiteId = String(product.websiteId || '').trim();
     for (const token of splitLegacyCategoryNames(product.category)) {
       const tokenLower = token.toLowerCase();
-      addCat(categories.find((c) => c.name.trim().toLowerCase() === tokenLower));
+      const candidates = categories.filter(
+        (c) =>
+          c.name.trim().toLowerCase() === tokenLower &&
+          isLegacyTextCompatibleWithCategory(product, c, enforceScope)
+      );
+      if (candidates.length === 0) continue;
+      // Prefer exact website-scoped match before store-level fallback
+      const preferred =
+        (prodWebsiteId ? candidates.find((c) => c.websiteId === prodWebsiteId) : undefined) ||
+        candidates.find((c) => !c.websiteId) ||
+        candidates[0];
+      addCat(preferred);
     }
   }
 
@@ -349,27 +480,33 @@ export function resolveAllProductCategoryMatches(
 
 export function resolveProductCategoryMatch(
   product: {
+    storeId?: string | null;
+    websiteId?: string | null;
     categoryId?: string | null;
     categoryIds?: string[] | null;
     category?: string | null;
     categorySlug?: string | null;
     categorySlugs?: string[] | null;
   },
-  categories: ProductCategory[]
+  categories: ProductCategory[],
+  options?: CategoryScopeMatchOptions
 ): ProductCategory | null {
-  const all = resolveAllProductCategoryMatches(product, categories);
+  const all = resolveAllProductCategoryMatches(product, categories, options);
   return all[0] || null;
 }
 
 export function doesProductBelongToCategory(
   product: {
+    storeId?: string | null;
+    websiteId?: string | null;
     categoryId?: string | null;
     categoryIds?: string[] | null;
     category?: string | null;
     categorySlug?: string | null;
     categorySlugs?: string[] | null;
   },
-  targetCategory: ProductCategory
+  targetCategory: ProductCategory,
+  options?: CategoryScopeMatchOptions
 ): boolean {
   if (!product || !targetCategory) return false;
   const prodCatIds = Array.isArray(product.categoryIds)
@@ -395,6 +532,9 @@ export function doesProductBelongToCategory(
   if (Array.isArray(product.categoryIds) && product.categoryIds.length === 0 && !prodCatId) {
     return false;
   }
+  if (!isLegacyTextCompatibleWithCategory(product, targetCategory, Boolean(options?.enforceLegacyScope))) {
+    return false;
+  }
   const targetNameLower = targetCategory.name.trim().toLowerCase();
   return splitLegacyCategoryNames(product.category).some(
     (token) => token.toLowerCase() === targetNameLower
@@ -404,13 +544,15 @@ export function doesProductBelongToCategory(
 export function countProductsPerCategory(
   categories: ProductCategory[],
   products: Array<{
+    storeId?: string | null;
+    websiteId?: string | null;
     categoryId?: string | null;
     categoryIds?: string[] | null;
     category?: string | null;
     categorySlug?: string | null;
     isVisible?: boolean;
   }>,
-  options?: { visibleOnly?: boolean }
+  options?: { visibleOnly?: boolean; enforceLegacyScope?: boolean }
 ): Map<string, number> {
   const counts = new Map<string, number>();
   for (const cat of categories || []) {
@@ -420,7 +562,7 @@ export function countProductsPerCategory(
     if (!prod) continue;
     if (options?.visibleOnly && prod.isVisible === false) continue;
     for (const cat of categories || []) {
-      if (doesProductBelongToCategory(prod, cat)) {
+      if (doesProductBelongToCategory(prod, cat, { enforceLegacyScope: options?.enforceLegacyScope })) {
         counts.set(cat.id, (counts.get(cat.id) || 0) + 1);
       }
     }
@@ -525,18 +667,26 @@ export function getProductCategoryDisplayLabel(
 
 export function detachDeletedCategoryFromProducts(
   products: any[],
-  deletedCategory: Pick<ProductCategory, 'id' | 'name' | 'slug'>,
+  deletedCategory: Pick<ProductCategory, 'id' | 'name' | 'slug'> &
+    Partial<Pick<ProductCategory, 'storeId' | 'websiteId'>>,
   fallbackCategory = UNCATEGORIZED_LABEL,
-  remainingCategories?: ProductCategory[]
+  remainingCategories?: ProductCategory[],
+  options?: CategoryScopeMatchOptions
 ): {
   updatedProducts: any[];
   affectedProductIds: string[];
 } {
   const affectedProductIds: string[] = [];
   const targetNameLower = String(deletedCategory.name || '').trim().toLowerCase();
+  const targetStoreId = String(deletedCategory.storeId || '').trim();
   const remainingById = new Map((remainingCategories || []).map((c) => [c.id, c]));
 
   const updatedProducts = (products || []).map((prod) => {
+    const prodStoreId = String(prod?.storeId || '').trim();
+    if (targetStoreId && prodStoreId && prodStoreId !== targetStoreId) {
+      return prod;
+    }
+
     const existingIds: string[] = Array.isArray(prod.categoryIds)
       ? prod.categoryIds.map((id: unknown) => String(id || '')).filter(Boolean)
       : prod.categoryId
@@ -551,6 +701,11 @@ export function detachDeletedCategoryFromProducts(
     const matchesByLegacyName =
       existingIds.length === 0 &&
       targetNameLower.length > 0 &&
+      isLegacyTextCompatibleWithCategory(
+        prod,
+        { storeId: targetStoreId, websiteId: deletedCategory.websiteId },
+        Boolean(options?.enforceLegacyScope)
+      ) &&
       legacyTokens.some((token) => token.toLowerCase() === targetNameLower);
 
     if (!matchesById && !matchesByLegacyName) {

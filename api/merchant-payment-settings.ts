@@ -691,9 +691,10 @@ export default async function handler(req: RequestWithQuery, res: ServerResponse
 
     if (!patchResp.ok) {
       const errText = await patchResp.text().catch(() => '');
+      console.error('[merchant-payment-settings] Failed to persist checkout settings:', patchResp.status, errText.slice(0, 300));
       sendJson(res, 502, {
         ok: false,
-        error: errText || 'Failed to persist checkout settings to website configuration.',
+        error: 'Failed to persist checkout settings to website configuration.',
       });
       return;
     }
@@ -706,9 +707,10 @@ export default async function handler(req: RequestWithQuery, res: ServerResponse
       apiSecretStatuses,
     });
   } catch (err: unknown) {
+    console.error('[merchant-payment-settings] Unexpected error:', err instanceof Error ? err.message : String(err));
     sendJson(res, 500, {
       ok: false,
-      error: err instanceof Error ? err.message : 'Unexpected server error managing payment settings.',
+      error: 'Unexpected server error managing payment settings.',
     });
   }
 }

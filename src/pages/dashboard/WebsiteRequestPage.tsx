@@ -17,7 +17,7 @@ import { EmptyState } from '../../components/ui/EmptyState';
 import { StatusBadge } from '../../components/ui/StatusBadge';
 
 export const WebsiteRequestPage: React.FC = () => {
-  const { websiteRequests, addWebsiteRequest, user, activeStore } = useApp();
+  const { websiteRequests, addWebsiteRequest, user, activeStore, showToast } = useApp();
 
   const [activeTab, setActiveTab] = useState<'requestForm' | 'myRequests'>('requestForm');
   const [selectedRequest, setSelectedRequest] = useState<WebsiteRequest | null>(null);
@@ -29,7 +29,7 @@ export const WebsiteRequestPage: React.FC = () => {
   const [desiredType, setDesiredType] = useState<WebsiteRequest['desiredType']>('E-Commerce Store');
   const [budgetTier, setBudgetTier] = useState<WebsiteRequest['budgetTier']>('Starter Website (৳8,000)');
   const [contactName, setContactName] = useState(user?.name || '');
-  const [phone, setPhone] = useState(activeStore?.phone || '+880 17');
+  const [phone, setPhone] = useState(activeStore?.phone || '');
   const [email, setEmail] = useState(user?.email || '');
   const [description, setDescription] = useState('');
   const [features, setFeatures] = useState<string[]>([
@@ -59,18 +59,28 @@ export const WebsiteRequestPage: React.FC = () => {
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    const digits = phone.replace(/\D/g, '');
+    if (digits.length < 10) {
+      showToast('Please enter a valid 10+ digit contact phone or WhatsApp number.', 'error');
+      return;
+    }
+    if (description.trim().length < 15) {
+      showToast('Please provide at least a short summary of your project requirements.', 'error');
+      return;
+    }
     addWebsiteRequest({
-      businessName,
-      businessCategory,
+      businessName: businessName.trim(),
+      businessCategory: businessCategory.trim(),
       desiredType,
       requiredFeatures: features,
       budgetTier,
-      contactName,
-      phone,
-      email,
-      description,
+      contactName: contactName.trim(),
+      phone: phone.trim(),
+      email: email.trim(),
+      description: description.trim(),
       domainIncluded: false,
     });
+    setDescription('');
     setActiveTab('myRequests');
   };
 
@@ -213,7 +223,6 @@ export const WebsiteRequestPage: React.FC = () => {
                   return (
                     <label
                       key={feat}
-                      onClick={() => handleToggleFeature(feat)}
                       className={`flex items-center gap-2.5 p-2.5 rounded-lg border cursor-pointer transition-colors ${
                         isChecked
                           ? 'border-blue-500 bg-blue-50/50 dark:bg-blue-950/30 text-blue-900 dark:text-blue-200 font-semibold'
@@ -223,7 +232,7 @@ export const WebsiteRequestPage: React.FC = () => {
                       <input
                         type="checkbox"
                         checked={isChecked}
-                        onChange={() => {}}
+                        onChange={() => handleToggleFeature(feat)}
                         className="text-blue-600 rounded"
                       />
                       <span>{feat}</span>

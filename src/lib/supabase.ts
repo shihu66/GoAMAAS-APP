@@ -29,6 +29,10 @@ import {
   MerchantGatewaySecretInput,
   MerchantGatewaySecretStatus,
 } from '../types';
+import {
+  mapAdminWebsiteActionApiBody,
+  type RawAdminWebsiteActionApiBody,
+} from './storageCleanupFeedback';
 import { sanitizeImageUrl, validateImageFileBinaryAndExtension } from './security';
 import {
   AI_AUTOMATION_PACKAGES,
@@ -4964,6 +4968,11 @@ interface AdminWebsiteActionApiResult {
   concurrentReferenceConflicts?: string[];
   storageCleanupSkipped?: boolean;
   storageCleanupWarning?: string;
+  storageCleanupRecordingFailed?: boolean;
+  storageCleanupRecordingErrorCode?: string;
+  staleLeaseRejected?: boolean;
+  rejectedReservationPaths?: string[];
+  jobs?: unknown[];
 }
 
 async function callServerAdminWebsiteActionApi(payload: {
@@ -4973,11 +4982,13 @@ async function callServerAdminWebsiteActionApi(payload: {
     | 'renew'
     | 'delete'
     | 'retry_storage_cleanup'
+    | 'list_storage_cleanups'
     | 'approve_payment'
     | 'reject_payment'
     | 'update_payment_gateway_config';
   websiteId?: string;
   requestId?: string;
+  limit?: number;
   reason?: string;
   notes?: string;
   gatewayId?: PaymentGatewayConfig['id'];
@@ -5023,94 +5034,13 @@ async function callServerAdminWebsiteActionApi(payload: {
       };
     }
 
-    const body = (await resp.json()) as {
-      ok?: boolean;
-      success?: boolean;
-      code?: string;
-      idempotent?: boolean;
-      message?: string;
-      error?: string;
-      auditLogId?: string;
-      websiteId?: string;
-      requestId?: string;
-      autoPublished?: boolean;
-      deploymentStatus?: string;
-      currentPeriodEnd?: string;
-      gracePeriodEnd?: string;
-      deletedWebsiteId?: string;
-      deletedStoreId?: string | null;
-      preservedStoreId?: string | null;
-      isSharedStore?: boolean;
-      storePreserved?: boolean;
-      storePreservationReasons?: string[];
-      deletedProductIds?: string[];
-      preservedSharedProductIds?: string[];
-      deletedCounts?: AdminWebsiteActionApiResult['deletedCounts'];
-      deletedStorageObjects?: number;
-      storageCleanupStatus?: string;
-      cleanupStatus?: string;
-      manualReviewRequired?: boolean;
-      manualReviewAssetPaths?: string[];
-      preservedReferencedAssetPaths?: string[];
-      failedStoragePaths?: string[];
-      concurrentReferenceConflicts?: string[];
-      storageCleanupSkipped?: boolean;
-      storageCleanupWarning?: string;
-    };
+    const body = (await resp.json()) as RawAdminWebsiteActionApiBody;
 
     if (resp.status === 503 && body?.code === 'ADMIN_API_NOT_CONFIGURED') {
       return { handled: false, success: false, code: body.code, message: body.error || '' };
     }
 
-    const isOk = resp.ok && (body?.ok === true || body?.success === true);
-    return {
-      handled: true,
-      success: isOk,
-      code: body?.code,
-      idempotent: body?.idempotent,
-      message:
-        body?.message ||
-        body?.error ||
-        (isOk ? 'Administrative action completed.' : 'Administrative action failed.'),
-      auditLogId: body?.auditLogId,
-      websiteId: body?.websiteId,
-      requestId: body?.requestId,
-      autoPublished: body?.autoPublished,
-      deploymentStatus: body?.deploymentStatus,
-      currentPeriodEnd: body?.currentPeriodEnd,
-      gracePeriodEnd: body?.gracePeriodEnd,
-      deletedWebsiteId: body?.deletedWebsiteId,
-      deletedStoreId: body?.deletedStoreId ?? null,
-      preservedStoreId: body?.preservedStoreId ?? null,
-      isSharedStore: body?.isSharedStore,
-      storePreserved: body?.storePreserved,
-      storePreservationReasons: Array.isArray(body?.storePreservationReasons)
-        ? body.storePreservationReasons
-        : undefined,
-      deletedProductIds: Array.isArray(body?.deletedProductIds) ? body.deletedProductIds : undefined,
-      preservedSharedProductIds: Array.isArray(body?.preservedSharedProductIds)
-        ? body.preservedSharedProductIds
-        : undefined,
-      deletedCounts: body?.deletedCounts,
-      deletedStorageObjects: body?.deletedStorageObjects,
-      storageCleanupStatus: body?.storageCleanupStatus || body?.cleanupStatus,
-      cleanupStatus: body?.cleanupStatus || body?.storageCleanupStatus,
-      manualReviewRequired: body?.manualReviewRequired,
-      manualReviewAssetPaths: Array.isArray(body?.manualReviewAssetPaths)
-        ? body.manualReviewAssetPaths
-        : undefined,
-      preservedReferencedAssetPaths: Array.isArray(body?.preservedReferencedAssetPaths)
-        ? body.preservedReferencedAssetPaths
-        : undefined,
-      failedStoragePaths: Array.isArray(body?.failedStoragePaths)
-        ? body.failedStoragePaths
-        : undefined,
-      concurrentReferenceConflicts: Array.isArray(body?.concurrentReferenceConflicts)
-        ? body.concurrentReferenceConflicts
-        : undefined,
-      storageCleanupSkipped: body?.storageCleanupSkipped,
-      storageCleanupWarning: body?.storageCleanupWarning,
-    };
+    return mapAdminWebsiteActionApiBody(resp.ok, body);
   } catch (err: unknown) {
     const diag =
       err instanceof Error && err.message
@@ -5189,6 +5119,10 @@ export async function adminDeleteSubscribedWebsiteInDb(
         concurrentReferenceConflicts: apiRes.concurrentReferenceConflicts,
         storageCleanupSkipped: apiRes.storageCleanupSkipped,
         storageCleanupWarning: apiRes.storageCleanupWarning,
+        storageCleanupRecordingFailed: apiRes.storageCleanupRecordingFailed,
+        storageCleanupRecordingErrorCode: apiRes.storageCleanupRecordingErrorCode,
+        staleLeaseRejected: apiRes.staleLeaseRejected,
+        rejectedReservationPaths: apiRes.rejectedReservationPaths,
         error: apiRes.success ? null : new Error(apiRes.message),
       };
     }
@@ -5309,6 +5243,10 @@ export async function adminRetryWebsiteStorageCleanupInDb(
         preservedReferencedAssetPaths: apiRes.preservedReferencedAssetPaths,
         concurrentReferenceConflicts: apiRes.concurrentReferenceConflicts,
         storageCleanupWarning: apiRes.storageCleanupWarning,
+        storageCleanupRecordingFailed: apiRes.storageCleanupRecordingFailed,
+        storageCleanupRecordingErrorCode: apiRes.storageCleanupRecordingErrorCode,
+        staleLeaseRejected: apiRes.staleLeaseRejected,
+        rejectedReservationPaths: apiRes.rejectedReservationPaths,
         message: apiRes.message,
         error: apiRes.success ? null : new Error(apiRes.message),
       };
@@ -5336,10 +5274,60 @@ export async function fetchPendingWebsiteStorageCleanupsFromDb(): Promise<{
     return { data: [], error: null };
   }
   try {
+    // Primary path: server-side service_role RPC exposes reservation-derived
+    // abortedReferencePaths and postDeleteReferencedPaths (client roles have
+    // zero privileges on public.storage_deletion_reservations).
+    const apiRes = await callServerAdminWebsiteActionApi({
+      action: 'list_storage_cleanups',
+      limit: 50,
+    });
+    if (apiRes.handled) {
+      if (!apiRes.success) {
+        return {
+          data: [],
+          error: new Error(apiRes.message || 'Failed to load storage cleanup jobs.'),
+        };
+      }
+      const jobs: WebsiteStorageCleanupJob[] = (Array.isArray(apiRes.jobs) ? apiRes.jobs : []).map(
+        (row: any) => ({
+          id: String(row?.id || ''),
+          websiteId: String(row?.websiteId || row?.website_id || ''),
+          ownerUserId: row?.ownerUserId ? String(row.ownerUserId) : '',
+          deletedStoreId: row?.deletedStoreId || null,
+          preservedStoreId: row?.preservedStoreId || null,
+          isSharedStore: Boolean(row?.isSharedStore),
+          storePreserved: Boolean(row?.storePreserved),
+          subdomain: String(row?.subdomain || ''),
+          businessName: row?.businessName || null,
+          cleanupStatus: row?.cleanupStatus || 'pending',
+          deletedObjectsCount: Number(row?.deletedObjectsCount || 0),
+          attemptCount: Number(row?.attemptCount || 0),
+          failedObjectPaths: Array.isArray(row?.failedObjectPaths) ? row.failedObjectPaths : [],
+          manualReviewPaths: Array.isArray(row?.manualReviewPaths) ? row.manualReviewPaths : [],
+          manualReviewRequired: Boolean(row?.manualReviewRequired),
+          preservedReferencePaths: Array.isArray(row?.preservedReferencePaths)
+            ? row.preservedReferencePaths
+            : [],
+          abortedReferencePaths: Array.isArray(row?.abortedReferencePaths)
+            ? row.abortedReferencePaths
+            : [],
+          postDeleteReferencedPaths: Array.isArray(row?.postDeleteReferencedPaths)
+            ? row.postDeleteReferencedPaths
+            : [],
+          hasPostDeleteDanglingReferences: Boolean(row?.hasPostDeleteDanglingReferences),
+          lastError: row?.lastError || null,
+          lastAttemptAt: row?.lastAttemptAt || null,
+          createdAt: String(row?.createdAt || ''),
+        })
+      );
+      return { data: jobs, error: null };
+    }
+
+    // Fallback when serverless API route is unavailable in static preview environments
     const { data, error } = await supabase
       .from('website_deletion_storage_cleanups')
       .select(
-        'id, website_id, owner_user_id, deleted_store_id, preserved_store_id, is_shared_store, store_preserved, subdomain, business_name, cleanup_status, deleted_objects_count, attempt_count, failed_object_paths, manual_review_paths, manual_review_required, last_error, last_attempt_at, created_at'
+        'id, website_id, owner_user_id, deleted_store_id, preserved_store_id, is_shared_store, store_preserved, subdomain, business_name, cleanup_status, deleted_objects_count, attempt_count, failed_object_paths, preserved_reference_paths, manual_review_paths, manual_review_required, last_error, last_attempt_at, created_at'
       )
       .in('cleanup_status', ['pending', 'partial_failed', 'manual_review_required', 'skipped'])
       .order('created_at', { ascending: false })
@@ -5365,6 +5353,12 @@ export async function fetchPendingWebsiteStorageCleanupsFromDb(): Promise<{
       failedObjectPaths: Array.isArray(row.failed_object_paths) ? row.failed_object_paths : [],
       manualReviewPaths: Array.isArray(row.manual_review_paths) ? row.manual_review_paths : [],
       manualReviewRequired: Boolean(row.manual_review_required),
+      preservedReferencePaths: Array.isArray(row.preserved_reference_paths)
+        ? row.preserved_reference_paths
+        : [],
+      abortedReferencePaths: [],
+      postDeleteReferencedPaths: [],
+      hasPostDeleteDanglingReferences: false,
       lastError: row.last_error || null,
       lastAttemptAt: row.last_attempt_at || null,
       createdAt: String(row.created_at || ''),
@@ -6506,7 +6500,7 @@ export async function createProductInDb(
         requestedCategoryIds,
         {
           storeId,
-          websiteId: cleanWebsiteId,
+          websiteId: createdRow.website_id ? String(createdRow.website_id) : cleanWebsiteId,
         }
       );
       if (!assignRes.success) {
@@ -6598,6 +6592,113 @@ export async function updateProductInDb(
       updatePayload.sort_order = Math.trunc(Number(updates.sortOrder) || 0);
     }
 
+    // Pre-check website scope transitions BEFORE updating public.products so
+    // existing website-specific assignments are never silently hidden or orphaned.
+    let prevWebsiteIdForScopeSync: string | null | undefined;
+    let websiteIdChanged = false;
+    let hasExistingAssignmentsOnWebsiteChange = false;
+    let assignmentsSupportsStoreIdOnWebsiteChange = true;
+    if (updates.websiteId !== undefined) {
+      const targetNextWebsiteId = (updatePayload.website_id as string | null) ?? null;
+      let preQuery = supabase
+        .from('products')
+        .select('id, store_id, website_id')
+        .eq('id', productId);
+      if (scopedStoreId) preQuery = preQuery.eq('store_id', scopedStoreId);
+      const preRes = await preQuery.maybeSingle();
+      if (preRes.error) {
+        return { data: null, error: new Error(preRes.error.message || 'Failed to verify product') };
+      }
+      if (!preRes.data) {
+        return { data: null, error: new Error('Product not found or access denied') };
+      }
+      const preStoreId = String(preRes.data.store_id || scopedStoreId || '');
+      prevWebsiteIdForScopeSync =
+        preRes.data.website_id && UUID_REGEX.test(String(preRes.data.website_id))
+          ? String(preRes.data.website_id)
+          : null;
+      websiteIdChanged = prevWebsiteIdForScopeSync !== targetNextWebsiteId;
+
+      if (websiteIdChanged && UUID_REGEX.test(preStoreId)) {
+        let existingAssignRes = await supabase
+          .from('product_category_assignments')
+          .select('category_id')
+          .eq('product_id', productId)
+          .eq('store_id', preStoreId);
+
+        if (
+          existingAssignRes.error &&
+          isMissingSchemaColumnError(existingAssignRes.error) &&
+          String(existingAssignRes.error.message || '').toLowerCase().includes('store_id')
+        ) {
+          assignmentsSupportsStoreIdOnWebsiteChange = false;
+          existingAssignRes = await supabase
+            .from('product_category_assignments')
+            .select('category_id')
+            .eq('product_id', productId);
+        }
+
+        if (existingAssignRes.error && !isMissingAssignmentsTableError(existingAssignRes.error)) {
+          return {
+            data: null,
+            error: new Error(
+              existingAssignRes.error.message || 'Failed to verify product category assignments'
+            ),
+          };
+        }
+
+        if (!existingAssignRes.error) {
+          const existingAssignedIds = Array.from(
+            new Set(
+              (existingAssignRes.data || [])
+                .map((r: any) => String(r?.category_id || '').trim())
+                .filter((id) => UUID_REGEX.test(id))
+            )
+          );
+          hasExistingAssignmentsOnWebsiteChange = existingAssignedIds.length > 0;
+
+          const effectiveTargetCatIds =
+            'categoryIds' in updates && Array.isArray(updates.categoryIds)
+              ? Array.from(new Set(updates.categoryIds.filter((id) => UUID_REGEX.test(id))))
+              : existingAssignedIds;
+
+          if (effectiveTargetCatIds.length > 0) {
+            const { data: targetCats, error: targetCatsErr } = await supabase
+              .from('product_categories')
+              .select('id, name, store_id, website_id')
+              .eq('store_id', preStoreId)
+              .in('id', effectiveTargetCatIds);
+
+            if (targetCatsErr && !isMissingProductCategoriesTableError(targetCatsErr)) {
+              return {
+                data: null,
+                error: new Error(targetCatsErr.message || 'Failed to validate category scopes'),
+              };
+            }
+
+            if (!targetCatsErr && Array.isArray(targetCats)) {
+              const incompatible = targetCats.filter((c: any) => {
+                const catSiteId =
+                  c?.website_id && UUID_REGEX.test(String(c.website_id))
+                    ? String(c.website_id)
+                    : null;
+                return catSiteId !== null && catSiteId !== targetNextWebsiteId;
+              });
+              if (incompatible.length > 0) {
+                const names = incompatible.map((c: any) => c.name || c.id).join(', ');
+                return {
+                  data: null,
+                  error: new Error(
+                    `Cannot change product storefront: assigned website-specific category (${names}) belongs to another website. Remove or replace it first.`
+                  ),
+                };
+              }
+            }
+          }
+        }
+      }
+    }
+
     const activePayload: Record<string, unknown> = { ...updatePayload };
     const strippedOptionalCols = new Set<OptionalProductColumn>();
     let updatedRow: RawProductRow | null = null;
@@ -6662,23 +6763,66 @@ export async function updateProductInDb(
     }
 
     // Sync junction assignments AFTER product ownership & core update have succeeded
+    const effectivePostWebsiteId =
+      updatedRow.website_id && UUID_REGEX.test(String(updatedRow.website_id))
+        ? String(updatedRow.website_id)
+        : null;
+    const effectivePostStoreId = scopedStoreId || updatedRow.store_id;
+
     if ('categoryIds' in updates && Array.isArray(updates.categoryIds)) {
       const cleanCatIds = Array.from(
         new Set(updates.categoryIds.filter((id) => UUID_REGEX.test(id)))
       );
       const assignRes = await syncProductCategoryAssignmentsInDb(productId, cleanCatIds, {
-        storeId: scopedStoreId || updatedRow.store_id,
-        websiteId:
-          updates.websiteId !== undefined
-            ? updates.websiteId && UUID_REGEX.test(updates.websiteId.trim())
-              ? updates.websiteId.trim()
-              : null
-            : updatedRow.website_id || null,
+        storeId: effectivePostStoreId,
+        websiteId: effectivePostWebsiteId,
       });
       if (!assignRes.success) {
+        if (websiteIdChanged && prevWebsiteIdForScopeSync !== undefined) {
+          let revertQuery = supabase
+            .from('products')
+            .update({ website_id: prevWebsiteIdForScopeSync })
+            .eq('id', productId);
+          if (effectivePostStoreId && UUID_REGEX.test(effectivePostStoreId)) {
+            revertQuery = revertQuery.eq('store_id', effectivePostStoreId);
+          }
+          await revertQuery;
+        }
         return {
           data: null,
           error: assignRes.error || new Error('Failed to sync product category assignments'),
+        };
+      }
+    } else if (websiteIdChanged && hasExistingAssignmentsOnWebsiteChange) {
+      // Keep surviving store-level / compatible assignment rows aligned with the product's new website_id
+      let syncSiteQuery = supabase
+        .from('product_category_assignments')
+        .update({ website_id: effectivePostWebsiteId })
+        .eq('product_id', productId);
+      if (
+        assignmentsSupportsStoreIdOnWebsiteChange &&
+        effectivePostStoreId &&
+        UUID_REGEX.test(effectivePostStoreId)
+      ) {
+        syncSiteQuery = syncSiteQuery.eq('store_id', effectivePostStoreId);
+      }
+      const { error: syncSiteErr } = await syncSiteQuery;
+      if (syncSiteErr && !isMissingAssignmentsTableError(syncSiteErr)) {
+        if (prevWebsiteIdForScopeSync !== undefined) {
+          let revertQuery = supabase
+            .from('products')
+            .update({ website_id: prevWebsiteIdForScopeSync })
+            .eq('id', productId);
+          if (effectivePostStoreId && UUID_REGEX.test(effectivePostStoreId)) {
+            revertQuery = revertQuery.eq('store_id', effectivePostStoreId);
+          }
+          await revertQuery;
+        }
+        return {
+          data: null,
+          error: new Error(
+            syncSiteErr.message || 'Failed to update category assignment website scope'
+          ),
         };
       }
     }
@@ -6770,7 +6914,11 @@ function isMissingProductCategoriesTableError(error: any): boolean {
   return (
     code === '42P01' ||
     code === 'PGRST205' ||
-    msg.includes('product_categories') && (msg.includes('does not exist') || msg.includes('schema cache') || msg.includes('not found'))
+    (msg.includes('product_categories') &&
+      (msg.includes('does not exist') ||
+        msg.includes('schema cache') ||
+        msg.includes('not found') ||
+        msg.includes('could not find')))
   );
 }
 
@@ -6909,8 +7057,54 @@ export async function updateProductCategoryInDb(
     }
     if (updates.isActive !== undefined) payload.is_active = Boolean(updates.isActive);
     if ('websiteId' in updates) {
-      payload.website_id =
+      const nextWebsiteId =
         updates.websiteId && UUID_REGEX.test(updates.websiteId.trim()) ? updates.websiteId.trim() : null;
+      payload.website_id = nextWebsiteId;
+
+      // Prevent narrowing a category to a specific website while incompatible products remain assigned
+      if (nextWebsiteId !== null) {
+        let assignCheck = await supabase
+          .from('product_category_assignments')
+          .select('product_id, website_id')
+          .eq('category_id', categoryId)
+          .eq('store_id', storeId);
+
+        if (
+          assignCheck.error &&
+          isMissingSchemaColumnError(assignCheck.error) &&
+          String(assignCheck.error.message || '').toLowerCase().includes('store_id')
+        ) {
+          assignCheck = await supabase
+            .from('product_category_assignments')
+            .select('product_id, website_id')
+            .eq('category_id', categoryId);
+        }
+
+        if (assignCheck.error && !isMissingAssignmentsTableError(assignCheck.error)) {
+          return {
+            data: null,
+            error: new Error(assignCheck.error.message || 'Failed to verify assigned products'),
+          };
+        }
+
+        if (!assignCheck.error && Array.isArray(assignCheck.data)) {
+          const conflicting = assignCheck.data.filter((row: any) => {
+            const rowSiteId =
+              row?.website_id && UUID_REGEX.test(String(row.website_id))
+                ? String(row.website_id)
+                : null;
+            return rowSiteId !== nextWebsiteId;
+          });
+          if (conflicting.length > 0) {
+            return {
+              data: null,
+              error: new Error(
+                `Cannot restrict this category to the selected website: ${conflicting.length} assigned product(s) belong to another website or have no website assigned. Remove or reassign them first.`
+              ),
+            };
+          }
+        }
+      }
     }
 
     const { data, error } = await supabase
@@ -7057,18 +7251,23 @@ export async function syncProductCategoryAssignmentsInDb(
     }
 
     const effectiveStoreId = String(prodRow.store_id);
-    const effectiveWebsiteId =
-      explicitWebsiteId !== undefined
-        ? explicitWebsiteId
-        : prodRow.website_id && UUID_REGEX.test(String(prodRow.website_id))
+    const prodWebsiteId =
+      prodRow.website_id && UUID_REGEX.test(String(prodRow.website_id))
         ? String(prodRow.website_id)
         : null;
+    if (explicitWebsiteId !== undefined && explicitWebsiteId !== prodWebsiteId) {
+      return {
+        success: false,
+        error: new Error('Assignment website scope must match the target product storefront.'),
+      };
+    }
+    const effectiveWebsiteId = prodWebsiteId;
 
     // 2. Check existing assignments & detect missing junction table BEFORE making any mutation
     let supportsStoreIdColumn = true;
     let { data: existingRows, error: selErr } = await supabase
       .from('product_category_assignments')
-      .select('category_id, store_id')
+      .select('category_id, store_id, website_id')
       .eq('product_id', productId)
       .eq('store_id', effectiveStoreId);
 
@@ -7080,7 +7279,7 @@ export async function syncProductCategoryAssignmentsInDb(
       supportsStoreIdColumn = false;
       const retrySel = await supabase
         .from('product_category_assignments')
-        .select('category_id')
+        .select('category_id, website_id')
         .eq('product_id', productId);
       existingRows = retrySel.data as typeof existingRows;
       selErr = retrySel.error;
@@ -7096,7 +7295,7 @@ export async function syncProductCategoryAssignmentsInDb(
       };
     }
 
-    // 3. Validate all replacement categoryIds belong to the same store BEFORE deleting anything
+    // 3. Validate all replacement categoryIds belong to the same store AND compatible website scope
     const validCatIds = Array.from(
       new Set(categoryIds.map((id) => String(id || '').trim()).filter((id) => UUID_REGEX.test(id)))
     );
@@ -7104,7 +7303,7 @@ export async function syncProductCategoryAssignmentsInDb(
     if (validCatIds.length > 0) {
       const { data: ownedCategories, error: catCheckErr } = await supabase
         .from('product_categories')
-        .select('id, store_id')
+        .select('id, store_id, website_id, name')
         .eq('store_id', effectiveStoreId)
         .in('id', validCatIds);
 
@@ -7126,17 +7325,63 @@ export async function syncProductCategoryAssignmentsInDb(
           error: new Error('One or more selected categories do not exist in this store'),
         };
       }
+
+      const incompatibleCategories = (ownedCategories || []).filter((c: any) => {
+        const catSiteId =
+          c?.website_id && UUID_REGEX.test(String(c.website_id)) ? String(c.website_id) : null;
+        return catSiteId !== null && catSiteId !== effectiveWebsiteId;
+      });
+      if (incompatibleCategories.length > 0) {
+        const names = incompatibleCategories.map((c: any) => c.name || c.id).join(', ');
+        return {
+          success: false,
+          error: new Error(
+            effectiveWebsiteId
+              ? `Cannot assign website-specific category (${names}) from another storefront to this product.`
+              : `Cannot assign website-specific category (${names}) to a product with no storefront. Assign the product to the matching storefront or use a store-level category.`
+          ),
+        };
+      }
     }
 
-    // 4. Non-destructive replacement: insert new assignments FIRST, then delete removed ones
-    const existingCatIds = Array.from(
-      new Set((existingRows || []).map((r: any) => String(r?.category_id || '')).filter(Boolean))
-    );
+    // 4. Non-destructive replacement: sync website_id on kept rows, insert new assignments, then delete removed ones
+    const existingWebsiteByCatId = new Map<string, string | null>();
+    for (const r of existingRows || []) {
+      const cid = String((r as any)?.category_id || '');
+      if (!cid) continue;
+      const rowSite =
+        (r as any)?.website_id && UUID_REGEX.test(String((r as any).website_id))
+          ? String((r as any).website_id)
+          : null;
+      existingWebsiteByCatId.set(cid, rowSite);
+    }
+    const existingCatIds = Array.from(existingWebsiteByCatId.keys());
     const existingSet = new Set(existingCatIds);
     const targetSet = new Set(validCatIds);
 
+    const toUpdateWebsite = validCatIds.filter(
+      (cid) => existingSet.has(cid) && existingWebsiteByCatId.get(cid) !== effectiveWebsiteId
+    );
     const toInsert = validCatIds.filter((cid) => !existingSet.has(cid));
     const toDelete = existingCatIds.filter((cid) => !targetSet.has(cid));
+
+    if (toUpdateWebsite.length > 0) {
+      let updQuery = supabase
+        .from('product_category_assignments')
+        .update({ website_id: effectiveWebsiteId })
+        .eq('product_id', productId)
+        .in('category_id', toUpdateWebsite);
+      if (supportsStoreIdColumn) {
+        updQuery = updQuery.eq('store_id', effectiveStoreId);
+      }
+      const { error: updErr } = await updQuery;
+      if (updErr && !isMissingAssignmentsTableError(updErr)) {
+        return {
+          success: false,
+          error: new Error(updErr.message || 'Failed to update existing assignment website scope'),
+        };
+      }
+    }
 
     if (toInsert.length > 0) {
       const insertRows = toInsert.map((catId) => ({

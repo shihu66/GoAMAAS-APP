@@ -478,7 +478,7 @@ export const CustomerOrderTracker: React.FC<CustomerOrderTrackerProps> = ({
       <div className="p-4 rounded-xl bg-white border border-slate-200 space-y-2.5">
         <div className="font-bold text-slate-900">{t.itemsTitle}</div>
         <div className="divide-y divide-slate-100">
-          {order.items.map((it, i) => {
+          {(order.items || []).map((it, i) => {
             const safeItemImg = sanitizeImageUrl(it.imageUrl);
             return (
               <div

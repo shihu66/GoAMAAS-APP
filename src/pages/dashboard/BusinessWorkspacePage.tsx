@@ -237,7 +237,9 @@ export const BusinessWorkspacePage: React.FC = () => {
           <span>Loading business workspace records...</span>
         </div>
       ) : (
-        renderWorkspaceModule()
+        <div key={`${connectedWebsite.id}:${capabilities.niche}:${section || ''}`}>
+          {renderWorkspaceModule()}
+        </div>
       )}
     </div>
   );

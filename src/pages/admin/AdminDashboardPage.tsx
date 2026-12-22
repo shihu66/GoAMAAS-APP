@@ -30,6 +30,13 @@ import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { WebsitePreviewRenderer } from '../../components/website/WebsitePreviewRenderer';
 import { PaymentReceiptModal } from '../../components/payment/PaymentReceiptModal';
+import { sanitizePhoneHref } from '../../lib/security';
+import {
+  buildStorageCleanupRetryWorkflowFeedback,
+  buildWebsiteDeleteWorkflowFeedback,
+  classifyStorageCleanupJobAlerts,
+  type WebsiteCleanupWorkflowFeedback,
+} from '../../lib/storageCleanupFeedback';
 import {
   NAGAD_ACCOUNT_TYPE_EN,
   NAGAD_DEFAULT_ADMIN_INSTRUCTIONS,
@@ -217,15 +224,8 @@ export const AdminDashboardPage: React.FC = () => {
     Record<string, 'suspend' | 'reactivate' | 'renew' | 'delete' | 'cleanup'>
   >({});
   const [retryingCleanupWebsiteIds, setRetryingCleanupWebsiteIds] = useState<Record<string, boolean>>({});
-  const [websiteWorkflowFeedback, setWebsiteWorkflowFeedback] = useState<{
-    websiteId: string;
-    tone: 'success' | 'warning' | 'error';
-    title: string;
-    detail: string;
-    cleanupStatus?: string;
-    canRetryStorageCleanup?: boolean;
-    manualReviewAssetPaths?: string[];
-  } | null>(null);
+  const [websiteWorkflowFeedback, setWebsiteWorkflowFeedback] =
+    useState<WebsiteCleanupWorkflowFeedback | null>(null);
 
   // Plan Settings Modal State
   const [isPlanSettingsModalOpen, setIsPlanSettingsModalOpen] = useState(false);
@@ -841,39 +841,14 @@ export const AdminDashboardPage: React.FC = () => {
       });
 
       if (res.success) {
-        const needsStorageRetry =
-          res.storageCleanupStatus === 'partial_failed' ||
-          res.storageCleanupStatus === 'skipped';
-        const needsManualReview =
-          res.manualReviewRequired === true ||
-          res.storageCleanupStatus === 'manual_review_required';
-        const storeSummary = res.deletedStoreId
-          ? 'Exclusive store and all associated store records were deleted.'
-          : res.isSharedStore || res.storePreserved
-          ? 'Shared merchant store and surviving sibling website data were preserved.'
-          : 'Website record deleted.';
-        const storageSummary =
-          typeof res.deletedStorageObjects === 'number' && res.deletedStorageObjects > 0
-            ? ` Removed ${res.deletedStorageObjects} exclusive storage file(s).`
-            : '';
-        const warningNote =
-          res.storageCleanupWarning && !(res.message || '').includes(res.storageCleanupWarning)
-            ? ` ${res.storageCleanupWarning}`
-            : '';
-
-        setWebsiteWorkflowFeedback({
-          websiteId: site.id,
-          tone: needsStorageRetry || needsManualReview ? 'warning' : 'success',
-          title: needsStorageRetry
-            ? `Website Deleted — Storage Cleanup Needs Retry (${site.fullDomainUrl})`
-            : needsManualReview
-            ? `Website Deleted — Uncertain Storage Assets Held for Manual Review (${site.fullDomainUrl})`
-            : `Permanently Deleted: ${site.businessName} (${site.fullDomainUrl})`,
-          detail: `${res.message || storeSummary}${storageSummary}${warningNote}`,
-          cleanupStatus: res.storageCleanupStatus,
-          canRetryStorageCleanup: needsStorageRetry || needsManualReview,
-          manualReviewAssetPaths: res.manualReviewAssetPaths,
-        });
+        setWebsiteWorkflowFeedback(
+          buildWebsiteDeleteWorkflowFeedback({
+            websiteId: site.id,
+            businessName: site.businessName,
+            fullDomainUrl: site.fullDomainUrl,
+            res,
+          })
+        );
         setDeleteWebsiteModal(null);
         setDeleteWebsiteError(null);
       } else {
@@ -924,31 +899,13 @@ export const AdminDashboardPage: React.FC = () => {
         summary: res.message,
       });
 
-      const stillNeedsRetry =
-        !res.success ||
-        res.cleanupStatus === 'partial_failed' ||
-        res.cleanupStatus === 'skipped';
-      const needsManualReview =
-        res.manualReviewRequired === true ||
-        res.cleanupStatus === 'manual_review_required';
-
-      setWebsiteWorkflowFeedback({
-        websiteId,
-        tone: !res.success ? 'error' : stillNeedsRetry || needsManualReview ? 'warning' : 'success',
-        title: !res.success
-          ? `Storage Cleanup Retry Failed${label ? ` (${label})` : ''}`
-          : stillNeedsRetry
-          ? `Storage Cleanup Partially Pending${label ? ` (${label})` : ''}`
-          : needsManualReview
-          ? `Manual Storage Review Required${label ? ` (${label})` : ''}`
-          : `Storage Cleanup Completed${label ? ` (${label})` : ''}`,
-        detail: res.storageCleanupWarning && !(res.message || '').includes(res.storageCleanupWarning)
-          ? `${res.message} (${res.storageCleanupWarning})`
-          : res.message,
-        cleanupStatus: res.cleanupStatus,
-        canRetryStorageCleanup: stillNeedsRetry || needsManualReview,
-        manualReviewAssetPaths: res.manualReviewAssetPaths,
-      });
+      setWebsiteWorkflowFeedback(
+        buildStorageCleanupRetryWorkflowFeedback({
+          websiteId,
+          label,
+          res,
+        })
+      );
     } finally {
       inFlightWebsiteActionIdsRef.current.delete(websiteId);
       setProcessingWebsiteActions((prev) => {
@@ -1102,13 +1059,26 @@ export const AdminDashboardPage: React.FC = () => {
               <span className="text-[11px] text-slate-500 dark:text-slate-400 block break-all">
                 {req.customerEmail}
               </span>
-              <a
-                href={`tel:${req.customerPhone}`}
-                className="font-mono text-[11px] text-blue-600 dark:text-blue-400 hover:underline inline-flex items-center gap-1 tabular-nums"
-              >
-                <Phone className="w-3 h-3 shrink-0" />
-                <span>{req.customerPhone}</span>
-              </a>
+              {(() => {
+                const safePhoneHref = sanitizePhoneHref(req.customerPhone);
+                if (!safePhoneHref) {
+                  return (
+                    <span className="font-mono text-[11px] text-slate-700 dark:text-slate-300 inline-flex items-center gap-1 tabular-nums">
+                      <Phone className="w-3 h-3 shrink-0" />
+                      <span>{req.customerPhone}</span>
+                    </span>
+                  );
+                }
+                return (
+                  <a
+                    href={safePhoneHref}
+                    className="font-mono text-[11px] text-blue-600 dark:text-blue-400 hover:underline inline-flex items-center gap-1 tabular-nums"
+                  >
+                    <Phone className="w-3 h-3 shrink-0" />
+                    <span>{req.customerPhone}</span>
+                  </a>
+                );
+              })()}
             </div>
           </div>
         </div>
@@ -2045,6 +2015,18 @@ export const AdminDashboardPage: React.FC = () => {
                   <strong className="font-bold text-slate-900 dark:text-white block">
                     {websiteWorkflowFeedback.title}
                   </strong>
+                  {websiteWorkflowFeedback.storageCleanupRecordingFailed && (
+                    <p className="text-[11px] font-semibold text-amber-900 dark:text-amber-100 mt-1">
+                      {websiteWorkflowFeedback.storageCleanupRecordingErrorCode ===
+                      'CLEANUP_JOB_NOT_FOUND'
+                        ? 'Manual inspection required (CLEANUP_JOB_NOT_FOUND) — Retry is disabled because no cleanup job record exists.'
+                        : `Database recording failed${
+                            websiteWorkflowFeedback.storageCleanupRecordingErrorCode
+                              ? ` (${websiteWorkflowFeedback.storageCleanupRecordingErrorCode})`
+                              : ''
+                          } — Verify cleanup state before assuming Storage cleanup is fully recorded.`}
+                    </p>
+                  )}
                   <p className="text-[11px] mt-0.5 leading-relaxed">{websiteWorkflowFeedback.detail}</p>
                   {Array.isArray(websiteWorkflowFeedback.manualReviewAssetPaths) &&
                     websiteWorkflowFeedback.manualReviewAssetPaths.length > 0 && (
@@ -2103,10 +2085,10 @@ export const AdminDashboardPage: React.FC = () => {
                   <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
                   <div>
                     <h2 className="font-bold text-slate-900 dark:text-white">
-                      Pending Storage Asset Cleanups ({pendingStorageCleanups.length})
+                      Storage Cleanup &amp; Reference Alerts ({pendingStorageCleanups.length})
                     </h2>
                     <p className="text-[11px] text-amber-800 dark:text-amber-200 mt-0.5">
-                      These deleted websites still have exclusive Storage objects queued for safe post-deletion cleanup. Retry when Storage connectivity is healthy.
+                      Review deleted websites with pending Storage cleanup, pre-delete aborted reservations, or post-delete dangling references.
                     </p>
                   </div>
                 </div>
@@ -2115,36 +2097,88 @@ export const AdminDashboardPage: React.FC = () => {
               <div className="space-y-2">
                 {pendingStorageCleanups.map((job) => {
                   const isRetrying = Boolean(retryingCleanupWebsiteIds[job.websiteId]);
-                  const pendingCount = Array.isArray(job.failedObjectPaths)
-                    ? job.failedObjectPaths.length
-                    : 0;
-                  const manualCount = Array.isArray(job.manualReviewPaths)
-                    ? job.manualReviewPaths.length
-                    : 0;
+                  const classification = classifyStorageCleanupJobAlerts(job);
+                  const abortedPaths = Array.isArray(job.abortedReferencePaths)
+                    ? job.abortedReferencePaths
+                    : [];
+                  const postDeleteRefs = Array.isArray(job.postDeleteReferencedPaths)
+                    ? job.postDeleteReferencedPaths
+                    : [];
 
                   return (
                     <div
                       key={job.websiteId}
-                      className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-amber-200/80 dark:border-amber-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                      className={`p-3 rounded-xl bg-white dark:bg-slate-900 border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                        classification.hasPostDeleteDangling
+                          ? 'border-rose-300 dark:border-rose-800'
+                          : 'border-amber-200/80 dark:border-amber-800/80'
+                      }`}
                     >
-                      <div className="min-w-0 space-y-0.5">
+                      <div className="min-w-0 space-y-1">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="font-mono font-bold text-slate-900 dark:text-white">
                             {job.subdomain ? `${job.subdomain}.amaas.xyz` : job.websiteId}
                           </span>
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase bg-amber-100 dark:bg-amber-900/60 text-amber-800 dark:text-amber-200">
-                            {job.cleanupStatus.replace('_', ' ')}
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200">
+                            {job.cleanupStatus.replace(/_/g, ' ')}
                           </span>
+                          {classification.hasPreDeleteAbort && (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase bg-amber-100 dark:bg-amber-900/60 text-amber-800 dark:text-amber-200">
+                              Deletion Aborted — Object Preserved
+                            </span>
+                          )}
+                          {classification.hasPostDeleteDangling && (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase bg-rose-100 dark:bg-rose-900/60 text-rose-800 dark:text-rose-200">
+                              Dangling Post-Delete Reference
+                            </span>
+                          )}
                         </div>
                         <p className="text-[11px] text-slate-600 dark:text-slate-400">
-                          Pending files: <strong>{pendingCount}</strong>
-                          {manualCount > 0 ? ` · Manual review paths: ${manualCount}` : ''}
+                          Pending files: <strong>{classification.pendingCount}</strong>
+                          {classification.manualCount > 0
+                            ? ` · Manual review paths: ${classification.manualCount}`
+                            : ''}
+                          {classification.abortedCount > 0
+                            ? ` · Preserved (aborted): ${classification.abortedCount}`
+                            : ''}
+                          {classification.postDeleteDanglingCount > 0
+                            ? ` · Dangling post-delete: ${classification.postDeleteDanglingCount}`
+                            : ''}
                           {job.attemptCount > 0 ? ` · Attempts: ${job.attemptCount}` : ''}
                         </p>
-                        {manualCount > 0 && (
+                        {classification.hasPreDeleteAbort && (
+                          <p className="text-[11px] text-amber-800 dark:text-amber-300 break-all">
+                            <strong>Deletion Aborted — Object Preserved:</strong> Object may still exist; deletion was prevented because a concurrent write referenced it:{' '}
+                            <span className="font-mono">
+                              {abortedPaths.slice(0, 3).join(', ')}
+                              {abortedPaths.length > 3 ? ` (+${abortedPaths.length - 3} more)` : ''}
+                            </span>
+                          </p>
+                        )}
+                        {classification.hasPostDeleteDangling && (
+                          <p className="text-[11px] text-rose-700 dark:text-rose-300 break-all">
+                            <strong>Dangling Post-Delete Reference:</strong> Object was already permanently deleted before the new reference was written. Merchant must re-upload the asset or remove the URL:{' '}
+                            <span className="font-mono">
+                              {postDeleteRefs
+                                .slice(0, 3)
+                                .map((ref) =>
+                                  ref.referencedByTable
+                                    ? `${ref.objectPath} (${ref.referencedByTable})`
+                                    : ref.objectPath
+                                )
+                                .join(', ')}
+                              {postDeleteRefs.length > 3
+                                ? ` (+${postDeleteRefs.length - 3} more)`
+                                : ''}
+                            </span>
+                          </p>
+                        )}
+                        {classification.hasUncertainOwnership && (
                           <p className="text-[11px] text-amber-700 dark:text-amber-300 font-mono break-all">
                             Held (uncertain ownership): {job.manualReviewPaths.slice(0, 3).join(', ')}
-                            {manualCount > 3 ? ` (+${manualCount - 3} more)` : ''}
+                            {classification.manualCount > 3
+                              ? ` (+${classification.manualCount - 3} more)`
+                              : ''}
                           </p>
                         )}
                         {job.lastError && (
@@ -2154,30 +2188,28 @@ export const AdminDashboardPage: React.FC = () => {
                         )}
                       </div>
 
-                      <button
-                        type="button"
-                        disabled={!isOnline || isRetrying}
-                        onClick={() =>
-                          void handleRetryWebsiteStorageCleanup(
-                            job.websiteId,
-                            job.subdomain ? `${job.subdomain}.amaas.xyz` : undefined
-                          )
-                        }
-                        className="min-h-[40px] px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-bold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
-                      >
-                        {isRetrying ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        ) : (
-                          <RefreshCw className="w-3.5 h-3.5" />
-                        )}
-                        <span>
-                          {isRetrying
-                            ? 'Retrying...'
-                            : pendingCount === 0 && manualCount > 0
-                            ? 'Re-verify Cleanup'
-                            : 'Retry Cleanup'}
-                        </span>
-                      </button>
+                      {classification.showRetryButton && (
+                        <button
+                          type="button"
+                          disabled={!isOnline || isRetrying}
+                          onClick={() =>
+                            void handleRetryWebsiteStorageCleanup(
+                              job.websiteId,
+                              job.subdomain ? `${job.subdomain}.amaas.xyz` : undefined
+                            )
+                          }
+                          className="min-h-[40px] px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-bold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap"
+                        >
+                          {isRetrying ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <RefreshCw className="w-3.5 h-3.5" />
+                          )}
+                          <span>
+                            {isRetrying ? 'Retrying...' : classification.retryButtonLabel}
+                          </span>
+                        </button>
+                      )}
                     </div>
                   );
                 })}

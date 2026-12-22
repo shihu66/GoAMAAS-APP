@@ -57,7 +57,12 @@ export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ children, requir
   }
 
   if (!isAuthenticated || !user) {
-    return <Navigate to={`/login?redirect=${encodeURIComponent(location.pathname)}`} replace />;
+    return (
+      <Navigate
+        to={`/login?redirect=${encodeURIComponent(`${location.pathname}${location.search}`)}`}
+        replace
+      />
+    );
   }
 
   if (isCustomerSessionOnly) {

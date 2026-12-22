@@ -82,6 +82,7 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
     activeStore,
     onboarding,
     websiteSubscriptionPlan,
+    subscribedWebsites,
     createSubscribedWebsite,
     addProduct,
     uploadWebsiteAsset,
@@ -97,7 +98,9 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
     ? activeStore.name
     : onboarding.businessName?.trim() || '';
 
+  const draftStorageKey = `goamaas_wizard_draft_${user?.id || 'guest'}`;
   const [step, setStep] = useState<1 | 2 | 3 | 4 | 5 | 6>(1);
+  const [savedDraftPrompt, setSavedDraftPrompt] = useState<any | null>(null);
 
   // Step 1: Business Info
   const [businessName, setBusinessName] = useState(initialBusinessName);
@@ -233,6 +236,88 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
       clearTimeout(timer);
     };
   }, [subdomain, checkSubdomainAvailability, checkSubdomainAvailabilityAsync]);
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(draftStorageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && (parsed.businessName || (parsed.step && parsed.step > 1))) {
+          setSavedDraftPrompt(parsed);
+        }
+      }
+    } catch {}
+  }, [draftStorageKey]);
+
+  const handleResumeDraft = () => {
+    if (!savedDraftPrompt) return;
+    if (savedDraftPrompt.businessName) setBusinessName(savedDraftPrompt.businessName);
+    if (savedDraftPrompt.selectedCategoryId) {
+      const cat = CATEGORY_SPECS.find((c) => c.id === savedDraftPrompt.selectedCategoryId);
+      if (cat) {
+        setSelectedCategory(cat);
+        setBusinessWorkspace(createDefaultBusinessWorkspace(cat.id));
+      }
+    }
+    if (savedDraftPrompt.shortDescription) setShortDescription(savedDraftPrompt.shortDescription);
+    if (savedDraftPrompt.brandColor) setBrandColor(savedDraftPrompt.brandColor);
+    if (savedDraftPrompt.phone) setPhone(savedDraftPrompt.phone);
+    if (savedDraftPrompt.whatsapp) setWhatsapp(savedDraftPrompt.whatsapp);
+    if (savedDraftPrompt.email) setEmail(savedDraftPrompt.email);
+    if (savedDraftPrompt.address) setAddress(savedDraftPrompt.address);
+    if (savedDraftPrompt.subdomain) {
+      setSubdomain(savedDraftPrompt.subdomain);
+      setSubdomainEdited(true);
+    }
+    if (typeof savedDraftPrompt.step === 'number' && savedDraftPrompt.step >= 1 && savedDraftPrompt.step <= 6) {
+      setStep(savedDraftPrompt.step as 1 | 2 | 3 | 4 | 5 | 6);
+    }
+    setSavedDraftPrompt(null);
+    showToast('Resumed your saved website setup draft.', 'info');
+  };
+
+  const handleDiscardDraft = () => {
+    setSavedDraftPrompt(null);
+    try {
+      localStorage.removeItem(draftStorageKey);
+    } catch {}
+  };
+
+  useEffect(() => {
+    if (savedDraftPrompt) return;
+    if (!businessName.trim() && step === 1 && !shortDescription.trim()) return;
+    try {
+      localStorage.setItem(
+        draftStorageKey,
+        JSON.stringify({
+          step,
+          businessName,
+          selectedCategoryId: selectedCategory.id,
+          shortDescription,
+          brandColor,
+          phone,
+          whatsapp,
+          email,
+          address,
+          subdomain,
+          updatedAt: Date.now(),
+        })
+      );
+    } catch {}
+  }, [
+    draftStorageKey,
+    savedDraftPrompt,
+    step,
+    businessName,
+    selectedCategory.id,
+    shortDescription,
+    brandColor,
+    phone,
+    whatsapp,
+    email,
+    address,
+    subdomain,
+  ]);
 
   const handleSelectTemplate = (tpl: CuratedWebsiteTemplate) => {
     setSelectedTemplate(tpl);
@@ -707,6 +792,9 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
         }
       }
 
+      try {
+        localStorage.removeItem(draftStorageKey);
+      } catch {}
       showToast(
         lang === 'bn'
           ? 'আপনার ওয়েবসাইট সফলভাবে তৈরি হয়েছে!'
@@ -756,6 +844,39 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
           })}
         </div>
       </div>
+
+      {/* Existing website / Resume draft notices */}
+      {subscribedWebsites.length > 0 && (
+        <div className="p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/60 text-xs text-amber-900 dark:text-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <span>
+            You already have an active website setup (<strong className="font-mono">{subscribedWebsites[0].fullDomainUrl}</strong>). Finishing this wizard creates an additional website subscription.
+          </span>
+        </div>
+      )}
+
+      {savedDraftPrompt && (
+        <div className="p-3.5 rounded-2xl bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-900/60 text-xs text-blue-900 dark:text-blue-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <span>
+            Saved setup draft found{savedDraftPrompt.businessName ? ` for "${savedDraftPrompt.businessName}"` : ''} (Step {savedDraftPrompt.step || 1}/6).
+          </span>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleResumeDraft}
+              className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold cursor-pointer"
+            >
+              Resume Draft
+            </button>
+            <button
+              type="button"
+              onClick={handleDiscardDraft}
+              className="px-3 py-1.5 rounded-lg border border-blue-300 dark:border-blue-700 text-blue-800 dark:text-blue-200 font-semibold hover:bg-blue-100/60 cursor-pointer"
+            >
+              Start Fresh
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Main Step Card */}
       <div className="bg-white dark:bg-[#111827] border border-slate-200/80 dark:border-slate-800 rounded-2xl p-5 sm:p-8 shadow-sm space-y-6">
@@ -1103,7 +1224,7 @@ export const GuidedWebsiteWizard: React.FC<GuidedWebsiteWizardProps> = ({
                         type="text"
                         value={blogCoverImageUrl}
                         onChange={(e) => setBlogCoverImageUrl(e.target.value)}
-                        placeholder="https://images.unsplash.com/..."
+                        placeholder="https://example.com/cover-image.jpg"
                         className="flex-1 min-h-[40px] px-3 py-2 text-xs rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-white"
                       />
                       <label className="min-h-[40px] px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 cursor-pointer shrink-0">

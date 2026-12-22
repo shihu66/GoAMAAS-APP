@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { useApp } from '../../context/AppContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { extractOrderMetadataFromItems } from '../../lib/storefrontSync';
+import { sanitizeEmailHref, sanitizePhoneHref } from '../../lib/security';
 import { SupportTicket } from '../../types';
 import {
   HelpCircle,
@@ -48,9 +49,14 @@ export const SupportPage: React.FC = () => {
   const { lang } = useLanguage();
 
   const [activeTab, setActiveTab] = useState<'inquiries' | 'tickets' | 'faq' | 'notifications'>('inquiries');
-  const [selectedTicket, setSelectedTicket] = useState<SupportTicket | null>(null);
+  const [selectedTicketId, setSelectedTicketId] = useState<string | null>(null);
   const [isNewTicketModalOpen, setIsNewTicketModalOpen] = useState(false);
   const [isRefreshingInbox, setIsRefreshingInbox] = useState(false);
+
+  const selectedTicket = useMemo(
+    () => (selectedTicketId ? supportTickets.find((t) => t.id === selectedTicketId) || null : null),
+    [supportTickets, selectedTicketId]
+  );
 
   // New ticket state
   const [subject, setSubject] = useState('');
@@ -145,23 +151,6 @@ export const SupportPage: React.FC = () => {
     if (!replyText.trim() || !selectedTicket) return;
     replySupportTicket(selectedTicket.id, replyText.trim());
     setReplyText('');
-    // Update local state
-    const updated = supportTickets.find((t) => t.id === selectedTicket.id);
-    if (updated) {
-      setSelectedTicket({
-        ...updated,
-        messages: [
-          ...updated.messages,
-          {
-            id: `msg-${Date.now()}`,
-            sender: 'You',
-            text: replyText.trim(),
-            timestamp: 'Just now',
-            isStaff: false,
-          },
-        ],
-      });
-    }
   };
 
   return (
@@ -340,30 +329,36 @@ export const SupportPage: React.FC = () => {
 
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                       <div className="flex items-center gap-3">
-                        {customerPhone && (
-                          <a
-                            href={`tel:${customerPhone}`}
-                            className="inline-flex items-center gap-1 text-blue-600 dark:text-blue-400 font-semibold hover:underline"
-                          >
-                            <Phone className="w-3 h-3" />
-                            <span>Call</span>
-                          </a>
-                        )}
-                        {customerEmail && (
-                          <a
-                            href={`mailto:${customerEmail}`}
-                            className="inline-flex items-center gap-1 text-blue-600 dark:text-blue-400 font-semibold hover:underline"
-                          >
-                            <Mail className="w-3 h-3" />
-                            <span>Email</span>
-                          </a>
-                        )}
+                        {(() => {
+                          const safePhoneHref = sanitizePhoneHref(customerPhone);
+                          return safePhoneHref ? (
+                            <a
+                              href={safePhoneHref}
+                              className="inline-flex items-center gap-1 text-blue-600 dark:text-blue-400 font-semibold hover:underline"
+                            >
+                              <Phone className="w-3 h-3" />
+                              <span>Call</span>
+                            </a>
+                          ) : null;
+                        })()}
+                        {(() => {
+                          const safeEmailHref = sanitizeEmailHref(customerEmail);
+                          return safeEmailHref ? (
+                            <a
+                              href={safeEmailHref}
+                              className="inline-flex items-center gap-1 text-blue-600 dark:text-blue-400 font-semibold hover:underline"
+                            >
+                              <Mail className="w-3 h-3" />
+                              <span>Email</span>
+                            </a>
+                          ) : null;
+                        })()}
                       </div>
 
                       <div className="flex items-center gap-2">
                         <button
                           type="button"
-                          onClick={() => setSelectedTicket(inq)}
+                          onClick={() => setSelectedTicketId(inq.id)}
                           className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-semibold hover:bg-slate-200 cursor-pointer"
                         >
                           Notes ({inq.messages.length})
@@ -441,18 +436,28 @@ export const SupportPage: React.FC = () => {
                     </div>
                   ) : (
                     <p className="text-slate-500">
-                      Website order for {order.items.map((it) => `${it.name} × ${it.quantity}`).join(', ')} ({order.city}).
+                      Website order for {(order.items || []).map((it) => `${it.name} × ${it.quantity}`).join(', ')} ({order.city}).
                     </p>
                   )}
 
                   <div className="flex items-center justify-between pt-1">
-                    <a
-                      href={`tel:${order.customerPhone}`}
-                      className="inline-flex items-center gap-1 text-blue-600 dark:text-blue-400 font-semibold hover:underline"
-                    >
-                      <Phone className="w-3 h-3" />
-                      <span>Call Customer</span>
-                    </a>
+                    {(() => {
+                      const safeOrderPhoneHref = sanitizePhoneHref(order.customerPhone);
+                      return safeOrderPhoneHref ? (
+                        <a
+                          href={safeOrderPhoneHref}
+                          className="inline-flex items-center gap-1 text-blue-600 dark:text-blue-400 font-semibold hover:underline"
+                        >
+                          <Phone className="w-3 h-3" />
+                          <span>Call Customer</span>
+                        </a>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 text-slate-500 font-semibold">
+                          <Phone className="w-3 h-3" />
+                          <span>{order.customerPhone || 'No phone'}</span>
+                        </span>
+                      );
+                    })()}
                     <Link
                       to="/dashboard/orders"
                       className="inline-flex items-center gap-1 text-slate-600 dark:text-slate-300 font-semibold hover:underline"
@@ -510,7 +515,8 @@ export const SupportPage: React.FC = () => {
                     <div className="flex items-center justify-between pt-2 border-t border-slate-100 dark:border-slate-800">
                       <span className="font-mono text-[11px] text-slate-400">{t.createdAt}</span>
                       <button
-                        onClick={() => setSelectedTicket(t)}
+                        type="button"
+                        onClick={() => setSelectedTicketId(t.id)}
                         className="min-h-[38px] px-3.5 py-1.5 rounded-lg bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 font-semibold cursor-pointer"
                       >
                         View ({t.messages.length})
@@ -567,7 +573,8 @@ export const SupportPage: React.FC = () => {
                           </td>
                           <td className="py-3.5 px-4 text-right">
                             <button
-                              onClick={() => setSelectedTicket(t)}
+                              type="button"
+                              onClick={() => setSelectedTicketId(t.id)}
                               className="px-3 py-1.5 rounded-lg bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 hover:bg-blue-100 font-semibold cursor-pointer"
                             >
                               View ({t.messages.length})
@@ -587,33 +594,66 @@ export const SupportPage: React.FC = () => {
       {/* TAB 2: Knowledge Base FAQ */}
       {activeTab === 'faq' && (
         <div className="max-w-3xl space-y-4">
+          <div className="relative">
+            <Search className="w-4 h-4 absolute left-3.5 top-3 text-slate-400 pointer-events-none" />
+            <input
+              type="text"
+              value={faqSearch}
+              onChange={(e) => setFaqSearch(e.target.value)}
+              placeholder="Search help topics (e.g. Steadfast, domain, billing, WhatsApp)..."
+              className="w-full min-h-[42px] pl-10 pr-4 py-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] text-xs text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-blue-500/30"
+            />
+          </div>
+
           <div className="space-y-3">
-            {knowledgeBase.map((item, idx) => {
-              const isOpen = openFaq === idx;
-              return (
-                <div
-                  key={idx}
-                  className="rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-[#111827] overflow-hidden"
-                >
-                  <button
-                    onClick={() => setOpenFaq(isOpen ? null : idx)}
-                    className="w-full p-4 flex items-center justify-between text-left font-semibold text-xs text-slate-900 dark:text-white hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors"
+            {knowledgeBase
+              .filter((item) => {
+                const q = faqSearch.trim().toLowerCase();
+                if (!q) return true;
+                return item.q.toLowerCase().includes(q) || item.a.toLowerCase().includes(q);
+              })
+              .map((item, idx) => {
+                const isOpen = openFaq === idx;
+                return (
+                  <div
+                    key={item.q}
+                    className="rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-[#111827] overflow-hidden"
                   >
-                    <span>{item.q}</span>
-                    <ChevronDown
-                      className={`w-4 h-4 text-slate-400 shrink-0 transition-transform ${
-                        isOpen ? 'rotate-180' : ''
-                      }`}
-                    />
-                  </button>
-                  {isOpen && (
-                    <div className="p-4 pt-1 text-xs text-slate-600 dark:text-slate-300 leading-relaxed border-t border-slate-100 dark:border-slate-800">
-                      {item.a}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
+                    <button
+                      type="button"
+                      onClick={() => setOpenFaq(isOpen ? null : idx)}
+                      className="w-full p-4 flex items-center justify-between text-left font-semibold text-xs text-slate-900 dark:text-white hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors cursor-pointer"
+                    >
+                      <span>{item.q}</span>
+                      <ChevronDown
+                        className={`w-4 h-4 text-slate-400 shrink-0 transition-transform ${
+                          isOpen ? 'rotate-180' : ''
+                        }`}
+                      />
+                    </button>
+                    {isOpen && (
+                      <div className="p-4 pt-1 text-xs text-slate-600 dark:text-slate-300 leading-relaxed border-t border-slate-100 dark:border-slate-800">
+                        {item.a}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+
+            {knowledgeBase.filter((item) => {
+              const q = faqSearch.trim().toLowerCase();
+              return !q || item.q.toLowerCase().includes(q) || item.a.toLowerCase().includes(q);
+            }).length === 0 && (
+              <EmptyState
+                icon={BookOpen}
+                title="No matching guides found"
+                description={`No help articles matched "${faqSearch}". Try clearing your search or open a support ticket.`}
+                primaryAction={{
+                  label: 'Open Support Ticket',
+                  onClick: () => setIsNewTicketModalOpen(true),
+                }}
+              />
+            )}
           </div>
         </div>
       )}
@@ -673,7 +713,7 @@ export const SupportPage: React.FC = () => {
       {selectedTicket && (
         <Modal
           isOpen={!!selectedTicket}
-          onClose={() => setSelectedTicket(null)}
+          onClose={() => setSelectedTicketId(null)}
           title={`Ticket ${selectedTicket.ticketNumber} — ${selectedTicket.subject}`}
           description={`Category: ${selectedTicket.category} · Priority: ${selectedTicket.priority.toUpperCase()}`}
           maxWidth="lg"

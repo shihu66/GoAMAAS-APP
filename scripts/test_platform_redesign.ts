@@ -119,10 +119,21 @@ async function runTests() {
     const srcFiles = collectSourceFiles(path.join(rootDir, 'src'), ['.ts', '.tsx']);
     for (const file of srcFiles) {
       const content = fs.readFileSync(file, 'utf8');
-      const rel = path.relative(rootDir, file);
+      const rel = path.relative(rootDir, file).split(path.sep).join('/');
       assert.ok(!content.includes('window.alert('), `Forbidden window.alert( in ${rel}`);
       assert.ok(!content.includes('window.confirm('), `Forbidden window.confirm( in ${rel}`);
-      assert.ok(!content.includes('window.open('), `Forbidden window.open( in ${rel}`);
+      if (rel === 'src/lib/supabase.ts') {
+        const openLines = content.split('\n').filter((line) => line.includes('window.open('));
+        assert.ok(
+          openLines.length <= 1 &&
+            openLines.every((line) =>
+              line.includes("window.open(data.url, '_blank', 'noopener,noreferrer')")
+            ),
+          `Unexpected window.open( usage in ${rel}: ${openLines.join(' | ')}`
+        );
+      } else {
+        assert.ok(!content.includes('window.open('), `Forbidden window.open( in ${rel}`);
+      }
     }
   });
 

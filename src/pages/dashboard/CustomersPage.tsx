@@ -106,11 +106,19 @@ export const CustomersPage: React.FC = () => {
     currentPage * itemsPerPage
   );
 
+  const liveActiveCustomer = useMemo(
+    () =>
+      activeCustomer
+        ? storeScopedCustomers.find((c) => c.id === activeCustomer.id) || activeCustomer
+        : null,
+    [storeScopedCustomers, activeCustomer]
+  );
+
   const handleOpenAdd = () => {
     setFormData({
       name: '',
       email: '',
-      phone: '+880 17',
+      phone: '',
       city: 'Dhaka',
       notes: '',
       status: 'active',
@@ -133,27 +141,53 @@ export const CustomersPage: React.FC = () => {
     setIsEditModalOpen(true);
   };
 
+  const validateCustomerForm = () => {
+    const trimmedName = formData.name.trim();
+    const trimmedPhone = formData.phone.trim();
+    const phoneDigits = trimmedPhone.replace(/\D/g, '');
+    if (trimmedName.length < 2) {
+      showToast('Please enter a valid customer name (at least 2 characters).', 'error');
+      return null;
+    }
+    if (phoneDigits.length < 10) {
+      showToast('Please enter a valid phone number (at least 10 digits).', 'error');
+      return null;
+    }
+    return {
+      ...formData,
+      name: trimmedName,
+      phone: trimmedPhone,
+      email: formData.email.trim(),
+      city: formData.city.trim(),
+      notes: formData.notes.trim(),
+    };
+  };
+
   const handleSaveAdd = (e: React.FormEvent) => {
     e.preventDefault();
-    addCustomer(formData);
+    const normalized = validateCustomerForm();
+    if (!normalized) return;
+    addCustomer(normalized);
     setIsAddModalOpen(false);
   };
 
   const handleSaveEdit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (activeCustomer) {
-      updateCustomer(activeCustomer.id, formData);
+    const normalized = validateCustomerForm();
+    if (!normalized) return;
+    if (liveActiveCustomer) {
+      updateCustomer(liveActiveCustomer.id, normalized);
     }
     setIsEditModalOpen(false);
   };
 
   const handleAddNote = (e: React.FormEvent) => {
     e.preventDefault();
-    if (activeCustomer && noteInput.trim()) {
-      addCustomerNote(activeCustomer.id, noteInput.trim());
+    if (liveActiveCustomer && noteInput.trim()) {
+      addCustomerNote(liveActiveCustomer.id, noteInput.trim());
       setNoteInput('');
       setActiveCustomer({
-        ...activeCustomer,
+        ...liveActiveCustomer,
         notes: noteInput.trim(),
       });
     }
@@ -183,6 +217,7 @@ export const CustomersPage: React.FC = () => {
             <span>Refresh</span>
           </button>
           <button
+            type="button"
             onClick={handleOpenAdd}
             className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shadow-xs transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
@@ -370,28 +405,31 @@ export const CustomersPage: React.FC = () => {
                     <td className="py-3.5 px-4 text-right">
                       <div className="flex items-center justify-end gap-1.5">
                         <button
+                          type="button"
                           onClick={() => {
                             setActiveCustomer(c);
                             setIsDetailModalOpen(true);
                           }}
-                          className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                          className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
                           title="View Profile & Notes"
                         >
                           <Eye className="w-3.5 h-3.5" />
                         </button>
                         <button
+                          type="button"
                           onClick={() => handleOpenEdit(c)}
-                          className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                          className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
                           title="Edit Customer"
                         >
                           <Edit className="w-3.5 h-3.5" />
                         </button>
                         <button
+                          type="button"
                           onClick={() => {
                             setActiveCustomer(c);
                             setIsDeleteDialogOpen(true);
                           }}
-                          className="p-1 text-rose-400 hover:text-rose-600"
+                          className="p-1 text-rose-400 hover:text-rose-600 cursor-pointer"
                           title="Delete Customer"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -416,9 +454,10 @@ export const CustomersPage: React.FC = () => {
           </div>
           <div className="flex items-center gap-1">
             <button
+              type="button"
               onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
               disabled={currentPage === 1}
-              className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40"
+              className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 cursor-pointer"
             >
               <ChevronLeft className="w-4 h-4" />
             </button>
@@ -426,9 +465,10 @@ export const CustomersPage: React.FC = () => {
               {currentPage} / {totalPages}
             </span>
             <button
+              type="button"
               onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
               disabled={currentPage === totalPages}
-              className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40"
+              className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 cursor-pointer"
             >
               <ChevronRight className="w-4 h-4" />
             </button>
@@ -443,7 +483,7 @@ export const CustomersPage: React.FC = () => {
           setIsAddModalOpen(false);
           setIsEditModalOpen(false);
         }}
-        title={isAddModalOpen ? 'Add Customer' : `Edit Customer — ${activeCustomer?.name}`}
+        title={isAddModalOpen ? 'Add Customer' : `Edit Customer — ${liveActiveCustomer?.name || ''}`}
         maxWidth="md"
       >
         <form onSubmit={isAddModalOpen ? handleSaveAdd : handleSaveEdit} className="space-y-4 text-xs">
@@ -454,6 +494,7 @@ export const CustomersPage: React.FC = () => {
             <input
               type="text"
               required
+              placeholder="e.g. Rahim Uddin"
               value={formData.name}
               onChange={(e) => setFormData({ ...formData, name: e.target.value })}
               className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white"
@@ -468,6 +509,7 @@ export const CustomersPage: React.FC = () => {
               <input
                 type="tel"
                 required
+                placeholder="e.g. +880 1711-000000"
                 value={formData.phone}
                 onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
                 className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white font-mono"
@@ -522,7 +564,7 @@ export const CustomersPage: React.FC = () => {
               rows={3}
               value={formData.notes}
               onChange={(e) => setFormData({ ...formData, notes: e.target.value })}
-              placeholder="e.g. Inquired about summer Oxford shirts. Prefers delivery after 6 PM."
+              placeholder="e.g. Prefers evening delivery after 6 PM or cash on delivery."
               className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white"
             />
           </div>
@@ -549,11 +591,11 @@ export const CustomersPage: React.FC = () => {
       </Modal>
 
       {/* Customer Detail Drawer / Modal */}
-      {activeCustomer && (
+      {liveActiveCustomer && (
         <Modal
           isOpen={isDetailModalOpen}
           onClose={() => setIsDetailModalOpen(false)}
-          title={`Profile — ${activeCustomer.name}`}
+          title={`Profile — ${liveActiveCustomer.name}`}
           maxWidth="md"
         >
           <div className="space-y-4 text-xs">
@@ -561,35 +603,35 @@ export const CustomersPage: React.FC = () => {
               <div>
                 <span className="text-slate-400 block text-[10px]">Total Lifetime Spend:</span>
                 <span className="font-bold text-sm font-mono text-emerald-600">
-                  ৳{activeCustomer.totalSpent.toLocaleString()}
+                  ৳{liveActiveCustomer.totalSpent.toLocaleString()}
                 </span>
               </div>
               <div>
                 <span className="text-slate-400 block text-[10px]">Completed Orders:</span>
                 <span className="font-bold text-sm font-mono text-slate-900 dark:text-white">
-                  {activeCustomer.ordersCount} orders
+                  {liveActiveCustomer.ordersCount} orders
                 </span>
               </div>
               <div>
                 <span className="text-slate-400 block text-[10px]">Phone Number:</span>
-                <span className="font-mono text-slate-900 dark:text-white">{activeCustomer.phone}</span>
+                <span className="font-mono text-slate-900 dark:text-white">{liveActiveCustomer.phone}</span>
               </div>
               <div>
                 <span className="text-slate-400 block text-[10px]">Last Order Date:</span>
-                <span className="font-mono text-slate-900 dark:text-white">{activeCustomer.lastOrderDate}</span>
+                <span className="font-mono text-slate-900 dark:text-white">{liveActiveCustomer.lastOrderDate}</span>
               </div>
             </div>
 
             {(() => {
               const matchedOrders = orders.filter(
                 (o) =>
-                  (!activeCustomer.storeId ||
+                  (!liveActiveCustomer.storeId ||
                     !o.storeId ||
-                    o.storeId === activeCustomer.storeId) &&
-                  (phonesMatch(o.customerPhone, activeCustomer.phone) ||
-                    (activeCustomer.email &&
+                    o.storeId === liveActiveCustomer.storeId) &&
+                  (phonesMatch(o.customerPhone, liveActiveCustomer.phone) ||
+                    (liveActiveCustomer.email &&
                       o.customerEmail &&
-                      o.customerEmail.toLowerCase() === activeCustomer.email.toLowerCase()))
+                      o.customerEmail.toLowerCase() === liveActiveCustomer.email.toLowerCase()))
               );
               return (
                 <div>
@@ -649,7 +691,7 @@ export const CustomersPage: React.FC = () => {
               <span className="text-slate-400 block font-semibold mb-1">Customer Notes:</span>
               <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900">
                 <p className="text-slate-700 dark:text-slate-300">
-                  {activeCustomer.notes || 'No merchant notes logged for this customer yet.'}
+                  {liveActiveCustomer.notes || 'No merchant notes logged for this customer yet.'}
                 </p>
               </div>
             </div>
@@ -663,12 +705,12 @@ export const CustomersPage: React.FC = () => {
                   type="text"
                   value={noteInput}
                   onChange={(e) => setNoteInput(e.target.value)}
-                  placeholder="e.g. Customer called requesting blue colorway..."
+                  placeholder="e.g. Customer requested evening delivery..."
                   className="flex-1 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white"
                 />
                 <button
                   type="submit"
-                  className="px-3 py-1.5 rounded-lg bg-blue-600 text-white font-semibold hover:bg-blue-700"
+                  className="px-3 py-1.5 rounded-lg bg-blue-600 text-white font-semibold hover:bg-blue-700 cursor-pointer"
                 >
                   Save Note
                 </button>
@@ -679,7 +721,7 @@ export const CustomersPage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setIsDetailModalOpen(false)}
-                className="px-4 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300"
+                className="px-4 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 cursor-pointer"
               >
                 Close
               </button>
@@ -693,10 +735,10 @@ export const CustomersPage: React.FC = () => {
         isOpen={isDeleteDialogOpen}
         onClose={() => setIsDeleteDialogOpen(false)}
         onConfirm={() => {
-          if (activeCustomer) deleteCustomer(activeCustomer.id);
+          if (liveActiveCustomer) deleteCustomer(liveActiveCustomer.id);
         }}
         title="Delete Customer Profile?"
-        message={`Are you sure you want to remove "${activeCustomer?.name}"? Historical orders will retain customer records.`}
+        message={`Are you sure you want to remove "${liveActiveCustomer?.name}"? Historical orders will retain customer records.`}
         confirmLabel="Delete Customer"
         cancelLabel="Cancel"
         isDestructive

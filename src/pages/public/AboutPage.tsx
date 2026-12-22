@@ -1,6 +1,5 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
-import { ASSETS } from '../../assets/images';
 import { Shield, Zap, Award, ArrowRight, MapPin, ExternalLink } from 'lucide-react';
 import { useLanguage, usePageSeo } from '../../context/LanguageContext';
 import { Reveal, StaggerGroup, StaggerItem } from '../../components/ui/MotionPrimitives';
@@ -85,17 +84,9 @@ export const AboutPage: React.FC = () => {
             <Reveal className="lg:col-span-5" delay={0.08} y={18}>
               <div className="h-full rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/70 p-8 sm:p-10 flex flex-col justify-between gap-6">
                 <div className="flex items-center gap-4">
-                  <div className="w-16 h-16 rounded-2xl overflow-hidden bg-slate-200 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shrink-0">
-                    <img
-                      src={ASSETS.avatarFounder}
-                      alt="Tanvir Hossain — Founder & Chief Architect at AMAAS Technologies"
-                      referrerPolicy="no-referrer"
-                      className="w-full h-full object-cover"
-                    />
-                  </div>
                   <div className="min-w-0">
                     <h3 className="text-base font-bold text-slate-950 dark:text-white truncate">
-                      Tanvir Hossain
+                      Abdullah Al Shihab
                     </h3>
                     <p className="text-xs text-slate-600 dark:text-slate-400">
                       {ap.founderRole}

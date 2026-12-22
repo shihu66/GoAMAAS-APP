@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { Suspense, lazy } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { AppProvider } from './context/AppContext';
 import { LanguageProvider } from './context/LanguageContext';
@@ -19,47 +19,58 @@ import { ProtectedRoute } from './components/auth/ProtectedRoute';
 import { AdminProtectedRoute } from './components/auth/AdminProtectedRoute';
 import { AuthCallbackPage } from './pages/auth/AuthCallbackPage';
 
-// Public Pages
+// Public Pages (HomePage kept eager for instant initial landing render; heavy builders & subpages lazy-loaded)
 import { HomePage } from './pages/public/HomePage';
-import { FeaturesPage } from './pages/public/FeaturesPage';
-import { SolutionsPage } from './pages/public/SolutionsPage';
-import { PricingPage } from './pages/public/PricingPage';
-import { AboutPage } from './pages/public/AboutPage';
-import { ContactPage } from './pages/public/ContactPage';
-import { CreateWebsitePage } from './pages/public/CreateWebsitePage';
-import { PublicTenantWebsitePage } from './pages/public/PublicTenantWebsitePage';
+const FeaturesPage = lazy(() => import('./pages/public/FeaturesPage').then((m) => ({ default: m.FeaturesPage })));
+const SolutionsPage = lazy(() => import('./pages/public/SolutionsPage').then((m) => ({ default: m.SolutionsPage })));
+const PricingPage = lazy(() => import('./pages/public/PricingPage').then((m) => ({ default: m.PricingPage })));
+const AboutPage = lazy(() => import('./pages/public/AboutPage').then((m) => ({ default: m.AboutPage })));
+const ContactPage = lazy(() => import('./pages/public/ContactPage').then((m) => ({ default: m.ContactPage })));
+const CreateWebsitePage = lazy(() => import('./pages/public/CreateWebsitePage').then((m) => ({ default: m.CreateWebsitePage })));
+const PublicTenantWebsitePage = lazy(() => import('./pages/public/PublicTenantWebsitePage').then((m) => ({ default: m.PublicTenantWebsitePage })));
 
 // Auth Pages
-import { LoginPage } from './pages/auth/LoginPage';
-import { RegisterPage } from './pages/auth/RegisterPage';
-import { ForgotPasswordPage } from './pages/auth/ForgotPasswordPage';
-import { ResetPasswordPage } from './pages/auth/ResetPasswordPage';
+const LoginPage = lazy(() => import('./pages/auth/LoginPage').then((m) => ({ default: m.LoginPage })));
+const RegisterPage = lazy(() => import('./pages/auth/RegisterPage').then((m) => ({ default: m.RegisterPage })));
+const ForgotPasswordPage = lazy(() => import('./pages/auth/ForgotPasswordPage').then((m) => ({ default: m.ForgotPasswordPage })));
+const ResetPasswordPage = lazy(() => import('./pages/auth/ResetPasswordPage').then((m) => ({ default: m.ResetPasswordPage })));
 
 // Onboarding
-import { OnboardingFlow } from './pages/onboarding/OnboardingFlow';
+const OnboardingFlow = lazy(() => import('./pages/onboarding/OnboardingFlow').then((m) => ({ default: m.OnboardingFlow })));
 
 // Dashboard Pages
-import { DashboardOverviewPage } from './pages/dashboard/DashboardOverviewPage';
-import { ProductsPage } from './pages/dashboard/ProductsPage';
-import { ProductCategoriesPage } from './pages/dashboard/ProductCategoriesPage';
-import { OrdersPage } from './pages/dashboard/OrdersPage';
-import { CustomersPage } from './pages/dashboard/CustomersPage';
-import { InventoryPage } from './pages/dashboard/InventoryPage';
-import { LandingPageBuilderPage } from './pages/dashboard/LandingPageBuilderPage';
-import { AutomationsPage } from './pages/dashboard/AutomationsPage';
-import { AnalyticsPage } from './pages/dashboard/AnalyticsPage';
-import { BillingPage } from './pages/dashboard/BillingPage';
-import { WebsiteRequestPage } from './pages/dashboard/WebsiteRequestPage';
-import { SubscribedWebsitePage } from './pages/dashboard/SubscribedWebsitePage';
-import { TeamSettingsPage } from './pages/dashboard/TeamSettingsPage';
-import { SupportPage } from './pages/dashboard/SupportPage';
-import { BlogPage } from './pages/dashboard/BlogPage';
-import { PaymentDeliverySettingsPage } from './pages/dashboard/PaymentDeliverySettingsPage';
-import { BusinessWorkspacePage } from './pages/dashboard/BusinessWorkspacePage';
+const DashboardOverviewPage = lazy(() => import('./pages/dashboard/DashboardOverviewPage').then((m) => ({ default: m.DashboardOverviewPage })));
+const ProductsPage = lazy(() => import('./pages/dashboard/ProductsPage').then((m) => ({ default: m.ProductsPage })));
+const ProductCategoriesPage = lazy(() => import('./pages/dashboard/ProductCategoriesPage').then((m) => ({ default: m.ProductCategoriesPage })));
+const OrdersPage = lazy(() => import('./pages/dashboard/OrdersPage').then((m) => ({ default: m.OrdersPage })));
+const CustomersPage = lazy(() => import('./pages/dashboard/CustomersPage').then((m) => ({ default: m.CustomersPage })));
+const InventoryPage = lazy(() => import('./pages/dashboard/InventoryPage').then((m) => ({ default: m.InventoryPage })));
+const LandingPageBuilderPage = lazy(() => import('./pages/dashboard/LandingPageBuilderPage').then((m) => ({ default: m.LandingPageBuilderPage })));
+const AutomationsPage = lazy(() => import('./pages/dashboard/AutomationsPage').then((m) => ({ default: m.AutomationsPage })));
+const AnalyticsPage = lazy(() => import('./pages/dashboard/AnalyticsPage').then((m) => ({ default: m.AnalyticsPage })));
+const BillingPage = lazy(() => import('./pages/dashboard/BillingPage').then((m) => ({ default: m.BillingPage })));
+const WebsiteRequestPage = lazy(() => import('./pages/dashboard/WebsiteRequestPage').then((m) => ({ default: m.WebsiteRequestPage })));
+const SubscribedWebsitePage = lazy(() => import('./pages/dashboard/SubscribedWebsitePage').then((m) => ({ default: m.SubscribedWebsitePage })));
+const TeamSettingsPage = lazy(() => import('./pages/dashboard/TeamSettingsPage').then((m) => ({ default: m.TeamSettingsPage })));
+const SupportPage = lazy(() => import('./pages/dashboard/SupportPage').then((m) => ({ default: m.SupportPage })));
+const BlogPage = lazy(() => import('./pages/dashboard/BlogPage').then((m) => ({ default: m.BlogPage })));
+const PaymentDeliverySettingsPage = lazy(() => import('./pages/dashboard/PaymentDeliverySettingsPage').then((m) => ({ default: m.PaymentDeliverySettingsPage })));
+const BusinessWorkspacePage = lazy(() => import('./pages/dashboard/BusinessWorkspacePage').then((m) => ({ default: m.BusinessWorkspacePage })));
 
 // Admin Pages (Isolated /admin Portal)
-import { AdminLoginPage } from './pages/admin/AdminLoginPage';
-import { AdminDashboardPage } from './pages/admin/AdminDashboardPage';
+const AdminLoginPage = lazy(() => import('./pages/admin/AdminLoginPage').then((m) => ({ default: m.AdminLoginPage })));
+const AdminDashboardPage = lazy(() => import('./pages/admin/AdminDashboardPage').then((m) => ({ default: m.AdminDashboardPage })));
+
+function RouteLoadingFallback() {
+  return (
+    <div className="min-h-[60vh] flex items-center justify-center p-6">
+      <div className="flex flex-col items-center gap-3 text-slate-500 dark:text-slate-400">
+        <div className="w-7 h-7 rounded-full border-2 border-slate-200 dark:border-slate-700 border-t-blue-600 animate-spin" />
+        <span className="text-xs font-medium tracking-wide">Loading workspace…</span>
+      </div>
+    </div>
+  );
+}
 
 /**
  * Bridges OAuth redirects that land on the root Site URL (e.g. /?code=... or /#access_token=... or /#error=...)
@@ -113,6 +124,7 @@ export default function App() {
       <AppProvider>
         <BrowserRouter>
           <StagingBanner />
+          <Suspense fallback={<RouteLoadingFallback />}>
           {isTenantSubdomain && (
           <OAuthCallbackRedirectBridge>
           <Routes>
@@ -226,6 +238,7 @@ export default function App() {
         </Routes>
         </OAuthCallbackRedirectBridge>
         )}
+          </Suspense>
       </BrowserRouter>
       </AppProvider>
     </LanguageProvider>

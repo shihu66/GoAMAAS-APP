@@ -9,7 +9,7 @@ import { ThemeSelector } from '../../components/ui/ThemeSelector';
 import { Sparkles, ArrowRight, CheckCircle2 } from 'lucide-react';
 
 export const OnboardingFlow: React.FC = () => {
-  const { completeOnboarding, activeStore, stores, onboarding, updateOnboarding } = useApp();
+  const { completeOnboarding, activeStore, stores, onboarding, updateOnboarding, subscribedWebsites } = useApp();
   const { t } = useLanguage();
   const ob = t.workspace.onboarding;
   const navigate = useNavigate();
@@ -18,6 +18,7 @@ export const OnboardingFlow: React.FC = () => {
   const [isSkipping, setIsSkipping] = useState(false);
 
   const hasEstablishedStore = stores.some((s) => UUID_REGEX.test(s.id));
+  const existingWebsite = subscribedWebsites[0] || null;
 
   const handleSkipForLater = async () => {
     if (isSkipping) return;
@@ -73,27 +74,50 @@ export const OnboardingFlow: React.FC = () => {
                 {ob.welcomeTitle}
               </h1>
               <p className="text-sm sm:text-base text-slate-600 dark:text-slate-300 leading-relaxed max-w-md mx-auto">
-                {ob.welcomeSubtitle}
+                {existingWebsite
+                  ? `Your website (${existingWebsite.fullDomainUrl}) is already set up. Continue editing it or build an additional site below.`
+                  : ob.welcomeSubtitle}
               </p>
             </div>
 
             <div className="pt-2 flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-3">
-              <button
-                type="button"
-                onClick={() => setMode('wizard')}
-                className="min-h-[48px] inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold shadow-xs transition-colors cursor-pointer"
-              >
-                <span>{ob.welcomeStartBtn}</span>
-                <ArrowRight className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                disabled={isSkipping}
-                onClick={() => void handleSkipForLater()}
-                className="min-h-[48px] inline-flex items-center justify-center px-5 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700/70 text-slate-700 dark:text-slate-200 text-sm font-semibold transition-colors disabled:opacity-60 cursor-pointer"
-              >
-                {ob.welcomeSkipBtn}
-              </button>
+              {existingWebsite ? (
+                <>
+                  <Link
+                    to="/dashboard/subscribed-website"
+                    className="min-h-[48px] inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold shadow-xs transition-colors"
+                  >
+                    <span>Manage Existing Website</span>
+                    <ArrowRight className="w-4 h-4" />
+                  </Link>
+                  <button
+                    type="button"
+                    onClick={() => setMode('wizard')}
+                    className="min-h-[48px] inline-flex items-center justify-center px-5 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700/70 text-slate-700 dark:text-slate-200 text-sm font-semibold transition-colors cursor-pointer"
+                  >
+                    {ob.welcomeStartBtn}
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setMode('wizard')}
+                    className="min-h-[48px] inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold shadow-xs transition-colors cursor-pointer"
+                  >
+                    <span>{ob.welcomeStartBtn}</span>
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isSkipping}
+                    onClick={() => void handleSkipForLater()}
+                    className="min-h-[48px] inline-flex items-center justify-center px-5 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700/70 text-slate-700 dark:text-slate-200 text-sm font-semibold transition-colors disabled:opacity-60 cursor-pointer"
+                  >
+                    {ob.welcomeSkipBtn}
+                  </button>
+                </>
+              )}
             </div>
 
             <div className="pt-3 border-t border-slate-100 dark:border-slate-800 inline-flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">

@@ -2,7 +2,13 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useApp } from '../../context/AppContext';
 import { useLanguage } from '../../context/LanguageContext';
-import { isWebsiteTrulyLive } from '../../lib/paymentWorkflow';
+import {
+  formatSubscriptionDateDisplay,
+  getWebsiteSubscriptionExpiryMs,
+  isWebsitePaymentService,
+  isWebsiteTrulyLive,
+  resolveClientWebsiteLifecycleState,
+} from '../../lib/paymentWorkflow';
 import { extractOrderMetadataFromItems } from '../../lib/storefrontSync';
 import { resolveBusinessCapabilities } from '../../data/businessCapabilities';
 import { fetchWorkspaceRecords } from '../../lib/businessWorkspaceApi';
@@ -49,6 +55,8 @@ export const DashboardOverviewPage: React.FC = () => {
     orders,
     customers,
     subscribedWebsites,
+    paymentRequests,
+    websiteSubscriptionPlan,
     showToast,
   } = useApp();
   const { t, lang } = useLanguage();
@@ -67,6 +75,20 @@ export const DashboardOverviewPage: React.FC = () => {
   }, [subscribedWebsites, activeStore]);
 
   const isWebsiteLive = connectedWebsite ? isWebsiteTrulyLive(connectedWebsite) : false;
+
+  const websiteLifecycle = useMemo(() => {
+    if (!connectedWebsite) return null;
+    const siteRequests = paymentRequests.filter(
+      (r) =>
+        isWebsitePaymentService(r.serviceType) &&
+        r.serviceId.trim().toLowerCase() === connectedWebsite.id.trim().toLowerCase()
+    );
+    const lifecycle = resolveClientWebsiteLifecycleState(connectedWebsite, siteRequests);
+    const expiryMs = getWebsiteSubscriptionExpiryMs(connectedWebsite);
+    const daysUntilExpiry =
+      expiryMs !== null ? Math.ceil((expiryMs - Date.now()) / (24 * 60 * 60 * 1000)) : null;
+    return { lifecycle, daysUntilExpiry };
+  }, [connectedWebsite, paymentRequests]);
 
   const capabilities = useMemo(
     () => resolveBusinessCapabilities(connectedWebsite, activeStore),
@@ -561,12 +583,68 @@ export const DashboardOverviewPage: React.FC = () => {
                       </span>
                     </div>
                     <div>
-                      <span className="text-slate-500 dark:text-slate-400 block">Updated</span>
+                      <span className="text-slate-500 dark:text-slate-400 block">
+                        {websiteLifecycle?.lifecycle.subscriptionExpiryIso ? 'Billing Cycle' : 'Updated'}
+                      </span>
                       <span className="font-semibold text-slate-900 dark:text-white tabular-nums block mt-0.5">
-                        {connectedWebsite.createdAt?.slice(0, 10) || 'Today'}
+                        {websiteLifecycle?.lifecycle.subscriptionExpiryIso
+                          ? formatSubscriptionDateDisplay(websiteLifecycle.lifecycle.subscriptionExpiryIso)
+                          : connectedWebsite.createdAt?.slice(0, 10) || 'Today'}
                       </span>
                     </div>
                   </div>
+
+                  {websiteLifecycle &&
+                    (websiteLifecycle.lifecycle.isExpired ||
+                      connectedWebsite.subscriptionStatus === 'grace_period' ||
+                      connectedWebsite.subscriptionStatus === 'past_due' ||
+                      (websiteLifecycle.daysUntilExpiry !== null && websiteLifecycle.daysUntilExpiry <= 5) ||
+                      (!isWebsiteLive && connectedWebsite.subscriptionStatus !== 'suspended')) && (
+                      <div
+                        className={`p-3.5 rounded-xl border text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 ${
+                          websiteLifecycle.lifecycle.isExpired ||
+                          connectedWebsite.subscriptionStatus === 'grace_period' ||
+                          connectedWebsite.subscriptionStatus === 'past_due'
+                            ? 'bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-900/60 text-rose-900 dark:text-rose-200'
+                            : 'bg-amber-50 dark:bg-amber-950/30 border-amber-200 dark:border-amber-900/60 text-amber-900 dark:text-amber-200'
+                        }`}
+                      >
+                        <div className="space-y-0.5">
+                          <p className="font-semibold">
+                            {websiteLifecycle.lifecycle.isExpired ||
+                            connectedWebsite.subscriptionStatus === 'grace_period' ||
+                            connectedWebsite.subscriptionStatus === 'past_due'
+                              ? 'Website subscription expired — renewal required to stay live'
+                              : websiteLifecycle.daysUntilExpiry !== null && websiteLifecycle.daysUntilExpiry <= 5
+                              ? `Subscription renews in ${Math.max(0, websiteLifecycle.daysUntilExpiry)} day(s)`
+                              : websiteLifecycle.lifecycle.stage === 'payment_pending' ||
+                                websiteLifecycle.lifecycle.stage === 'renewal_pending'
+                              ? 'Payment verification in progress'
+                              : `Your website draft is saved (${connectedWebsite.fullDomainUrl})`}
+                          </p>
+                          <p className="opacity-85">
+                            {websiteLifecycle.lifecycle.description}
+                          </p>
+                        </div>
+                        {!websiteLifecycle.lifecycle.pendingRequest &&
+                          websiteLifecycle.lifecycle.stage !== 'payment_pending' &&
+                          websiteLifecycle.lifecycle.stage !== 'renewal_pending' && (
+                          <Link
+                            to="/dashboard/billing"
+                            className="shrink-0 min-h-[36px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 font-semibold hover:opacity-90 transition-opacity whitespace-nowrap"
+                          >
+                            <span>
+                              {websiteLifecycle.lifecycle.isExpired
+                                ? `Renew (৳${(connectedWebsite.monthlyFee || websiteSubscriptionPlan.priceMonthly).toLocaleString()})`
+                                : isWebsiteLive
+                                ? 'Manage Billing'
+                                : 'Submit Payment to Go Live'}
+                            </span>
+                            <ArrowRight className="w-3.5 h-3.5" />
+                          </Link>
+                        )}
+                      </div>
+                    )}
                 </div>
               </div>
 

@@ -249,12 +249,35 @@ export const OrdersPage: React.FC = () => {
 
   const handleCreateOrder = (e: React.FormEvent) => {
     e.preventDefault();
+    const customerNameTrimmed = newOrderCustomer.trim();
+    const customerPhoneTrimmed = newOrderPhone.trim();
+    const phoneDigits = customerPhoneTrimmed.replace(/\D/g, '');
+    const addressTrimmed = newOrderAddress.trim();
+    const cityTrimmed = newOrderCity.trim();
+
+    if (customerNameTrimmed.length < 2) {
+      showToast('Please enter a valid customer name (at least 2 characters).', 'error');
+      return;
+    }
+    if (phoneDigits.length < 10) {
+      showToast('Please enter a valid customer phone number (at least 10 digits).', 'error');
+      return;
+    }
+    if (addressTrimmed.length < 5) {
+      showToast('Please enter a complete delivery address.', 'error');
+      return;
+    }
+    if (cityTrimmed.length < 2) {
+      showToast('Please specify a valid delivery city.', 'error');
+      return;
+    }
+
     const prod = selectedManualProduct;
     if (!prod) {
       showToast('No in-stock active product selected.', 'error');
       return;
     }
-    if (newOrderQty < 1 || newOrderQty > prod.stock) {
+    if (!Number.isFinite(newOrderQty) || newOrderQty < 1 || newOrderQty > prod.stock) {
       showToast(
         `Insufficient stock for "${prod.name}". Maximum available: ${prod.stock}.`,
         'error'
@@ -1153,8 +1176,8 @@ export const OrdersPage: React.FC = () => {
                       Prices locked at time of purchase
                     </span>
                   </div>
-                  <div className="border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
-                    <table className="w-full text-left">
+                  <div className="border border-slate-200 dark:border-slate-800 rounded-lg overflow-x-auto">
+                    <table className="w-full min-w-[520px] text-left">
                       <thead className="bg-slate-100 dark:bg-slate-800 text-slate-500">
                         <tr>
                           <th className="p-2.5">Product</th>
@@ -1204,7 +1227,7 @@ export const OrdersPage: React.FC = () => {
 
                 {/* Financial Summary */}
                 <div className="flex justify-end">
-                  <div className="w-64 space-y-1.5 p-3.5 rounded-lg bg-slate-50 dark:bg-slate-800 text-xs">
+                  <div className="w-full sm:w-64 space-y-1.5 p-3.5 rounded-lg bg-slate-50 dark:bg-slate-800 text-xs">
                     <div className="flex justify-between text-slate-500">
                       <span>Items Subtotal:</span>
                       <span className="font-mono tabular-nums">
@@ -1237,6 +1260,7 @@ export const OrdersPage: React.FC = () => {
                 {/* Action Bar */}
                 <div className="flex items-center justify-between pt-3 border-t border-slate-100 dark:border-slate-800">
                   <button
+                    type="button"
                     onClick={() => {
                       setIsDetailModalOpen(false);
                       setIsInvoiceModalOpen(true);
@@ -1248,6 +1272,7 @@ export const OrdersPage: React.FC = () => {
                   </button>
 
                   <button
+                    type="button"
                     onClick={() => setIsDetailModalOpen(false)}
                     className="px-4 py-1.5 rounded-lg bg-blue-600 text-white font-semibold hover:bg-blue-700 cursor-pointer"
                   >

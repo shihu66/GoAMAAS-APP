@@ -654,8 +654,7 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
       sendJson(res, 503, {
         ok: false,
         code: 'SERVER_SERVICE_ROLE_KEY_REQUIRED',
-        error:
-          'Online order persistence requires SUPABASE_SERVICE_ROLE_KEY to be configured in the server environment (Vercel Environment Variables) because database Row-Level Security restricts direct public writes to orders and inventory.',
+        error: 'Online order checkout is temporarily unavailable due to server configuration.',
       });
       return;
     }

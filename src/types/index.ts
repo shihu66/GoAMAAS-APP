@@ -977,6 +977,10 @@ export interface AdminWebsiteDeleteResult {
   concurrentReferenceConflicts?: string[];
   storageCleanupSkipped?: boolean;
   storageCleanupWarning?: string;
+  storageCleanupRecordingFailed?: boolean;
+  storageCleanupRecordingErrorCode?: string;
+  staleLeaseRejected?: boolean;
+  rejectedReservationPaths?: string[];
   auditLogId?: string;
 }
 
@@ -994,6 +998,17 @@ export interface AdminStorageCleanupRetryResult {
   preservedReferencedAssetPaths?: string[];
   concurrentReferenceConflicts?: string[];
   storageCleanupWarning?: string;
+  storageCleanupRecordingFailed?: boolean;
+  storageCleanupRecordingErrorCode?: string;
+  staleLeaseRejected?: boolean;
+  rejectedReservationPaths?: string[];
+}
+
+export interface PostDeleteDanglingReference {
+  objectPath: string;
+  referencedByTable?: string | null;
+  reason?: string | null;
+  detectedAt?: string | null;
 }
 
 export interface WebsiteStorageCleanupJob {
@@ -1012,6 +1027,10 @@ export interface WebsiteStorageCleanupJob {
   failedObjectPaths: string[];
   manualReviewPaths: string[];
   manualReviewRequired: boolean;
+  preservedReferencePaths?: string[];
+  abortedReferencePaths?: string[];
+  postDeleteReferencedPaths?: PostDeleteDanglingReference[];
+  hasPostDeleteDanglingReferences?: boolean;
   lastError?: string | null;
   lastAttemptAt?: string | null;
   createdAt: string;

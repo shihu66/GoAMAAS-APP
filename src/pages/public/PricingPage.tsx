@@ -721,7 +721,7 @@ export const PricingPage: React.FC = () => {
                     Free Dashboard (৳0)
                   </th>
                   <th className="py-3 px-4 font-mono tabular-nums text-blue-600 dark:text-blue-400">
-                    GoAMAAS Website (৳600/mo)
+                    GoAMAAS Website (৳{websitePrice.toLocaleString()}/mo)
                   </th>
                   <th className="py-3 px-4 font-mono tabular-nums">AI Automation (৳999+/mo)</th>
                   <th className="py-3 px-4 font-mono tabular-nums">Custom Web (৳8,000+)</th>

@@ -25,8 +25,22 @@ import { TrialStatusBadge } from '../../components/ui/TrialStatusBadge';
 import { TrialGateBanner } from '../../components/ui/TrialGateBanner';
 
 export const AutomationsPage: React.FC = () => {
-  const { automations, toggleAutomation, updateAutomation, testRunAutomation, showToast, getServiceAccess } = useApp();
+  const {
+    automations,
+    toggleAutomation,
+    updateAutomation,
+    testRunAutomation,
+    getServiceAccess,
+    activeStore,
+    subscribedWebsites,
+    products,
+  } = useApp();
   const serviceAccess = getServiceAccess('ai_automations', 'AI Automation Suite', 'ai_automation');
+
+  const storeDisplayName =
+    subscribedWebsites[0]?.businessName || activeStore?.name || 'our store';
+  const featuredCatalogItem = products.find((p) => p.status === 'active') || products[0] || null;
+  const currency = activeStore?.currency || '৳';
 
   const [activeTab, setActiveTab] = useState<'workflows' | 'chatSimulator'>('workflows');
   const [selectedAuto, setSelectedAuto] = useState<AIAutomation | null>(null);
@@ -42,8 +56,10 @@ export const AutomationsPage: React.FC = () => {
   const [chatMessages, setChatMessages] = useState<Array<{ sender: 'user' | 'bot'; text: string; time: string }>>([
     {
       sender: 'bot',
-      text: 'Assalamu Alaikum! Welcome to Apex Lifestyle. I am your GoAMAAS AI Assistant. How can I help you today? (Ask about: Oxford shirts, delivery fee, order status, or returns!)',
-      time: '12:00 PM',
+      text: `Assalamu Alaikum! Welcome to ${storeDisplayName}. Ask me about ${
+        featuredCatalogItem ? `${featuredCatalogItem.name}, ` : 'our products, '
+      }delivery fees, order status, or returns.`,
+      time: 'Now',
     },
   ]);
   const [userInput, setUserInput] = useState('');
@@ -88,23 +104,28 @@ export const AutomationsPage: React.FC = () => {
     // Realistic Demo Response Generation
     setTimeout(() => {
       setIsBotTyping(false);
-      let reply = 'Thank you for your message! Our representative will be glad to assist you. Could you share your phone number for priority callback?';
+      let reply = `Thank you for messaging ${storeDisplayName}! Please share your mobile number if you would like a callback from our team.`;
       const lower = userText.toLowerCase();
 
-      if (lower.includes('shirt') || lower.includes('oxford') || lower.includes('dam') || lower.includes('price')) {
-        reply = 'Our Monochrome Premium Oxford Shirt is priced at ৳1,850 (combed Egyptian cotton, sizes M, L, XL, XXL). Would you like me to reserve a size for Cash on Delivery?';
+      const matchedProd =
+        products.find((p) => lower.includes(p.name.toLowerCase())) || featuredCatalogItem;
+
+      if (lower.includes('price') || lower.includes('dam') || lower.includes('cost') || (featuredCatalogItem && lower.includes(featuredCatalogItem.name.toLowerCase()))) {
+        reply = matchedProd
+          ? `${matchedProd.name} is priced at ${currency}${matchedProd.price.toLocaleString()}${matchedProd.stock > 0 ? ` (${matchedProd.stock} in stock)` : ''}. Cash on Delivery checkout is available.`
+          : `Our catalog prices are listed directly on our storefront. Share which product name you are looking for!`;
       } else if (lower.includes('delivery') || lower.includes('charge') || lower.includes('fee')) {
-        reply = 'Delivery charge is ৳80 inside Dhaka (24-48 hours via Steadfast) and ৳130 anywhere outside Dhaka (2-3 business days). Cash on delivery is fully supported!';
+        reply = 'Delivery charges depend on your delivery zone configured at checkout (inside city vs. nationwide). Cash on delivery is supported.';
       } else if (lower.includes('order') || lower.includes('tracking') || lower.includes('status')) {
-        reply = 'To verify your order tracking, please provide your 4-digit order number (e.g. ORD-8491) or your 11-digit mobile number registered during checkout.';
+        reply = 'To check order tracking, please share your order number or the 11-digit phone number used during checkout.';
       } else if (lower.includes('return') || lower.includes('exchange') || lower.includes('size')) {
-        reply = 'We offer an easy 7-day size exchange guarantee! Simply keep the item with its original tags and hand it to the courier upon delivery of your replacement.';
+        reply = `Please keep the item in its original packaging and contact ${storeDisplayName} support with your order number to arrange a return or exchange.`;
       } else if (lower.includes('hello') || lower.includes('hi') || lower.includes('salam')) {
-        reply = 'Assalamu Alaikum! How can I help you today? You can check prices, browse trending items, or track an existing order.';
+        reply = `Assalamu Alaikum! Welcome to ${storeDisplayName}. You can ask about pricing, delivery rates, or tracking an existing order.`;
       }
 
       setChatMessages((prev) => [...prev, { sender: 'bot', text: reply, time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) }]);
-    }, 700);
+    }, 500);
   };
 
   return (
@@ -344,19 +365,28 @@ export const AutomationsPage: React.FC = () => {
           {/* Quick Question Prompts */}
           <div className="p-2 border-t border-slate-100 dark:border-slate-800 bg-white dark:bg-[#111827] flex items-center gap-1.5 overflow-x-auto text-[11px]">
             <button
-              onClick={() => setUserInput('How much for the Oxford shirt?')}
+              type="button"
+              onClick={() =>
+                setUserInput(
+                  featuredCatalogItem
+                    ? `How much is ${featuredCatalogItem.name}?`
+                    : 'What are your product prices?'
+                )
+              }
               className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 whitespace-nowrap cursor-pointer"
             >
-              "How much for the shirt?"
+              {featuredCatalogItem ? `"Price of ${featuredCatalogItem.name}?"` : '"Product prices?"'}
             </button>
             <button
-              onClick={() => setUserInput('What is your delivery fee in Dhaka?')}
+              type="button"
+              onClick={() => setUserInput('What is your delivery fee?')}
               className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 whitespace-nowrap cursor-pointer"
             >
-              "Delivery charge in Dhaka?"
+              "Delivery fee?"
             </button>
             <button
-              onClick={() => setUserInput('Can I return if the size does not fit?')}
+              type="button"
+              onClick={() => setUserInput('Can I return or exchange an order?')}
               className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 whitespace-nowrap cursor-pointer"
             >
               "Return policy?"

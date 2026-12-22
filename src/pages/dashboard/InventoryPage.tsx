@@ -21,7 +21,7 @@ import { EmptyState } from '../../components/ui/EmptyState';
 import { StatusBadge } from '../../components/ui/StatusBadge';
 
 export const InventoryPage: React.FC = () => {
-  const { products, inventoryLogs, adjustProductStock } = useApp();
+  const { products, inventoryLogs, adjustProductStock, activeStore, stores, showToast } = useApp();
   const { lang } = useLanguage();
 
   const [search, setSearch] = useState('');
@@ -31,26 +31,36 @@ export const InventoryPage: React.FC = () => {
   const [adjustDelta, setAdjustDelta] = useState(10);
   const [adjustReason, setAdjustReason] = useState('Supplier restock consignment');
 
+  const scopedProducts = useMemo(() => {
+    if (!activeStore?.id || stores.length <= 1) return products;
+    return products.filter((p) => !p.storeId || p.storeId === activeStore.id);
+  }, [products, activeStore?.id, stores.length]);
+
+  const scopedLogs = useMemo(() => {
+    if (!activeStore?.id || stores.length <= 1) return inventoryLogs;
+    return inventoryLogs.filter((l) => !l.storeId || l.storeId === activeStore.id);
+  }, [inventoryLogs, activeStore?.id, stores.length]);
+
   // Computed metrics
-  const totalUnits = products.reduce((acc, p) => acc + p.stock, 0);
-  const lowStockItems = products.filter((p) => p.stock <= p.lowStockThreshold && p.stock > 0);
-  const outOfStockItems = products.filter((p) => p.stock === 0);
-  const totalStockAssetValue = products.reduce((acc, p) => acc + p.stock * p.costPrice, 0);
+  const totalUnits = scopedProducts.reduce((acc, p) => acc + p.stock, 0);
+  const lowStockItems = scopedProducts.filter((p) => p.stock <= p.lowStockThreshold && p.stock > 0);
+  const outOfStockItems = scopedProducts.filter((p) => p.stock === 0);
+  const totalStockAssetValue = scopedProducts.reduce((acc, p) => acc + p.stock * p.costPrice, 0);
 
   // Search filtered products
   const filteredProducts = useMemo(() => {
-    return products.filter((p) => {
+    return scopedProducts.filter((p) => {
       return (
         p.name.toLowerCase().includes(search.toLowerCase()) ||
         p.sku.toLowerCase().includes(search.toLowerCase()) ||
         p.category.toLowerCase().includes(search.toLowerCase())
       );
     });
-  }, [products, search]);
+  }, [scopedProducts, search]);
 
   // Search filtered logs
   const filteredLogs = useMemo(() => {
-    return inventoryLogs.filter((log) => {
+    return scopedLogs.filter((log) => {
       return (
         log.productName.toLowerCase().includes(search.toLowerCase()) ||
         log.sku.toLowerCase().includes(search.toLowerCase()) ||
@@ -58,13 +68,27 @@ export const InventoryPage: React.FC = () => {
         log.operator.toLowerCase().includes(search.toLowerCase())
       );
     });
-  }, [inventoryLogs, search]);
+  }, [scopedLogs, search]);
 
   const handleApplyAdjustment = (e: React.FormEvent) => {
     e.preventDefault();
-    if (selectedProduct) {
-      adjustProductStock(selectedProduct.id, adjustDelta, adjustReason);
+    if (!selectedProduct) return;
+    if (!Number.isFinite(adjustDelta) || adjustDelta === 0) {
+      showToast('Please enter a non-zero stock adjustment quantity.', 'error');
+      return;
     }
+    if (selectedProduct.stock + adjustDelta < 0) {
+      showToast(
+        `Cannot deduct ${Math.abs(adjustDelta)} units — only ${selectedProduct.stock} units are in stock.`,
+        'error'
+      );
+      return;
+    }
+    if (!adjustReason.trim()) {
+      showToast('Please provide a reason for this stock movement.', 'error');
+      return;
+    }
+    adjustProductStock(selectedProduct.id, adjustDelta, adjustReason.trim());
     setIsAdjustModalOpen(false);
   };
 
@@ -86,8 +110,9 @@ export const InventoryPage: React.FC = () => {
         {/* Tab switch */}
         <div className="flex items-center p-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-medium self-start sm:self-auto">
           <button
+            type="button"
             onClick={() => setActiveTab('inventory')}
-            className={`px-3 py-1.5 rounded-md flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
+            className={`px-3 py-1.5 rounded-md flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               activeTab === 'inventory'
                 ? 'bg-white dark:bg-slate-900 text-blue-600 dark:text-white shadow-xs font-semibold'
                 : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
@@ -97,8 +122,9 @@ export const InventoryPage: React.FC = () => {
             <span>Current Stock</span>
           </button>
           <button
+            type="button"
             onClick={() => setActiveTab('history')}
-            className={`px-3 py-1.5 rounded-md flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
+            className={`px-3 py-1.5 rounded-md flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               activeTab === 'history'
                 ? 'bg-white dark:bg-slate-900 text-blue-600 dark:text-white shadow-xs font-semibold'
                 : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
@@ -118,7 +144,7 @@ export const InventoryPage: React.FC = () => {
             {totalUnits} units
           </p>
           <span className="text-[11px] text-slate-400 mt-1 block">
-            Across {products.length} distinct SKUs
+            Across {scopedProducts.length} distinct SKUs
           </span>
         </div>
 
@@ -163,12 +189,13 @@ export const InventoryPage: React.FC = () => {
             </span>
           </div>
           <button
+            type="button"
             onClick={() => {
               setSelectedProduct(lowStockItems[0]);
               setAdjustDelta(25);
               setIsAdjustModalOpen(true);
             }}
-            className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold shrink-0 transition-colors"
+            className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold shrink-0 transition-colors cursor-pointer"
           >
             Restock First Item
           </button>
@@ -191,7 +218,7 @@ export const InventoryPage: React.FC = () => {
 
       {/* View 1: Current Stock Table */}
       {activeTab === 'inventory' ? (
-        products.length === 0 ? (
+        scopedProducts.length === 0 ? (
           <EmptyState
             icon={Boxes}
             title="No inventory items yet"
@@ -310,6 +337,7 @@ export const InventoryPage: React.FC = () => {
                         </td>
                         <td className="py-3.5 px-4 text-right">
                           <button
+                            type="button"
                             onClick={() => {
                               setSelectedProduct(p);
                               setAdjustDelta(10);
@@ -330,7 +358,7 @@ export const InventoryPage: React.FC = () => {
         )
       ) : (
         /* View 2: Movement Audit Log */
-        inventoryLogs.length === 0 ? (
+        scopedLogs.length === 0 ? (
           <EmptyState
             icon={History}
             title="No stock movements logged yet"

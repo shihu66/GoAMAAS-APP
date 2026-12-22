@@ -639,6 +639,9 @@ async function runFreeMerchantDashboardSuite() {
     '20261024_harden_payment_requests_ownership_and_uniqueness.sql',
     '20261026_stores_gateway_pricing_and_admin_hardening.sql',
     '20261029_website_builder_storage_and_autopublish.sql',
+    '20261213_blog_rls_subscription_hardening.sql',
+    '20261213_blog_rls_subscription_hardening_rollback.sql',
+    '20261213_blog_rls_subscription_hardening_verify.sql',
   ];
   const actualMigrations = fs
     .readdirSync(path.join(rootDir, 'supabase/migrations'))
@@ -646,7 +649,7 @@ async function runFreeMerchantDashboardSuite() {
     .sort();
   assert(
     JSON.stringify(actualMigrations) === JSON.stringify(expectedMigrations),
-    'supabase/migrations contains exact unmodified list of 8 existing migrations'
+    `supabase/migrations contains exact unmodified list of 11 existing migration files (got: ${actualMigrations.join(', ')})`
   );
 
   if (fs.existsSync(path.join(rootDir, '.git'))) {

@@ -224,6 +224,93 @@ export const CreateWebsitePage: React.FC = () => {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const submittingDraftRef = useRef<boolean>(false);
 
+  const builderDraftKey = `goamaas_create_website_draft_${user?.id || 'guest'}`;
+  const [savedBuilderDraft, setSavedBuilderDraft] = useState<any | null>(null);
+
+  useEffect(() => {
+    if (createdSiteId) return;
+    try {
+      const raw = localStorage.getItem(builderDraftKey);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && (parsed.businessName || (parsed.step && parsed.step > 1))) {
+          setSavedBuilderDraft(parsed);
+        }
+      }
+    } catch {}
+  }, [builderDraftKey, createdSiteId]);
+
+  const handleResumeBuilderDraft = () => {
+    if (!savedBuilderDraft) return;
+    if (savedBuilderDraft.selectedCategoryId) {
+      const found = CATEGORY_SPECS.find((c) => c.id === savedBuilderDraft.selectedCategoryId);
+      if (found) setSelectedCategory(found);
+    }
+    if (savedBuilderDraft.businessName) setBusinessName(savedBuilderDraft.businessName);
+    if (savedBuilderDraft.subdomain) {
+      setSubdomain(savedBuilderDraft.subdomain);
+      setIsSubdomainManual(true);
+    }
+    if (savedBuilderDraft.phone) setPhone(savedBuilderDraft.phone);
+    if (savedBuilderDraft.whatsappNumber) setWhatsappNumber(savedBuilderDraft.whatsappNumber);
+    if (savedBuilderDraft.email) setEmail(savedBuilderDraft.email);
+    if (savedBuilderDraft.address) setAddress(savedBuilderDraft.address);
+    if (savedBuilderDraft.headline) setHeadline(savedBuilderDraft.headline);
+    if (savedBuilderDraft.subheadline) setSubheadline(savedBuilderDraft.subheadline);
+    if (savedBuilderDraft.brandColor) setBrandColor(savedBuilderDraft.brandColor);
+    if (typeof savedBuilderDraft.step === 'number' && savedBuilderDraft.step >= 1 && savedBuilderDraft.step <= 4) {
+      setStep(savedBuilderDraft.step as 1 | 2 | 3 | 4 | 5);
+    }
+    setSavedBuilderDraft(null);
+    showToast('Resumed your saved website draft.', 'info');
+  };
+
+  const handleDiscardBuilderDraft = () => {
+    setSavedBuilderDraft(null);
+    try {
+      localStorage.removeItem(builderDraftKey);
+    } catch {}
+  };
+
+  useEffect(() => {
+    if (createdSiteId || savedBuilderDraft) return;
+    if (!businessName.trim() && step === 1) return;
+    try {
+      localStorage.setItem(
+        builderDraftKey,
+        JSON.stringify({
+          step,
+          selectedCategoryId: selectedCategory.id,
+          businessName,
+          subdomain,
+          phone,
+          whatsappNumber,
+          email,
+          address,
+          headline,
+          subheadline,
+          brandColor,
+          updatedAt: Date.now(),
+        })
+      );
+    } catch {}
+  }, [
+    builderDraftKey,
+    createdSiteId,
+    savedBuilderDraft,
+    step,
+    selectedCategory.id,
+    businessName,
+    subdomain,
+    phone,
+    whatsappNumber,
+    email,
+    address,
+    headline,
+    subheadline,
+    brandColor,
+  ]);
+
   const persistedSite =
     (createdSiteId ? subscribedWebsites.find((s) => s.id === createdSiteId) : undefined) ||
     createdSite;
@@ -808,6 +895,9 @@ export const CreateWebsitePage: React.FC = () => {
       if (savedSite.subdomain && savedSite.subdomain !== subdomain) {
         setSubdomain(savedSite.subdomain);
       }
+      try {
+        localStorage.removeItem(builderDraftKey);
+      } catch {}
       setStep(5);
     } catch (err: unknown) {
       console.error('Failed to create website draft:', err);
@@ -877,6 +967,44 @@ export const CreateWebsitePage: React.FC = () => {
               <p className="leading-relaxed text-amber-900 dark:text-amber-200/90">
                 Signing into the Admin Console shares the active session across tabs in the same browser, and administrators cannot approve their own payment requests. Please open an Incognito/Private window or a separate browser profile signed into the client&apos;s Google account to create the client website and submit payment.
               </p>
+            </div>
+          </div>
+        )}
+
+        {isAuthenticated && subscribedWebsites.length > 0 && !createdSiteId && step === 1 && (
+          <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/60 text-xs text-amber-900 dark:text-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <span>
+              You already have an active website (<strong className="font-mono">{subscribedWebsites[0].fullDomainUrl}</strong>). Edit it in Visual Editor unless you intend to launch a separate site.
+            </span>
+            <Link
+              to="/dashboard/subscribed-website"
+              className="shrink-0 px-3.5 py-1.5 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 font-semibold hover:opacity-90"
+            >
+              Manage Existing Site
+            </Link>
+          </div>
+        )}
+
+        {savedBuilderDraft && !createdSiteId && (
+          <div className="p-4 rounded-2xl bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-900/60 text-xs text-blue-900 dark:text-blue-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <span>
+              You have an unfinished website draft{savedBuilderDraft.businessName ? ` for "${savedBuilderDraft.businessName}"` : ''} (Step {savedBuilderDraft.step || 1}/5).
+            </span>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={handleResumeBuilderDraft}
+                className="px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold cursor-pointer"
+              >
+                Resume Saved Draft
+              </button>
+              <button
+                type="button"
+                onClick={handleDiscardBuilderDraft}
+                className="px-3 py-1.5 rounded-lg border border-blue-300 dark:border-blue-700 text-blue-800 dark:text-blue-200 font-semibold hover:bg-blue-100/60 cursor-pointer"
+              >
+                Discard
+              </button>
             </div>
           </div>
         )}
@@ -1421,7 +1549,7 @@ export const CreateWebsitePage: React.FC = () => {
                         type="text"
                         value={blogCoverImageUrl}
                         onChange={(e) => setBlogCoverImageUrl(e.target.value)}
-                        placeholder="https://images.unsplash.com/..."
+                        placeholder="https://example.com/cover-image.jpg"
                         className="flex-1 px-3.5 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
                       />
                       <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer shrink-0">

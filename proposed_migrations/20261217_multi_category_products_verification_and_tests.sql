@@ -22,8 +22,9 @@ SELECT
   pg_catalog.to_regclass('public.stores')                        AS stores_tbl,
   pg_catalog.to_regclass('public.subscribed_websites')           AS subscribed_websites_tbl,
   pg_catalog.to_regclass('public.products')                      AS products_tbl,
-  pg_catalog.to_regclass('public.product_categories')            AS product_categories_tbl,
-  pg_catalog.to_regclass('public.product_category_assignments')  AS product_category_assignments_tbl,
+  pg_catalog.to_regclass('public.product_categories')              AS product_categories_tbl,
+  pg_catalog.to_regclass('public.product_category_assignments')    AS product_category_assignments_tbl,
+  pg_catalog.to_regclass('public.product_category_migration_state') AS product_category_migration_state_tbl,
   EXISTS (
     SELECT 1 FROM information_schema.columns
     WHERE table_schema = 'public' AND table_name = 'products' AND column_name = 'category_id'
@@ -105,17 +106,17 @@ SELECT
 FROM pg_catalog.pg_class c
 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
 WHERE n.nspname = 'public'
-  AND c.relname IN ('products', 'product_categories', 'product_category_assignments')
+  AND c.relname IN ('products', 'product_categories', 'product_category_assignments', 'product_category_migration_state')
 ORDER BY c.relname;
 
 -- B.2 Verify exact RLS policies on new tables (and confirm public.products unchanged)
 SELECT tablename, policyname, permissive, cmd, roles, qual, with_check
 FROM pg_catalog.pg_policies
 WHERE schemaname = 'public'
-  AND tablename IN ('product_categories', 'product_category_assignments', 'products')
+  AND tablename IN ('product_categories', 'product_category_assignments', 'product_category_migration_state', 'products')
 ORDER BY tablename, policyname;
 
--- B.3 Verify indexes & constraints on new tables
+-- B.3 Verify indexes on new tables
 SELECT
   t.relname AS table_name,
   i.relname AS index_name,
@@ -128,7 +129,33 @@ WHERE n.nspname = 'public'
   AND t.relname IN ('product_categories', 'product_category_assignments')
 ORDER BY t.relname, i.relname;
 
--- B.4 Verify table privilege matrix (PUBLIC must have 0 rows, anon SELECT only)
+-- B.3b Verify all foreign keys and ON DELETE CASCADE (confdeltype = 'c')
+SELECT
+  src.relname AS table_name,
+  srca.attname AS column_name,
+  ref.relname AS referenced_table,
+  refa.attname AS referenced_column,
+  con.conname AS constraint_name,
+  CASE con.confdeltype
+    WHEN 'c' THEN 'CASCADE'
+    WHEN 'n' THEN 'SET NULL'
+    WHEN 'd' THEN 'SET DEFAULT'
+    WHEN 'r' THEN 'RESTRICT'
+    WHEN 'a' THEN 'NO ACTION'
+    ELSE con.confdeltype::text
+  END AS delete_rule
+FROM pg_catalog.pg_constraint con
+JOIN pg_catalog.pg_class src ON src.oid = con.conrelid
+JOIN pg_catalog.pg_namespace srcn ON srcn.oid = src.relnamespace
+JOIN pg_catalog.pg_attribute srca ON srca.attrelid = src.oid AND srca.attnum = con.conkey[1]
+JOIN pg_catalog.pg_class ref ON ref.oid = con.confrelid
+JOIN pg_catalog.pg_attribute refa ON refa.attrelid = ref.oid AND refa.attnum = con.confkey[1]
+WHERE con.contype = 'f'
+  AND srcn.nspname = 'public'
+  AND src.relname IN ('product_categories', 'product_category_assignments')
+ORDER BY src.relname, srca.attname;
+
+-- B.4 Verify table privilege matrix (PUBLIC must have 0 rows, anon SELECT only on category tables, none on state table)
 SELECT
   c.relname AS table_name,
   COALESCE(r.rolname, 'PUBLIC') AS grantee,
@@ -139,7 +166,7 @@ JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
 CROSS JOIN LATERAL pg_catalog.aclexplode(COALESCE(c.relacl, pg_catalog.acldefault('r', c.relowner))) x
 LEFT JOIN pg_catalog.pg_roles r ON r.oid = x.grantee
 WHERE n.nspname = 'public'
-  AND c.relname IN ('product_categories', 'product_category_assignments')
+  AND c.relname IN ('product_categories', 'product_category_assignments', 'product_category_migration_state')
 ORDER BY c.relname, grantee, x.privilege_type;
 
 -- B.5 Verify SECURITY DEFINER functions, pinned search_path, and EXECUTE ACLs
@@ -163,6 +190,11 @@ WHERE n.nspname = 'public'
     'can_public_view_product_category_assignment'
   )
 ORDER BY p.proname, grantee;
+
+-- B.6 Verify one-time legacy backfill marker recorded
+SELECT backfill_key, applied_at, categories_created, assignments_created
+FROM public.product_category_migration_state
+ORDER BY applied_at;
 
 
 -- ==============================================================================
@@ -248,29 +280,35 @@ DECLARE
   v_store_b          UUID := gen_random_uuid();
   v_site_a1          UUID := gen_random_uuid(); -- live, paid, active, valid grace
   v_site_a2          UUID := gen_random_uuid(); -- second live website in Store A
-  v_site_a_expired   UUID := gen_random_uuid(); -- live, paid, active, expired grace
-  v_site_a_unpaid    UUID := gen_random_uuid(); -- live, pending payment, active, valid grace
-  v_site_a_notlive   UUID := gen_random_uuid(); -- ready (not live), paid, active, valid grace
-  v_site_b_private   UUID := gen_random_uuid(); -- Store B deploying, pending, suspended, expired
+  v_site_a_expired    UUID := gen_random_uuid(); -- live, paid, active, expired period & grace
+  v_site_a_grace      UUID := gen_random_uuid(); -- live, paid, grace_period, future grace_period_end (MUST BE HIDDEN)
+  v_site_a_period_exp UUID := gen_random_uuid(); -- live, paid, active, expired current_period_end, future grace (MUST BE HIDDEN)
+  v_site_a_unpaid     UUID := gen_random_uuid(); -- live, pending payment, active, valid period
+  v_site_a_notlive    UUID := gen_random_uuid(); -- ready (not live), paid, active, valid period
+  v_site_b_private    UUID := gen_random_uuid(); -- Store B deploying, pending, suspended, expired
 
-  v_cat_a_store      UUID := gen_random_uuid(); -- Store A store-level (website_id NULL)
-  v_cat_a_site1      UUID := gen_random_uuid(); -- Store A site A1
-  v_cat_a_inactive   UUID := gen_random_uuid(); -- Store A inactive
-  v_cat_a_expired    UUID := gen_random_uuid(); -- Store A expired site
-  v_cat_a_unpaid     UUID := gen_random_uuid(); -- Store A unpaid site
-  v_cat_a_notlive    UUID := gen_random_uuid(); -- Store A non-live site
-  v_cat_b_private    UUID := gen_random_uuid(); -- Store B private/unpublished category
-  v_cat_b_store      UUID := gen_random_uuid(); -- Store B store-level category (unexposed because B has no live site)
+  v_cat_a_store       UUID := gen_random_uuid(); -- Store A store-level (website_id NULL)
+  v_cat_a_site1       UUID := gen_random_uuid(); -- Store A site A1
+  v_cat_a_inactive    UUID := gen_random_uuid(); -- Store A inactive
+  v_cat_a_expired     UUID := gen_random_uuid(); -- Store A expired site
+  v_cat_a_grace       UUID := gen_random_uuid(); -- Store A grace_period site
+  v_cat_a_period_exp  UUID := gen_random_uuid(); -- Store A period-expired site
+  v_cat_a_unpaid      UUID := gen_random_uuid(); -- Store A unpaid site
+  v_cat_a_notlive     UUID := gen_random_uuid(); -- Store A non-live site
+  v_cat_b_private     UUID := gen_random_uuid(); -- Store B private/unpublished category
+  v_cat_b_store       UUID := gen_random_uuid(); -- Store B store-level category (unexposed because B has no live site)
 
-  v_prod_a_null_site UUID := gen_random_uuid(); -- Store A active product with website_id NULL
-  v_prod_a_site1     UUID := gen_random_uuid(); -- Store A active product on site A1
-  v_prod_a_site2     UUID := gen_random_uuid(); -- Store A active product on site A2
-  v_prod_a_hidden    UUID := gen_random_uuid(); -- Store A active product with is_visible = FALSE (when col exists)
-  v_prod_a_draft     UUID := gen_random_uuid(); -- Store A draft product on site A1
-  v_prod_a_expired   UUID := gen_random_uuid(); -- Store A active product on expired site
-  v_prod_a_unpaid    UUID := gen_random_uuid(); -- Store A active product on unpaid site
-  v_prod_a_notlive   UUID := gen_random_uuid(); -- Store A active product on non-live site
-  v_prod_b_private   UUID := gen_random_uuid(); -- Store B active product on private site
+  v_prod_a_null_site  UUID := gen_random_uuid(); -- Store A active product with website_id NULL
+  v_prod_a_site1      UUID := gen_random_uuid(); -- Store A active product on site A1
+  v_prod_a_site2      UUID := gen_random_uuid(); -- Store A active product on site A2
+  v_prod_a_hidden     UUID := gen_random_uuid(); -- Store A active product with is_visible = FALSE (when col exists)
+  v_prod_a_draft      UUID := gen_random_uuid(); -- Store A draft product on site A1
+  v_prod_a_expired    UUID := gen_random_uuid(); -- Store A active product on expired site
+  v_prod_a_grace      UUID := gen_random_uuid(); -- Store A active product on grace_period site
+  v_prod_a_period_exp UUID := gen_random_uuid(); -- Store A active product on period-expired site
+  v_prod_a_unpaid     UUID := gen_random_uuid(); -- Store A active product on unpaid site
+  v_prod_a_notlive    UUID := gen_random_uuid(); -- Store A active product on non-live site
+  v_prod_b_private    UUID := gen_random_uuid(); -- Store B active product on private site
 
   v_assign_b_id      UUID := gen_random_uuid();
   v_assign_a_site1   UUID;
@@ -323,6 +361,18 @@ BEGIN
       NOW() - INTERVAL '6 days', NOW() - INTERVAL '1 day'
     ),
     (
+      v_site_a_grace, v_owner_a, v_store_a, 'Site A Grace', 'ecommerce',
+      'p2ag-' || left(v_site_a_grace::text, 8), 'p2ag-' || left(v_site_a_grace::text, 8) || '.goamaas.test',
+      'tpl-1', 'Modern', 'grace_period', 'paid', 'live',
+      NOW() - INTERVAL '1 day', NOW() + INTERVAL '4 days'
+    ),
+    (
+      v_site_a_period_exp, v_owner_a, v_store_a, 'Site A PeriodExp', 'ecommerce',
+      'p2ap-' || left(v_site_a_period_exp::text, 8), 'p2ap-' || left(v_site_a_period_exp::text, 8) || '.goamaas.test',
+      'tpl-1', 'Modern', 'active', 'paid', 'live',
+      NOW() - INTERVAL '1 hour', NOW() + INTERVAL '4 days'
+    ),
+    (
       v_site_a_unpaid, v_owner_a, v_store_a, 'Site A Unpaid', 'ecommerce',
       'p2au-' || left(v_site_a_unpaid::text, 8), 'p2au-' || left(v_site_a_unpaid::text, 8) || '.goamaas.test',
       'tpl-1', 'Modern', 'active', 'pending', 'live',
@@ -348,7 +398,9 @@ BEGIN
     (v_prod_a_site2,     v_store_a, v_site_a2,        'Store A Site2 Prod',   'P2-A2', 'Electronics', 200, 10, 'active'),
     (v_prod_a_hidden,    v_store_a, v_site_a1,        'Store A Hidden Prod',  'P2-AH', 'Electronics', 210, 10, 'active'),
     (v_prod_a_draft,     v_store_a, v_site_a1,        'Store A Draft Prod',   'P2-AD', 'Electronics', 250, 10, 'draft'),
-    (v_prod_a_expired,   v_store_a, v_site_a_expired, 'Store A Expired Prod', 'P2-AE', 'Electronics', 260, 10, 'active'),
+    (v_prod_a_expired,    v_store_a, v_site_a_expired,    'Store A Expired Prod',   'P2-AE', 'Electronics', 260, 10, 'active'),
+    (v_prod_a_grace,      v_store_a, v_site_a_grace,      'Store A Grace Prod',     'P2-AG', 'Electronics', 262, 10, 'active'),
+    (v_prod_a_period_exp, v_store_a, v_site_a_period_exp, 'Store A PeriodExp Prod', 'P2-AP', 'Electronics', 264, 10, 'active'),
     (v_prod_a_unpaid,    v_store_a, v_site_a_unpaid,  'Store A Unpaid Prod',  'P2-AU', 'Electronics', 270, 10, 'active'),
     (v_prod_a_notlive,   v_store_a, v_site_a_notlive, 'Store A Ready Prod',   'P2-AR', 'Electronics', 280, 10, 'active'),
     (v_prod_b_private,   v_store_b, v_site_b_private, 'Store B Private Prod', 'P2-B1', 'Fashion',     300, 10, 'active');
@@ -362,24 +414,29 @@ BEGIN
     (v_cat_a_store,    v_store_a, NULL,             'Store A Global Cat',   'store-a-global',   TRUE),
     (v_cat_a_site1,    v_store_a, v_site_a1,        'Store A Site1 Cat',    'store-a-site1',    TRUE),
     (v_cat_a_inactive, v_store_a, v_site_a1,        'Store A Hidden Cat',   'store-a-hidden',   FALSE),
-    (v_cat_a_expired,  v_store_a, v_site_a_expired, 'Store A Expired Cat',  'store-a-expired',  TRUE),
-    (v_cat_a_unpaid,   v_store_a, v_site_a_unpaid,  'Store A Unpaid Cat',   'store-a-unpaid',   TRUE),
-    (v_cat_a_notlive,  v_store_a, v_site_a_notlive, 'Store A Ready Cat',    'store-a-ready',    TRUE),
-    (v_cat_b_private,  v_store_b, v_site_b_private, 'Store B Private Cat',  'store-b-private',  TRUE),
-    (v_cat_b_store,    v_store_b, NULL,             'Store B Global Cat',   'store-b-global',   TRUE);
+    (v_cat_a_expired,    v_store_a, v_site_a_expired,    'Store A Expired Cat',   'store-a-expired',   TRUE),
+    (v_cat_a_grace,      v_store_a, v_site_a_grace,      'Store A Grace Cat',     'store-a-grace',     TRUE),
+    (v_cat_a_period_exp, v_store_a, v_site_a_period_exp, 'Store A PeriodExp Cat', 'store-a-periodexp', TRUE),
+    (v_cat_a_unpaid,     v_store_a, v_site_a_unpaid,     'Store A Unpaid Cat',    'store-a-unpaid',    TRUE),
+    (v_cat_a_notlive,    v_store_a, v_site_a_notlive,    'Store A Ready Cat',     'store-a-ready',     TRUE),
+    (v_cat_b_private,    v_store_b, v_site_b_private,    'Store B Private Cat',   'store-b-private',   TRUE),
+    (v_cat_b_store,      v_store_b, NULL,                'Store B Global Cat',    'store-b-global',    TRUE);
 
   INSERT INTO public.product_category_assignments (id, store_id, website_id, product_id, category_id)
   VALUES
-    (gen_random_uuid(), v_store_a, NULL,             v_prod_a_null_site, v_cat_a_store),
-    (gen_random_uuid(), v_store_a, v_site_a1,        v_prod_a_site1,     v_cat_a_store),
-    (gen_random_uuid(), v_store_a, v_site_a1,        v_prod_a_site1,     v_cat_a_site1),
-    (gen_random_uuid(), v_store_a, v_site_a1,        v_prod_a_site1,     v_cat_a_inactive),
-    (gen_random_uuid(), v_store_a, v_site_a1,        v_prod_a_hidden,    v_cat_a_site1),
-    (gen_random_uuid(), v_store_a, v_site_a1,        v_prod_a_draft,     v_cat_a_store),
-    (gen_random_uuid(), v_store_a, v_site_a_expired, v_prod_a_expired,   v_cat_a_expired),
-    (gen_random_uuid(), v_store_a, v_site_a_unpaid,  v_prod_a_unpaid,    v_cat_a_unpaid),
-    (gen_random_uuid(), v_store_a, v_site_a_notlive, v_prod_a_notlive,   v_cat_a_notlive),
-    (v_assign_b_id,     v_store_b, v_site_b_private, v_prod_b_private,   v_cat_b_private);
+    (gen_random_uuid(), v_store_a, NULL,                v_prod_a_null_site,  v_cat_a_store),
+    (gen_random_uuid(), v_store_a, v_site_a1,           v_prod_a_site1,      v_cat_a_store),
+    (gen_random_uuid(), v_store_a, v_site_a2,           v_prod_a_site2,      v_cat_a_store),
+    (gen_random_uuid(), v_store_a, v_site_a1,           v_prod_a_site1,      v_cat_a_site1),
+    (gen_random_uuid(), v_store_a, v_site_a1,           v_prod_a_site1,      v_cat_a_inactive),
+    (gen_random_uuid(), v_store_a, v_site_a1,           v_prod_a_hidden,     v_cat_a_site1),
+    (gen_random_uuid(), v_store_a, v_site_a1,           v_prod_a_draft,      v_cat_a_store),
+    (gen_random_uuid(), v_store_a, v_site_a_expired,    v_prod_a_expired,    v_cat_a_expired),
+    (gen_random_uuid(), v_store_a, v_site_a_grace,      v_prod_a_grace,      v_cat_a_grace),
+    (gen_random_uuid(), v_store_a, v_site_a_period_exp, v_prod_a_period_exp, v_cat_a_period_exp),
+    (gen_random_uuid(), v_store_a, v_site_a_unpaid,     v_prod_a_unpaid,     v_cat_a_unpaid),
+    (gen_random_uuid(), v_store_a, v_site_a_notlive,    v_prod_a_notlive,    v_cat_a_notlive),
+    (v_assign_b_id,     v_store_b, v_site_b_private,    v_prod_b_private,    v_cat_b_private);
 
   SELECT id INTO v_assign_a_site1
   FROM public.product_category_assignments
@@ -516,6 +573,21 @@ BEGIN
     RAISE EXCEPTION 'FAIL TEST 4d: Assignment with site1 website_id was allowed for a NULL-website product.';
   END IF;
 
+  -- 4e: Narrowing a store-level category with incompatible assigned products MUST fail
+  v_caught := FALSE;
+  BEGIN
+    UPDATE public.product_categories SET website_id = v_site_a1 WHERE id = v_cat_a_store;
+  EXCEPTION WHEN OTHERS THEN
+    v_caught := TRUE;
+  END;
+  IF NOT v_caught THEN
+    RAISE EXCEPTION 'FAIL TEST 4e: Narrowing store-level category to site1 while assigned to NULL/site2 products succeeded.';
+  END IF;
+
+  -- 4f: Widening a website-specific category to NULL (and narrowing back when all assigned match) succeeds
+  UPDATE public.product_categories SET website_id = NULL WHERE id = v_cat_a_site1;
+  UPDATE public.product_categories SET website_id = v_site_a1 WHERE id = v_cat_a_site1;
+
   -- --------------------------------------------------------------------------
   -- TEST 5: Cross-tenant UPDATE and DELETE denial on BOTH tables
   -- --------------------------------------------------------------------------
@@ -614,7 +686,8 @@ BEGIN
   FROM public.product_categories
   WHERE id IN (
     v_cat_a_store, v_cat_a_site1, v_cat_a_inactive,
-    v_cat_a_expired, v_cat_a_unpaid, v_cat_a_notlive,
+    v_cat_a_expired, v_cat_a_grace, v_cat_a_period_exp,
+    v_cat_a_unpaid, v_cat_a_notlive,
     v_cat_b_private, v_cat_b_store
   );
   IF v_count <> 2 THEN
@@ -622,12 +695,20 @@ BEGIN
   END IF;
 
   -- 8b: anon sees ONLY active visible products in active live/paid/unexpired categories
-  v_expected_anon := CASE WHEN v_has_is_visible THEN 3 ELSE 4 END;
+  --     (null_site->store, site1->store, site2->store, site1->site1 = 4 when is_visible exists, else 5)
+  v_expected_anon := CASE WHEN v_has_is_visible THEN 4 ELSE 5 END;
   SELECT count(*) INTO v_count
   FROM public.product_category_assignments
   WHERE store_id IN (v_store_a, v_store_b);
   IF v_count <> v_expected_anon THEN
     RAISE EXCEPTION 'FAIL TEST 8b: Expected anon to see exactly % active public assignments, saw %.', v_expected_anon, v_count;
+  END IF;
+
+  SELECT count(*) INTO v_count
+  FROM public.product_category_assignments
+  WHERE product_id IN (v_prod_a_grace, v_prod_a_period_exp);
+  IF v_count <> 0 THEN
+    RAISE EXCEPTION 'FAIL TEST 8b-grace: anon saw % assignment(s) for grace_period or expired current_period_end site.', v_count;
   END IF;
 
   IF v_has_is_visible THEN
@@ -702,6 +783,17 @@ BEGIN
     RAISE EXCEPTION 'FAIL TEST 8c-6: anon DELETE on product_category_assignments succeeded.';
   END IF;
 
+  -- 8d: anon SELECT denied on internal migration state table
+  v_caught := FALSE;
+  BEGIN
+    PERFORM count(*) FROM public.product_category_migration_state;
+  EXCEPTION WHEN OTHERS THEN
+    v_caught := TRUE;
+  END;
+  IF NOT v_caught THEN
+    RAISE EXCEPTION 'FAIL TEST 8d: anon SELECT on product_category_migration_state succeeded.';
+  END IF;
+
   -- --------------------------------------------------------------------------
   -- TEST 9: Website deletion cascade safety (ON DELETE CASCADE prevents widening)
   -- --------------------------------------------------------------------------
@@ -742,6 +834,23 @@ BEGIN
   IF v_count <> 1 THEN
     RAISE EXCEPTION 'FAIL TEST 9d: Store-level NULL-website assignment was unexpectedly deleted.';
   END IF;
+
+  -- --------------------------------------------------------------------------
+  -- TEST 10: Product website reassignment updates surviving store-level assignment
+  -- --------------------------------------------------------------------------
+  UPDATE public.products SET website_id = v_site_a2 WHERE id = v_prod_a_null_site;
+  UPDATE public.product_category_assignments
+  SET website_id = v_site_a2
+  WHERE product_id = v_prod_a_null_site AND category_id = v_cat_a_store;
+
+  SET LOCAL ROLE anon;
+  SELECT count(*) INTO v_count
+  FROM public.product_category_assignments
+  WHERE product_id = v_prod_a_null_site AND category_id = v_cat_a_store AND website_id = v_site_a2;
+  IF v_count <> 1 THEN
+    RAISE EXCEPTION 'FAIL TEST 10: Reassigned product store-level assignment not visible on site A2.';
+  END IF;
+  SET LOCAL ROLE NONE;
 
   RAISE NOTICE 'ALL PHASE 2.2 TENANT-ISOLATION & WEBSITE-SCOPE TESTS PASSED (ROLLING BACK).';
 END $_neg_tests_$;

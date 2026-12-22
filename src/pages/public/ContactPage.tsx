@@ -9,7 +9,7 @@ const OFFICIAL_MAPS_URL =
   'https://www.google.com/maps/dir/?api=1&destination=Fulbarigate,+KUET-9203,+Khulna,+Bangladesh';
 
 export const ContactPage: React.FC = () => {
-  const { showToast } = useApp();
+  const { showToast, isAuthenticated, user, isCustomerSessionOnly, createSupportTicket } = useApp();
   const { t } = useLanguage();
   const cp = t.contactPage;
 
@@ -19,14 +19,26 @@ export const ContactPage: React.FC = () => {
   });
 
   const [formData, setFormData] = useState({
-    name: '',
-    email: '',
+    name: user?.name || '',
+    email: user?.email || '',
     phone: '',
     subject: 'General Inquiry',
     message: '',
   });
-  const [submitted, setSubmitted] = useState(false);
+  const [submitted, setSubmitted] = useState<'ticket' | 'handoff' | null>(null);
   const [loading, setLoading] = useState(false);
+
+  const buildFormattedBody = () =>
+    [
+      `Name: ${formData.name.trim()}`,
+      `Email: ${formData.email.trim()}`,
+      formData.phone.trim() ? `Phone/WhatsApp: ${formData.phone.trim()}` : null,
+      `Topic: ${formData.subject}`,
+      '',
+      formData.message.trim(),
+    ]
+      .filter(Boolean)
+      .join('\n');
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -34,13 +46,28 @@ export const ContactPage: React.FC = () => {
       showToast(cp.toastRequired, 'error');
       return;
     }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(formData.email.trim())) {
+      showToast('Please enter a valid email address.', 'error');
+      return;
+    }
 
     setLoading(true);
-    setTimeout(() => {
+    try {
+      if (isAuthenticated && user?.id && !isCustomerSessionOnly) {
+        createSupportTicket(
+          `Contact Inquiry: ${formData.subject}`,
+          'General',
+          'medium',
+          buildFormattedBody()
+        );
+        setSubmitted('ticket');
+        showToast(cp.toastDelivered, 'success');
+      } else {
+        setSubmitted('handoff');
+      }
+    } finally {
       setLoading(false);
-      setSubmitted(true);
-      showToast(cp.toastDelivered, 'success');
-    }, 500);
+    }
   };
 
   return (
@@ -169,24 +196,46 @@ export const ContactPage: React.FC = () => {
             <Reveal className="lg:col-span-7" delay={0.08} y={18}>
               <div className="p-7 sm:p-9 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800">
                 {submitted ? (
-                  <div className="py-12 text-center space-y-4">
+                  <div className="py-10 text-center space-y-4">
                     <div className="w-12 h-12 rounded-2xl bg-emerald-50 dark:bg-emerald-950/70 border border-emerald-200 dark:border-emerald-900 text-emerald-600 dark:text-emerald-400 flex items-center justify-center mx-auto">
                       <CheckCircle2 className="w-6 h-6" />
                     </div>
                     <h3 className="text-xl font-bold text-slate-950 dark:text-white">
-                      {cp.receivedTitle}
+                      {submitted === 'ticket' ? cp.receivedTitle : 'Ready to Send via Direct Channel'}
                     </h3>
                     <p className="text-sm text-slate-600 dark:text-slate-300 max-w-md mx-auto leading-relaxed">
-                      {cp.receivedBody(formData.name, formData.email)}
+                      {submitted === 'ticket'
+                        ? cp.receivedBody(formData.name, formData.email)
+                        : 'Select WhatsApp or Email below to send your pre-filled inquiry directly to our support team — or sign in to submit an in-app support ticket.'}
                     </p>
+                    {submitted === 'handoff' && (
+                      <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+                        <a
+                          href={`https://wa.me/8801605012812?text=${encodeURIComponent(buildFormattedBody())}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="min-h-[44px] inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-semibold transition-colors"
+                        >
+                          <span>Send on WhatsApp</span>
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </a>
+                        <a
+                          href={`mailto:support@amaas.xyz?subject=${encodeURIComponent(`[GoAMAAS] ${formData.subject} — ${formData.name}`)}&body=${encodeURIComponent(buildFormattedBody())}`}
+                          className="min-h-[44px] inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-semibold transition-colors"
+                        >
+                          <span>Open Email Draft</span>
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </a>
+                      </div>
+                    )}
                     <div className="pt-2">
                       <button
                         type="button"
                         onClick={() => {
-                          setSubmitted(false);
+                          setSubmitted(null);
                           setFormData({
-                            name: '',
-                            email: '',
+                            name: user?.name || '',
+                            email: user?.email || '',
                             phone: '',
                             subject: 'General Inquiry',
                             message: '',

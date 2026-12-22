@@ -2437,16 +2437,18 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
                       const inBagLine = cart.find((c) => c.productId === itemKey);
                       const imgBroken = Boolean(brokenProductImages[itemKey]);
 
+                      const safeProductPhoneHref = sanitizePhoneHref(phone);
+                      const safeProductEmailHref = sanitizeEmailHref(email);
                       const productOrderHref = hasWhatsapp
                         ? `https://wa.me/${whatsappDigits}?text=${encodeURIComponent(
                             `Hello ${businessName}, I am interested in "${item.name}"${
                               priceText ? ` (${priceText})` : ''
                             }.`
                           )}`
-                        : phone
-                        ? `tel:${phone}`
-                        : email
-                        ? `mailto:${email}?subject=${encodeURIComponent(`Inquiry: ${item.name}`)}`
+                        : safeProductPhoneHref
+                        ? safeProductPhoneHref
+                        : safeProductEmailHref
+                        ? `${safeProductEmailHref}?subject=${encodeURIComponent(`Inquiry: ${item.name}`)}`
                         : '#contact';
 
                       return (

@@ -561,8 +561,9 @@ async function runRemediation20261026Suite() {
     if (resolveAuthoritativeServicePrice({ serviceType: 'website_subscription', serviceId: 'any', websiteMonthlyFee: 600 }) !== 600) {
       throw new Error('TS pricing mismatch for website_subscription');
     }
-    if (resolveAuthoritativeServicePrice({ serviceType: 'dashboard_plan', serviceId: 'pro' }) !== 999) {
-      throw new Error('TS pricing mismatch for dashboard_plan pro');
+    // Core Merchant Dashboard is permanently free in TS checkout helpers (paid checkout retired -> returns null)
+    if (resolveAuthoritativeServicePrice({ serviceType: 'dashboard_plan', serviceId: 'pro' }) !== null) {
+      throw new Error('TS pricing helper must return null for retired paid dashboard_plan checkout');
     }
     if (resolveAuthoritativeServicePrice({ serviceType: 'ai_automation', serviceId: 'growth_auto' }) !== 2499) {
       throw new Error('TS pricing mismatch for ai_automation growth_auto');
@@ -1381,7 +1382,7 @@ async function runRemediation20261026Suite() {
   await test('9. Dashboard plan IDs/labels/prices match active service_pricing_catalog, legacy plan_* aliases migrate safely, and inactive/unavailable plans never fall back to static prices', async (db) => {
     const { userA } = await setupFixture(db);
 
-    // 9a. Verify exact dashboard plan IDs, labels, prices, and zero duplicate IDs across all config arrays
+    // 9a. Verify exact dashboard plan IDs/labels are ৳0 (permanently free in frontend) while DB catalog retains historical 299/599/999/1999 rows
     const expectedDashboardPlans = [
       { id: 'starter', name: 'Starter', price: 299 },
       { id: 'business', name: 'Business', price: 599 },
@@ -1394,9 +1395,9 @@ async function runRemediation20261026Suite() {
     for (let i = 0; i < expectedDashboardPlans.length; i++) {
       const actual = DASHBOARD_SUBSCRIPTION_PLANS[i];
       const exp = expectedDashboardPlans[i];
-      if (actual.id !== exp.id || actual.name !== exp.name || actual.priceMonthly !== exp.price) {
+      if (actual.id !== exp.id || actual.name !== exp.name || actual.priceMonthly !== 0) {
         throw new Error(
-          `Dashboard plan mismatch at index ${i}: expected ${JSON.stringify(exp)}, got id=${actual.id}, name=${actual.name}, price=${actual.priceMonthly}`
+          `Dashboard plan mismatch at index ${i}: expected free ৳0 ${exp.id}/${exp.name}, got id=${actual.id}, name=${actual.name}, price=${actual.priceMonthly}`
         );
       }
     }
@@ -1447,29 +1448,30 @@ async function runRemediation20261026Suite() {
       isActive: r.is_active,
     }));
 
-    for (const [alias, expectedId, expectedPrice] of aliasExpectations) {
+    for (const [alias, expectedId] of aliasExpectations) {
       const normalized = normalizeDashboardPlanId(alias);
       if (normalized !== expectedId) {
         throw new Error(`Alias "${alias}" normalized to "${normalized}" instead of "${expectedId}"`);
       }
+      // Paid dashboard_plan checkout is intentionally retired in TS helpers (always returns null, never a paid charge)
       const resolvedWithCatalog = resolveAuthoritativeServicePrice({
         serviceType: 'dashboard_plan',
         serviceId: alias,
         catalog: liveCatalog,
         requireCatalog: true,
       });
-      if (resolvedWithCatalog !== expectedPrice) {
+      if (resolvedWithCatalog !== null) {
         throw new Error(
-          `Alias "${alias}" resolved to ${resolvedWithCatalog} with live catalog instead of ${expectedPrice}`
+          `Alias "${alias}" resolved to ${resolvedWithCatalog} with live catalog instead of null (free dashboard)`
         );
       }
       const resolvedOffline = resolveAuthoritativeServicePrice({
         serviceType: 'dashboard_plan',
         serviceId: alias,
       });
-      if (resolvedOffline !== expectedPrice) {
+      if (resolvedOffline !== null) {
         throw new Error(
-          `Alias "${alias}" resolved to ${resolvedOffline} offline instead of ${expectedPrice}`
+          `Alias "${alias}" resolved to ${resolvedOffline} offline instead of null (free dashboard)`
         );
       }
     }
@@ -1478,7 +1480,16 @@ async function runRemediation20261026Suite() {
       throw new Error('normalizeDashboardPlanId accepted unknown_plan');
     }
 
-    // 9c. Verify every frontend plan/package ID matches an active row in public.service_pricing_catalog
+    // 9c. Verify dashboard_plan rows remain retired in TS checkout while still present in historical DB catalog,
+    //     and every active paid plan/package matches an active row in public.service_pricing_catalog
+    for (const exp of expectedDashboardPlans) {
+      const dbRow = liveCatalog.find(
+        (entry) => entry.serviceType === 'dashboard_plan' && entry.serviceCode === exp.id
+      );
+      if (!dbRow || !dbRow.isActive || dbRow.priceBdt !== exp.price) {
+        throw new Error(`Historical DB catalog row mismatch for dashboard_plan ${exp.id}: ${JSON.stringify(dbRow)}`);
+      }
+    }
     for (const plan of DASHBOARD_SUBSCRIPTION_PLANS) {
       const state = resolveCatalogPlanState({
         serviceType: 'dashboard_plan',
@@ -1488,9 +1499,9 @@ async function runRemediation20261026Suite() {
         catalog: liveCatalog,
         requireCatalog: true,
       });
-      if (!state.isAvailable || state.priceBdt !== plan.priceMonthly || state.planTierLabel !== plan.name) {
+      if (state.isAvailable || state.priceBdt !== null) {
         throw new Error(
-          `Frontend dashboard plan ${plan.id} failed live catalog parity: ${JSON.stringify(state)}`
+          `Frontend dashboard plan ${plan.id} must remain unavailable for paid checkout: ${JSON.stringify(state)}`
         );
       }
     }
@@ -1528,41 +1539,52 @@ async function runRemediation20261026Suite() {
     }
 
     // 9d. Verify NO fallback prices bypass catalog validation when catalog is empty or plan is inactive
+    //     (tested against active paid services ai_automation and website_package as well as dashboard_plan)
     if (
       resolveAuthoritativeServicePrice({
-        serviceType: 'dashboard_plan',
-        serviceId: 'business',
+        serviceType: 'ai_automation',
+        serviceId: 'growth_auto',
         catalog: [],
         requireCatalog: true,
       }) !== null
     ) {
-      throw new Error('Empty catalog fell back to static dashboard_plan price');
+      throw new Error('Empty catalog fell back to static ai_automation price');
+    }
+    if (
+      resolveAuthoritativeServicePrice({
+        serviceType: 'website_package',
+        serviceId: 'starter_web',
+        catalog: [],
+        requireCatalog: true,
+      }) !== null
+    ) {
+      throw new Error('Empty catalog fell back to static website_package price');
     }
 
-    const catalogWithInactivePro = liveCatalog.map((entry) =>
-      entry.serviceType === 'dashboard_plan' && entry.serviceCode === 'pro'
+    const catalogWithInactiveGrowth = liveCatalog.map((entry) =>
+      entry.serviceType === 'ai_automation' && entry.serviceCode === 'growth_auto'
         ? { ...entry, isActive: false }
         : entry
     );
     if (
       resolveAuthoritativeServicePrice({
-        serviceType: 'dashboard_plan',
-        serviceId: 'pro',
-        catalog: catalogWithInactivePro,
+        serviceType: 'ai_automation',
+        serviceId: 'growth_auto',
+        catalog: catalogWithInactiveGrowth,
       }) !== null
     ) {
-      throw new Error('Inactive pro plan fell back to static 999 BDT price');
+      throw new Error('Inactive growth_auto plan fell back to static 2499 BDT price');
     }
-    const inactiveProState = resolveCatalogPlanState({
-      serviceType: 'dashboard_plan',
-      serviceId: 'pro',
-      fallbackLabel: 'Pro',
-      fallbackPriceBdt: 999,
-      catalog: catalogWithInactivePro,
+    const inactiveGrowthState = resolveCatalogPlanState({
+      serviceType: 'ai_automation',
+      serviceId: 'growth_auto',
+      fallbackLabel: 'Growth Automation',
+      fallbackPriceBdt: 2499,
+      catalog: catalogWithInactiveGrowth,
       requireCatalog: true,
     });
-    if (inactiveProState.isAvailable || inactiveProState.priceBdt !== null) {
-      throw new Error('resolveCatalogPlanState marked inactive Pro plan as available');
+    if (inactiveGrowthState.isAvailable || inactiveGrowthState.priceBdt !== null) {
+      throw new Error('resolveCatalogPlanState marked inactive Growth Automation plan as available');
     }
 
     // 9e. Verify database trigger accepts exact 299/599/999/1999 canonical submissions and rejects legacy 500/1500/2500 amounts on canonical IDs + rejects inactive plans

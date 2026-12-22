@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import {
   Wallet,
   Truck,
@@ -52,6 +52,7 @@ function getProviderIcon(provider: MerchantPaymentProvider) {
 }
 
 export const PaymentDeliverySettingsPage: React.FC = () => {
+  const navigate = useNavigate();
   const {
     subscribedWebsites,
     activeStoreId,
@@ -482,7 +483,7 @@ export const PaymentDeliverySettingsPage: React.FC = () => {
             primaryAction={{
               label: 'Manage My Website',
               onClick: () => {
-                window.location.href = '/dashboard/subscribed-website';
+                navigate('/dashboard/subscribed-website');
               },
             }}
           />

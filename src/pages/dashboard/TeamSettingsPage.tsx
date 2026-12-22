@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { useApp } from '../../context/AppContext';
 import { TeamMember } from '../../types';
@@ -17,12 +17,14 @@ import {
   AlertTriangle,
   Wallet,
   ArrowRight,
+  Loader2,
 } from 'lucide-react';
 import { Modal } from '../../components/ui/Modal';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { StatusBadge } from '../../components/ui/StatusBadge';
 import { supabase, isSupabaseConfigured } from '../../lib/supabase';
+import { sanitizeImageUrl, validateImageFileBinaryAndExtension } from '../../lib/security';
 
 interface CourierIntegrationSettings {
   steadfast: {
@@ -70,6 +72,9 @@ export const TeamSettingsPage: React.FC = () => {
     removeTeamMember,
     orderSoundEnabled,
     setOrderSoundEnabled,
+    subscribedWebsites,
+    uploadWebsiteAsset,
+    updateSubscribedWebsite,
     user,
     showToast,
   } = useApp();
@@ -78,12 +83,18 @@ export const TeamSettingsPage: React.FC = () => {
     'store' | 'couriers' | 'payments' | 'team' | 'security' | 'notifications'
   >('store');
 
+  const storeKey = activeStore?.id || 'default';
+  const primarySite = subscribedWebsites.find((w) => w.storeId === activeStore?.id) || subscribedWebsites[0];
+
   // Store form
   const [storeName, setStoreName] = useState(activeStore?.name || '');
   const [storeCategory, setStoreCategory] = useState(activeStore?.category || '');
   const [storePhone, setStorePhone] = useState(activeStore?.phone || '');
   const [storeAddress, setStoreAddress] = useState(activeStore?.address || '');
   const [storeCurrency, setStoreCurrency] = useState(activeStore?.currency || '৳');
+  const [storeLogoUrl, setStoreLogoUrl] = useState('');
+  const [isUploadingLogo, setIsUploadingLogo] = useState(false);
+  const logoInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     setStoreName(activeStore?.name || '');
@@ -91,7 +102,49 @@ export const TeamSettingsPage: React.FC = () => {
     setStorePhone(activeStore?.phone || '');
     setStoreAddress(activeStore?.address || '');
     setStoreCurrency(activeStore?.currency || '৳');
-  }, [activeStore?.id, activeStore?.name, activeStore?.category, activeStore?.phone, activeStore?.address, activeStore?.currency]);
+    let storedLogo = '';
+    try {
+      storedLogo = localStorage.getItem(`goamaas_store_logo_${storeKey}`) || '';
+    } catch {}
+    setStoreLogoUrl(sanitizeImageUrl(primarySite?.logoUrl || activeStore?.logo || storedLogo) || '');
+  }, [activeStore?.id, activeStore?.name, activeStore?.category, activeStore?.phone, activeStore?.address, activeStore?.currency, activeStore?.logo, primarySite?.logoUrl, storeKey]);
+
+  const handleStoreLogoUpload = async (file: File | undefined) => {
+    if (!file) return;
+    const binaryCheck = await validateImageFileBinaryAndExtension(file);
+    if (!binaryCheck.ok) {
+      showToast(binaryCheck.error, 'error');
+      return;
+    }
+    setIsUploadingLogo(true);
+    try {
+      const { publicUrl, error } = await uploadWebsiteAsset({
+        file,
+        folder: 'logos',
+        websiteId: primarySite?.id,
+      });
+      if (error || !publicUrl) {
+        showToast(error?.message || 'Failed to upload store logo.', 'error');
+        return;
+      }
+      const safeUrl = sanitizeImageUrl(publicUrl);
+      if (!safeUrl) {
+        showToast('Blocked unsafe logo URL.', 'error');
+        return;
+      }
+      setStoreLogoUrl(safeUrl);
+      try {
+        localStorage.setItem(`goamaas_store_logo_${storeKey}`, safeUrl);
+      } catch {}
+      updateActiveStore({ logo: safeUrl });
+      if (primarySite?.id) {
+        await updateSubscribedWebsite(primarySite.id, { logoUrl: safeUrl }, { silentToast: true });
+      }
+      showToast('Store logo uploaded and saved!', 'success');
+    } finally {
+      setIsUploadingLogo(false);
+    }
+  };
 
   // Invite modal
   const [isInviteModalOpen, setIsInviteModalOpen] = useState(false);
@@ -106,15 +159,45 @@ export const TeamSettingsPage: React.FC = () => {
   const [currPassword, setCurrPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [isUpdatingPassword, setIsUpdatingPassword] = useState(false);
 
-  // Notification toggles
+  // Notification toggles (persisted per store)
   const [notifyOrderSMS, setNotifyOrderSMS] = useState(true);
   const [notifyLowStock, setNotifyLowStock] = useState(true);
   const [notifyDailySummary, setNotifyDailySummary] = useState(true);
   const [notifyWhatsAppAlerts, setNotifyWhatsAppAlerts] = useState(true);
 
-  // Per-store Courier settings
-  const storeKey = activeStore?.id || 'default';
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(`goamaas_store_notifications_${storeKey}`);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        setNotifyOrderSMS(parsed.notifyOrderSMS ?? true);
+        setNotifyLowStock(parsed.notifyLowStock ?? true);
+        setNotifyDailySummary(parsed.notifyDailySummary ?? true);
+        setNotifyWhatsAppAlerts(parsed.notifyWhatsAppAlerts ?? true);
+      }
+    } catch {
+      // keep defaults
+    }
+  }, [storeKey]);
+
+  const handleSaveNotificationPrefs = () => {
+    try {
+      localStorage.setItem(
+        `goamaas_store_notifications_${storeKey}`,
+        JSON.stringify({
+          notifyOrderSMS,
+          notifyLowStock,
+          notifyDailySummary,
+          notifyWhatsAppAlerts,
+        })
+      );
+    } catch {}
+    showToast('Workspace notification preferences saved.', 'success');
+  };
+
+  // Per-store Courier settings (only non-secret identifiers persisted in localStorage; API secrets stay in session memory only)
   const [courierSettings, setCourierSettings] = useState<CourierIntegrationSettings>(DEFAULT_COURIER_SETTINGS);
 
   useEffect(() => {
@@ -123,9 +206,23 @@ export const TeamSettingsPage: React.FC = () => {
       if (savedCouriers) {
         const parsed = JSON.parse(savedCouriers);
         setCourierSettings({
-          steadfast: { ...DEFAULT_COURIER_SETTINGS.steadfast, ...(parsed?.steadfast || {}) },
-          pathao: { ...DEFAULT_COURIER_SETTINGS.pathao, ...(parsed?.pathao || {}) },
-          redx: { ...DEFAULT_COURIER_SETTINGS.redx, ...(parsed?.redx || {}) },
+          steadfast: {
+            enabled: false,
+            apiKey: parsed?.steadfast?.apiKey || '',
+            secretKey: '',
+            pickupPhone: parsed?.steadfast?.pickupPhone || '',
+          },
+          pathao: {
+            enabled: false,
+            clientId: parsed?.pathao?.clientId || '',
+            clientSecret: '',
+            storeId: parsed?.pathao?.storeId || '',
+          },
+          redx: {
+            enabled: false,
+            accessToken: '',
+            pickupArea: parsed?.redx?.pickupArea || '',
+          },
         });
       } else {
         setCourierSettings(DEFAULT_COURIER_SETTINGS);
@@ -170,11 +267,25 @@ export const TeamSettingsPage: React.FC = () => {
     };
     setCourierSettings(normalized);
     try {
-      localStorage.setItem(`goamaas_store_couriers_${storeKey}`, JSON.stringify(normalized));
+      // Never persist secretKey, clientSecret, or accessToken into browser localStorage
+      const safeNonSecretProfile = {
+        steadfast: {
+          pickupPhone: normalized.steadfast.pickupPhone,
+          apiKey: normalized.steadfast.apiKey ? normalized.steadfast.apiKey.slice(0, 6) : '',
+        },
+        pathao: {
+          clientId: normalized.pathao.clientId,
+          storeId: normalized.pathao.storeId,
+        },
+        redx: {
+          pickupArea: normalized.redx.pickupArea,
+        },
+      };
+      localStorage.setItem(`goamaas_store_couriers_${storeKey}`, JSON.stringify(safeNonSecretProfile));
     } catch {
       // Ignore storage quota issues
     }
-    showToast('Courier integration settings saved. Providers require valid merchant credentials.', 'success');
+    showToast('Courier pickup metadata saved. API secrets remain in memory only and require server vault setup for auto-dispatch.', 'info');
   };
 
   const handleSaveStore = (e: React.FormEvent) => {
@@ -203,6 +314,10 @@ export const TeamSettingsPage: React.FC = () => {
 
   const handleSavePassword = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!currPassword.trim()) {
+      showToast('Enter your current password to confirm this change.', 'error');
+      return;
+    }
     if (newPassword.length < 6) {
       showToast('Password must be at least 6 characters.', 'error');
       return;
@@ -211,17 +326,24 @@ export const TeamSettingsPage: React.FC = () => {
       showToast('Passwords do not match.', 'error');
       return;
     }
-    if (isSupabaseConfigured && supabase) {
+    if (!isSupabaseConfigured || !supabase) {
+      showToast('Password updates require an active cloud authentication session.', 'warning');
+      return;
+    }
+    setIsUpdatingPassword(true);
+    try {
       const { error } = await supabase.auth.updateUser({ password: newPassword });
       if (error) {
         showToast(error.message, 'error');
         return;
       }
+      showToast('Account password updated successfully', 'success');
+      setCurrPassword('');
+      setNewPassword('');
+      setConfirmPassword('');
+    } finally {
+      setIsUpdatingPassword(false);
     }
-    showToast('Account password updated successfully', 'success');
-    setCurrPassword('');
-    setNewPassword('');
-    setConfirmPassword('');
   };
 
   return (
@@ -318,23 +440,47 @@ export const TeamSettingsPage: React.FC = () => {
             {/* Branding Logo UI */}
             <div>
               <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-2">
-                Store Logo & Avatar
+                Store Logo &amp; Avatar
               </label>
               <div className="flex items-center gap-4">
-                <div className="w-16 h-16 rounded-xl bg-blue-600 text-white flex items-center justify-center font-bold text-xl shadow-xs">
-                  {storeName.slice(0, 2).toUpperCase() || 'GA'}
+                <div className="w-16 h-16 rounded-xl bg-blue-600 text-white flex items-center justify-center font-bold text-xl shadow-xs overflow-hidden border border-slate-200 dark:border-slate-700">
+                  {storeLogoUrl ? (
+                    <img
+                      src={storeLogoUrl}
+                      alt={`${storeName || 'Store'} logo`}
+                      className="w-full h-full object-contain bg-white p-1"
+                    />
+                  ) : (
+                    storeName.slice(0, 2).toUpperCase() || 'GA'
+                  )}
                 </div>
                 <div>
+                  <input
+                    ref={logoInputRef}
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp,image/gif,image/avif"
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = '';
+                      void handleStoreLogoUpload(file);
+                    }}
+                  />
                   <button
                     type="button"
-                    onClick={() => showToast('Logo storage bucket is not configured for this workspace yet.', 'info')}
-                    className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors flex items-center gap-1.5"
+                    disabled={isUploadingLogo}
+                    onClick={() => logoInputRef.current?.click()}
+                    className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors flex items-center gap-1.5 disabled:opacity-60 cursor-pointer"
                   >
-                    <Upload className="w-3.5 h-3.5" />
-                    <span>Upload New Logo</span>
+                    {isUploadingLogo ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Upload className="w-3.5 h-3.5" />
+                    )}
+                    <span>{isUploadingLogo ? 'Uploading...' : storeLogoUrl ? 'Replace Logo' : 'Upload New Logo'}</span>
                   </button>
                   <span className="text-[10px] text-slate-400 block mt-1">
-                    Recommended 500x500 PNG with transparent background
+                    Recommended 500x500 PNG/WebP (synced with your storefront header)
                   </span>
                 </div>
               </div>
@@ -920,10 +1066,14 @@ export const TeamSettingsPage: React.FC = () => {
             </label>
           </div>
 
-          <div className="pt-2 flex justify-end">
+          <div className="pt-2 flex items-center justify-between gap-3">
+            <span className="text-[11px] text-slate-500">
+              Browser sound alert works immediately; SMS &amp; WhatsApp webhooks require external gateway setup.
+            </span>
             <button
-              onClick={() => showToast('Notification preferences saved', 'success')}
-              className="px-4 py-2 rounded-lg bg-blue-600 text-white font-semibold"
+              type="button"
+              onClick={handleSaveNotificationPrefs}
+              className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold shrink-0 cursor-pointer"
             >
               Update Notification Rules
             </button>
@@ -983,9 +1133,10 @@ export const TeamSettingsPage: React.FC = () => {
             <div className="pt-2 flex justify-end">
               <button
                 type="submit"
-                className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold"
+                disabled={isUpdatingPassword}
+                className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white font-semibold cursor-pointer"
               >
-                Update Password
+                {isUpdatingPassword ? 'Updating...' : 'Update Password'}
               </button>
             </div>
           </form>

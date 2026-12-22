@@ -440,8 +440,7 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
       sendJson(res, 503, {
         ok: false,
         code: 'SERVER_SERVICE_ROLE_KEY_REQUIRED',
-        error:
-          'Public inquiry persistence requires SUPABASE_SERVICE_ROLE_KEY to be configured in the server environment.',
+        error: 'Storefront inquiry submission is temporarily unavailable due to server configuration.',
       });
       return;
     }

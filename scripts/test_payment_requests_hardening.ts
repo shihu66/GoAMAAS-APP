@@ -803,6 +803,9 @@ async function runPaymentRequestsHardeningSuite() {
     } catch (err: any) {
       abortedWithMessage = err.message || String(err);
     }
+    // 20261024 wraps itself in a top-level BEGIN;...COMMIT;, so an expected preflight abort leaves
+    // the session in an aborted transaction block until ROLLBACK is issued.
+    await db.exec('ROLLBACK;').catch(() => {});
 
     if (!abortedWithMessage.includes('Duplicate active/approved transaction_id values detected')) {
       throw new Error(`Expected preflight abort message for duplicate transaction_id, got: ${abortedWithMessage}`);
@@ -1737,11 +1740,23 @@ PL/pgSQL function public.admin_approve_payment_request(uuid,text) line 121 at SQ
     } catch (err: any) {
       bankDupMsg = err.message || String(err);
     }
+    await db.exec('ROLLBACK;').catch(() => {});
     if (!bankDupMsg.includes('Duplicate active/approved bank_reference values detected')) {
       throw new Error(`Expected duplicate bank_reference preflight abort, got: ${bankDupMsg}`);
     }
 
-    // 13b. Verify staging dry-run pattern `BEGIN; <migration20261024>; ROLLBACK;` does NOT prematurely commit!
+    // 13b. Verify migration20261024 has at most a single outermost file-level BEGIN;/COMMIT; pair,
+    //      zero interior transaction-ending COMMIT;/ROLLBACK; statements, and rolls back cleanly.
+    const trimmed20261024 = migration20261024.trimEnd();
+    const dryRunBody = trimmed20261024
+      .replace(/^((?:\s|--[^\n]*\n)*)BEGIN;\s*/i, '$1')
+      .replace(/\s*COMMIT;\s*$/i, '\n');
+    const interiorTxMatches = dryRunBody.match(/^\s*(COMMIT|ROLLBACK);\s*$/gim) || [];
+    if (interiorTxMatches.length > 0) {
+      throw new Error(
+        `Historical 20261024 migration contains unexpected interior transaction control: ${interiorTxMatches.join(', ')}`
+      );
+    }
     const dryRunDb = new PGlite();
     await initSupabaseMockEnv(dryRunDb);
     await dryRunDb.exec(baseSchema);
@@ -1749,7 +1764,7 @@ PL/pgSQL function public.admin_approve_payment_request(uuid,text) line 121 at SQ
       DROP SCHEMA IF EXISTS amaas_internal CASCADE;
       CREATE POLICY legacy_dryrun_marker ON public.payment_requests FOR SELECT TO authenticated USING (true);
     `);
-    await dryRunDb.exec(`BEGIN;\n${migration20261024}\nROLLBACK;`);
+    await dryRunDb.exec(`BEGIN;\n${dryRunBody}\nROLLBACK;`);
     const markerStillThere = await dryRunDb.query(`
       SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'payment_requests' AND policyname = 'legacy_dryrun_marker';
     `);

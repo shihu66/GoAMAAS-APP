@@ -20,7 +20,6 @@ import {
   Trash2,
   CheckCircle2,
   Clock,
-  DollarSign,
   Package,
   ShieldCheck,
 } from 'lucide-react';
@@ -45,18 +44,21 @@ export const SpecializedWorkspaces: React.FC<WorkspaceModuleProps & { niche: str
 
   // Form states
   const [newEvent, setNewEvent] = useState({ title: '', category: 'Conference', eventDate: new Date().toISOString().slice(0, 10), location: 'Main Auditorium', ticketPrice: 50, capacity: 200, description: '' });
-  const [newDigi, setNewDigi] = useState({ title: '', category: 'E-Book / PDF', price: 19, downloadUrl: 'https://example.com/download/sample.pdf', fileSize: '14 MB' });
+  const [newDigi, setNewDigi] = useState({ title: '', category: 'E-Book / PDF', price: 19, downloadUrl: '', fileSize: '14 MB' });
   const [newShip, setNewShip] = useState({ trackingNumber: 'TRK-' + Math.floor(100000 + Math.random() * 900000), recipientName: '', destination: '', serviceType: 'Express Air', courierName: 'Global Logistics' });
   const [newCamp, setNewCamp] = useState({ title: '', category: 'Community Relief', targetAmount: 10000, description: '' });
   const [newPlan, setNewPlan] = useState({ name: 'Annual VIP Pass', durationMonths: 12, price: 499, features: ['Unlimited Facility Access', 'Personal Training', 'Locker Included'] });
 
   const persistWorkspace = async (updates: Partial<PublicBusinessWorkspaceConfig>) => {
     setSaving(true);
-    await onSaveWorkspace({
-      ...workspace,
-      ...updates,
-    });
-    setSaving(false);
+    try {
+      await onSaveWorkspace({
+        ...workspace,
+        ...updates,
+      });
+    } finally {
+      setSaving(false);
+    }
   };
 
   // --- EVENTS ---
@@ -104,15 +106,16 @@ export const SpecializedWorkspaces: React.FC<WorkspaceModuleProps & { niche: str
                   <div>
                     <h3 className="text-sm font-bold text-slate-900 dark:text-white">{ev.title}</h3>
                     <p className="text-xs text-blue-600 font-medium">{ev.category} • 📅 {ev.eventDate} @ {ev.location}</p>
-                    <p className="text-xs text-slate-500 mt-1">Ticket: ${ev.ticketPrice} • Capacity: {ev.registeredCount}/{ev.capacity} registered</p>
+                    <p className="text-xs text-slate-500 mt-1">Ticket: ৳{Number(ev.ticketPrice || 0).toLocaleString()} • Capacity: {ev.registeredCount}/{ev.capacity} registered</p>
                   </div>
                   <button
+                    type="button"
                     onClick={async () => {
                       const updated = events.filter((x) => x.id !== ev.id);
                       setEvents(updated);
                       await persistWorkspace({ events: updated });
                     }}
-                    className="p-2 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50"
+                    className="p-2 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
                   >
                     <Trash2 className="w-4 h-4" />
                   </button>
@@ -148,16 +151,18 @@ export const SpecializedWorkspaces: React.FC<WorkspaceModuleProps & { niche: str
               <div className="grid grid-cols-2 gap-2">
                 <input
                   type="number"
-                  placeholder="Price ($)"
+                  min={0}
+                  placeholder="Price (৳ BDT)"
                   value={newEvent.ticketPrice}
-                  onChange={(e) => setNewEvent({ ...newEvent, ticketPrice: Number(e.target.value) })}
+                  onChange={(e) => setNewEvent({ ...newEvent, ticketPrice: Math.max(0, Number(e.target.value) || 0) })}
                   className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white"
                 />
                 <input
                   type="number"
+                  min={1}
                   placeholder="Capacity"
                   value={newEvent.capacity}
-                  onChange={(e) => setNewEvent({ ...newEvent, capacity: Number(e.target.value) })}
+                  onChange={(e) => setNewEvent({ ...newEvent, capacity: Math.max(1, Number(e.target.value) || 1) })}
                   className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white"
                 />
               </div>
@@ -176,19 +181,21 @@ export const SpecializedWorkspaces: React.FC<WorkspaceModuleProps & { niche: str
     const handleAddDigi = async (e: React.FormEvent) => {
       e.preventDefault();
       if (!newDigi.title.trim()) return;
+      const trimmedUrl = newDigi.downloadUrl.trim();
+      if (!trimmedUrl || !/^https?:\/\//i.test(trimmedUrl)) return;
       const item: DigitalProductItem = {
         id: 'dig_' + Math.random().toString(36).substring(2, 9),
-        title: newDigi.title,
+        title: newDigi.title.trim(),
         category: newDigi.category,
-        price: Number(newDigi.price) || 0,
-        downloadUrl: newDigi.downloadUrl,
+        price: Math.max(0, Number(newDigi.price) || 0),
+        downloadUrl: trimmedUrl,
         fileSize: newDigi.fileSize,
         salesCount: 0,
         available: true,
       };
       const updated = [...digitalProducts, item];
       setDigitalProducts(updated);
-      setNewDigi({ title: '', category: 'E-Book / PDF', price: 19, downloadUrl: 'https://example.com/download/sample.pdf', fileSize: '14 MB' });
+      setNewDigi({ title: '', category: 'E-Book / PDF', price: 19, downloadUrl: '', fileSize: '14 MB' });
       await persistWorkspace({ digitalProducts: updated });
     };
 
@@ -214,15 +221,16 @@ export const SpecializedWorkspaces: React.FC<WorkspaceModuleProps & { niche: str
                   <div>
                     <h3 className="text-sm font-bold text-slate-900 dark:text-white">{dig.title}</h3>
                     <p className="text-xs text-blue-600 font-medium">{dig.category} • Size: {dig.fileSize || 'N/A'}</p>
-                    <p className="text-xs text-slate-500 mt-1">Price: ${dig.price} • Sales: {dig.salesCount}</p>
+                    <p className="text-xs text-slate-500 mt-1">Price: ৳{Number(dig.price || 0).toLocaleString()} • Sales: {dig.salesCount}</p>
                   </div>
                   <button
+                    type="button"
                     onClick={async () => {
                       const updated = digitalProducts.filter((x) => x.id !== dig.id);
                       setDigitalProducts(updated);
                       await persistWorkspace({ digitalProducts: updated });
                     }}
-                    className="p-2 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50"
+                    className="p-2 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
                   >
                     <Trash2 className="w-4 h-4" />
                   </button>
@@ -243,14 +251,16 @@ export const SpecializedWorkspaces: React.FC<WorkspaceModuleProps & { niche: str
               />
               <input
                 type="number"
-                placeholder="Price ($)"
+                min={0}
+                placeholder="Price (৳ BDT)"
                 value={newDigi.price}
-                onChange={(e) => setNewDigi({ ...newDigi, price: Number(e.target.value) })}
+                onChange={(e) => setNewDigi({ ...newDigi, price: Math.max(0, Number(e.target.value) || 0) })}
                 className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white"
               />
               <input
-                type="text"
-                placeholder="Secure Download URL"
+                type="url"
+                required
+                placeholder="https://cdn.yourstore.com/assets/guide.pdf"
                 value={newDigi.downloadUrl}
                 onChange={(e) => setNewDigi({ ...newDigi, downloadUrl: e.target.value })}
                 className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white"
@@ -269,12 +279,14 @@ export const SpecializedWorkspaces: React.FC<WorkspaceModuleProps & { niche: str
   if (niche === 'logistics') {
     const handleAddShipment = async (e: React.FormEvent) => {
       e.preventDefault();
-      if (!newShip.recipientName.trim()) return;
+      const trimmedRecipient = newShip.recipientName.trim();
+      const trimmedDestination = newShip.destination.trim();
+      if (!trimmedRecipient || !trimmedDestination) return;
       const item: LogisticsShipmentItem = {
         id: 'shp_' + Math.random().toString(36).substring(2, 9),
         trackingNumber: newShip.trackingNumber,
-        recipientName: newShip.recipientName,
-        destination: newShip.destination || 'New York, NY',
+        recipientName: trimmedRecipient,
+        destination: trimmedDestination,
         serviceType: newShip.serviceType,
         status: 'dispatched',
         courierName: newShip.courierName,
@@ -311,12 +323,13 @@ export const SpecializedWorkspaces: React.FC<WorkspaceModuleProps & { niche: str
                     <p className="text-xs text-slate-500 mt-1">Courier: {shp.courierName} • ETA: {shp.estimatedDelivery}</p>
                   </div>
                   <button
+                    type="button"
                     onClick={async () => {
                       const updated = shipments.filter((x) => x.id !== shp.id);
                       setShipments(updated);
                       await persistWorkspace({ shipments: updated });
                     }}
-                    className="p-2 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50"
+                    className="p-2 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
                   >
                     <Trash2 className="w-4 h-4" />
                   </button>
@@ -360,11 +373,11 @@ export const SpecializedWorkspaces: React.FC<WorkspaceModuleProps & { niche: str
       if (!newCamp.title.trim()) return;
       const item: NonProfitCampaignItem = {
         id: 'cmp_' + Math.random().toString(36).substring(2, 9),
-        title: newCamp.title,
+        title: newCamp.title.trim(),
         category: newCamp.category,
         targetAmount: Number(newCamp.targetAmount) || 5000,
-        raisedAmount: 1250,
-        donorCount: 18,
+        raisedAmount: 0,
+        donorCount: 0,
         description: newCamp.description,
         active: true,
       };
@@ -396,15 +409,16 @@ export const SpecializedWorkspaces: React.FC<WorkspaceModuleProps & { niche: str
                   <div>
                     <h3 className="text-sm font-bold text-slate-900 dark:text-white">{cmp.title}</h3>
                     <p className="text-xs text-blue-600 font-medium">{cmp.category}</p>
-                    <p className="text-xs text-slate-500 mt-1">Raised: ${cmp.raisedAmount} / ${cmp.targetAmount} ({cmp.donorCount} donors)</p>
+                    <p className="text-xs text-slate-500 mt-1">Raised: ৳{Number(cmp.raisedAmount || 0).toLocaleString()} / ৳{Number(cmp.targetAmount || 0).toLocaleString()} ({cmp.donorCount} donors)</p>
                   </div>
                   <button
+                    type="button"
                     onClick={async () => {
                       const updated = campaigns.filter((x) => x.id !== cmp.id);
                       setCampaigns(updated);
                       await persistWorkspace({ campaigns: updated });
                     }}
-                    className="p-2 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50"
+                    className="p-2 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
                   >
                     <Trash2 className="w-4 h-4" />
                   </button>
@@ -425,9 +439,10 @@ export const SpecializedWorkspaces: React.FC<WorkspaceModuleProps & { niche: str
               />
               <input
                 type="number"
-                placeholder="Target Amount ($)"
+                min={0}
+                placeholder="Target Amount (৳ BDT)"
                 value={newCamp.targetAmount}
-                onChange={(e) => setNewCamp({ ...newCamp, targetAmount: Number(e.target.value) })}
+                onChange={(e) => setNewCamp({ ...newCamp, targetAmount: Math.max(0, Number(e.target.value) || 0) })}
                 className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white"
               />
               <button type="submit" className="w-full py-2.5 rounded-xl bg-blue-600 text-white text-xs font-semibold shadow-sm hover:bg-blue-500">
@@ -447,9 +462,9 @@ export const SpecializedWorkspaces: React.FC<WorkspaceModuleProps & { niche: str
       if (!newPlan.name.trim()) return;
       const item: GymMembershipPlanItem = {
         id: 'pln_' + Math.random().toString(36).substring(2, 9),
-        name: newPlan.name,
-        durationMonths: Number(newPlan.durationMonths) || 1,
-        price: Number(newPlan.price) || 99,
+        name: newPlan.name.trim(),
+        durationMonths: Math.max(1, Number(newPlan.durationMonths) || 1),
+        price: Math.max(0, Number(newPlan.price) || 0),
         features: newPlan.features,
       };
       const updated = [...membershipPlans, item];
@@ -479,15 +494,16 @@ export const SpecializedWorkspaces: React.FC<WorkspaceModuleProps & { niche: str
                 <div key={pln.id} className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-between shadow-sm">
                   <div>
                     <h3 className="text-sm font-bold text-slate-900 dark:text-white">{pln.name}</h3>
-                    <p className="text-xs text-blue-600 font-medium">Duration: {pln.durationMonths} Months • Price: ${pln.price}</p>
+                    <p className="text-xs text-blue-600 font-medium">Duration: {pln.durationMonths} Months • Price: ৳{Number(pln.price || 0).toLocaleString()}</p>
                   </div>
                   <button
+                    type="button"
                     onClick={async () => {
                       const updated = membershipPlans.filter((x) => x.id !== pln.id);
                       setMembershipPlans(updated);
                       await persistWorkspace({ membershipPlans: updated });
                     }}
-                    className="p-2 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50"
+                    className="p-2 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
                   >
                     <Trash2 className="w-4 h-4" />
                   </button>
@@ -508,9 +524,10 @@ export const SpecializedWorkspaces: React.FC<WorkspaceModuleProps & { niche: str
               />
               <input
                 type="number"
-                placeholder="Price ($)"
+                min={0}
+                placeholder="Price (৳ BDT)"
                 value={newPlan.price}
-                onChange={(e) => setNewPlan({ ...newPlan, price: Number(e.target.value) })}
+                onChange={(e) => setNewPlan({ ...newPlan, price: Math.max(0, Number(e.target.value) || 0) })}
                 className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white"
               />
               <button type="submit" className="w-full py-2.5 rounded-xl bg-blue-600 text-white text-xs font-semibold shadow-sm hover:bg-blue-500">

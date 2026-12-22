@@ -154,7 +154,7 @@ export const MerchantOrderInvoice: React.FC<MerchantOrderInvoiceProps> = ({
   const itemsSubtotal =
     typeof order.subtotal === 'number' && Number.isFinite(order.subtotal) && order.subtotal >= 0
       ? order.subtotal
-      : order.items.reduce((sum, it) => sum + Number(it.price || 0) * Number(it.quantity || 1), 0);
+      : (order.items || []).reduce((sum, it) => sum + Number(it.price || 0) * Number(it.quantity || 1), 0);
   const deliveryFee = Math.max(0, Number(order.deliveryFee) || 0);
   const discount = Math.max(
     0,
@@ -201,7 +201,7 @@ export const MerchantOrderInvoice: React.FC<MerchantOrderInvoiceProps> = ({
 
   const handleDownloadOfflineHtml = () => {
     if (typeof window === 'undefined') return;
-    const rowsHtml = order.items
+    const rowsHtml = (order.items || [])
       .map(
         (it) => `
           <tr>
@@ -574,7 +574,7 @@ export const MerchantOrderInvoice: React.FC<MerchantOrderInvoiceProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {order.items.map((item, idx) => (
+                {(order.items || []).map((item, idx) => (
                   <tr key={`${item.productId}-${idx}`}>
                     <td className="p-3">
                       <div className="font-semibold text-slate-900">{item.name}</div>

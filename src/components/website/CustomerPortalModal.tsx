@@ -16,6 +16,7 @@ import {
 import { CustomerOrderTracker } from './CustomerOrderTracker';
 import { sanitizeImageUrl } from '../../lib/security';
 import {
+  AlertCircle,
   ArrowLeft,
   ArrowRight,
   CheckCircle2,
@@ -173,6 +174,8 @@ export const CustomerPortalModal: React.FC<CustomerPortalModalProps> = ({
   const [phoneInput, setPhoneInput] = useState('');
   const [isSavingProfile, setIsSavingProfile] = useState(false);
   const [profileMessage, setProfileMessage] = useState<string | null>(null);
+  const [profileMessageType, setProfileMessageType] = useState<'success' | 'error'>('success');
+  const [addressError, setAddressError] = useState<string | null>(null);
 
   const onProfileSyncedRef = useRef(onProfileSynced);
   onProfileSyncedRef.current = onProfileSynced;
@@ -412,18 +415,41 @@ export const CustomerPortalModal: React.FC<CustomerPortalModalProps> = ({
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!accessToken) return;
+    const trimmedName = fullNameInput.trim();
+    const trimmedPhone = phoneInput.trim();
+    if (trimmedName.length < 2) {
+      setProfileMessageType('error');
+      setProfileMessage(
+        lang === 'bn'
+          ? 'অন্তত ২ অক্ষরের সঠিক নাম লিখুন।'
+          : 'Please enter your full name (at least 2 characters).'
+      );
+      return;
+    }
+    if (trimmedPhone && trimmedPhone.replace(/\D/g, '').length < 10) {
+      setProfileMessageType('error');
+      setProfileMessage(
+        lang === 'bn'
+          ? 'অন্তত ১০ সংখ্যার সঠিক মোবাইল নম্বর লিখুন।'
+          : 'Please enter a valid phone number (at least 10 digits).'
+      );
+      return;
+    }
+
     setIsSavingProfile(true);
     setProfileMessage(null);
     try {
       const res = await updateCustomerProfileInPortal(subdomain, accessToken, {
-        fullName: fullNameInput.trim(),
-        phone: phoneInput.trim(),
+        fullName: trimmedName,
+        phone: trimmedPhone,
       });
       if (res.profile) {
         setProfile(res.profile);
         onProfileSynced?.(res.profile);
+        setProfileMessageType('success');
         setProfileMessage(t.savedToast);
       } else if (res.error) {
+        setProfileMessageType('error');
         setProfileMessage(res.error.message);
       }
     } finally {
@@ -434,13 +460,39 @@ export const CustomerPortalModal: React.FC<CustomerPortalModalProps> = ({
   const handleSaveNewAddress = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!accessToken) return;
+    const recipient = (addrRecipient.trim() || fullNameInput.trim() || user?.name || '').trim();
+    const phone = (addrPhone.trim() || phoneInput.trim()).trim();
+    const street = addrStreet.trim();
+    const city = addrCity.trim() || 'Dhaka';
+
+    if (recipient.length < 2) {
+      setAddressError(
+        lang === 'bn' ? 'প্রাপকের সঠিক নাম লিখুন।' : 'Please enter recipient full name.'
+      );
+      return;
+    }
+    if (phone.replace(/\D/g, '').length < 10) {
+      setAddressError(
+        lang === 'bn'
+          ? 'অন্তত ১০ সংখ্যার মোবাইল নম্বর লিখুন।'
+          : 'Please enter a valid phone number (at least 10 digits).'
+      );
+      return;
+    }
+    if (street.length < 5) {
+      setAddressError(
+        lang === 'bn' ? 'সম্পূর্ণ ডেলিভারি ঠিকানা লিখুন।' : 'Please enter a complete delivery address.'
+      );
+      return;
+    }
+
     const newAddr: CustomerSavedAddress = {
       id: `addr-${Date.now().toString(36)}`,
       label: addrLabel.trim() || 'Address',
-      recipientName: addrRecipient.trim() || fullNameInput.trim() || user?.name || '',
-      phone: addrPhone.trim() || phoneInput.trim(),
-      shippingAddress: addrStreet.trim(),
-      city: addrCity.trim() || 'Dhaka',
+      recipientName: recipient,
+      phone,
+      shippingAddress: street,
+      city,
       deliveryArea: addrArea.trim() || undefined,
       isDefault: addrDefault || (profile?.savedAddresses?.length || 0) === 0,
     };
@@ -451,6 +503,7 @@ export const CustomerPortalModal: React.FC<CustomerPortalModalProps> = ({
     ];
 
     setIsSavingProfile(true);
+    setAddressError(null);
     try {
       const res = await updateCustomerProfileInPortal(subdomain, accessToken, {
         savedAddresses: nextList,
@@ -462,6 +515,8 @@ export const CustomerPortalModal: React.FC<CustomerPortalModalProps> = ({
         setAddrStreet('');
         setAddrArea('');
         setAddrDefault(false);
+      } else if (res.error) {
+        setAddressError(res.error.message || 'Failed to save delivery address.');
       }
     } finally {
       setIsSavingProfile(false);
@@ -472,6 +527,7 @@ export const CustomerPortalModal: React.FC<CustomerPortalModalProps> = ({
     if (!accessToken || !profile) return;
     const nextList = profile.savedAddresses.filter((a) => a.id !== addrId);
     setIsSavingProfile(true);
+    setAddressError(null);
     try {
       const res = await updateCustomerProfileInPortal(subdomain, accessToken, {
         savedAddresses: nextList,
@@ -479,6 +535,8 @@ export const CustomerPortalModal: React.FC<CustomerPortalModalProps> = ({
       if (res.profile) {
         setProfile(res.profile);
         onProfileSynced?.(res.profile);
+      } else if (res.error) {
+        setAddressError(res.error.message || 'Failed to delete saved address.');
       }
     } finally {
       setIsSavingProfile(false);
@@ -492,6 +550,7 @@ export const CustomerPortalModal: React.FC<CustomerPortalModalProps> = ({
       isDefault: a.id === addrId,
     }));
     setIsSavingProfile(true);
+    setAddressError(null);
     try {
       const res = await updateCustomerProfileInPortal(subdomain, accessToken, {
         savedAddresses: nextList,
@@ -499,6 +558,8 @@ export const CustomerPortalModal: React.FC<CustomerPortalModalProps> = ({
       if (res.profile) {
         setProfile(res.profile);
         onProfileSynced?.(res.profile);
+      } else if (res.error) {
+        setAddressError(res.error.message || 'Failed to update default address.');
       }
     } finally {
       setIsSavingProfile(false);
@@ -838,8 +899,16 @@ export const CustomerPortalModal: React.FC<CustomerPortalModalProps> = ({
                         </div>
 
                         {profileMessage && (
-                          <div className="flex items-center gap-1.5 text-emerald-700 font-medium">
-                            <CheckCircle2 className="w-4 h-4" />
+                          <div
+                            className={`flex items-center gap-1.5 font-medium ${
+                              profileMessageType === 'error' ? 'text-rose-600' : 'text-emerald-700'
+                            }`}
+                          >
+                            {profileMessageType === 'error' ? (
+                              <AlertCircle className="w-4 h-4 shrink-0" />
+                            ) : (
+                              <CheckCircle2 className="w-4 h-4 shrink-0" />
+                            )}
                             <span>{profileMessage}</span>
                           </div>
                         )}
@@ -865,7 +934,10 @@ export const CustomerPortalModal: React.FC<CustomerPortalModalProps> = ({
                           {!showAddAddress && (
                             <button
                               type="button"
-                              onClick={() => setShowAddAddress(true)}
+                              onClick={() => {
+                                setAddressError(null);
+                                setShowAddAddress(true);
+                              }}
                               className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 font-semibold inline-flex items-center gap-1 cursor-pointer"
                             >
                               <Plus className="w-3.5 h-3.5" />
@@ -873,6 +945,13 @@ export const CustomerPortalModal: React.FC<CustomerPortalModalProps> = ({
                             </button>
                           )}
                         </div>
+
+                        {addressError && (
+                          <div className="flex items-center gap-1.5 text-xs text-rose-600 font-medium bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
+                            <AlertCircle className="w-4 h-4 shrink-0" />
+                            <span>{addressError}</span>
+                          </div>
+                        )}
 
                         {showAddAddress && (
                           <form

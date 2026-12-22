@@ -43,7 +43,10 @@ import {
   UNCATEGORIZED_LABEL,
   doesProductBelongToCategory,
   ensureUniqueCategorySlug,
+  getCategoryScopeLabel,
   getProductCategoryDisplayLabel,
+  isProductCompatibleWithCategory,
+  partitionCategoriesByProductCompatibility,
   resolveAllProductCategoryMatches,
   resolveProductCategoryMatch,
   sortProductCategories,
@@ -102,6 +105,13 @@ export const ProductsPage: React.FC = () => {
   const [publishingProductId, setPublishingProductId] = useState<string | null>(null);
 
   const [activeProduct, setActiveProduct] = useState<Product | null>(null);
+  const liveDetailProduct = useMemo(
+    () =>
+      activeProduct
+        ? products.find((p) => p.id === activeProduct.id) || activeProduct
+        : null,
+    [products, activeProduct]
+  );
 
   const myWebsites = useMemo(() => {
     if (!activeStore) return subscribedWebsites;
@@ -125,6 +135,7 @@ export const ProductsPage: React.FC = () => {
   const [inlineCategoryName, setInlineCategoryName] = useState('');
   const [inlineCategorySlug, setInlineCategorySlug] = useState('');
   const [inlineCategoryDesc, setInlineCategoryDesc] = useState('');
+  const [inlineCategoryWebsiteId, setInlineCategoryWebsiteId] = useState('');
   const [inlineCategoryError, setInlineCategoryError] = useState<string | null>(null);
   const [isSavingInlineCategory, setIsSavingInlineCategory] = useState(false);
 
@@ -168,6 +179,7 @@ export const ProductsPage: React.FC = () => {
     setInlineCategoryName('');
     setInlineCategorySlug('');
     setInlineCategoryDesc('');
+    setInlineCategoryWebsiteId('');
     setInlineCategoryError(null);
   };
 
@@ -337,7 +349,9 @@ export const ProductsPage: React.FC = () => {
     setActiveProduct(p);
     setImageUploadError(null);
     resetCategoryPickerUi();
-    const matchedAll = resolveAllProductCategoryMatches(p, storeCategories);
+    const matchedAll = resolveAllProductCategoryMatches(p, storeCategories, {
+      enforceLegacyScope: true,
+    });
     const existingCategoryIds =
       Array.isArray(p.categoryIds) && p.categoryIds.length > 0
         ? p.categoryIds
@@ -366,7 +380,7 @@ export const ProductsPage: React.FC = () => {
       status: p.status,
       description: p.description,
       imageUrl: p.image || '',
-      websiteId: p.websiteId || primaryWebsite?.id || '',
+      websiteId: p.websiteId || '',
       isVisible: p.isVisible !== false,
       sortOrder: p.sortOrder ?? 0,
       isFeatured: Boolean(p.isFeatured),
@@ -377,7 +391,9 @@ export const ProductsPage: React.FC = () => {
   const handleDuplicateProduct = (p: Product) => {
     setImageUploadError(null);
     resetCategoryPickerUi();
-    const matchedAll = resolveAllProductCategoryMatches(p, storeCategories);
+    const matchedAll = resolveAllProductCategoryMatches(p, storeCategories, {
+      enforceLegacyScope: true,
+    });
     const existingCategoryIds =
       Array.isArray(p.categoryIds) && p.categoryIds.length > 0
         ? p.categoryIds
@@ -406,7 +422,7 @@ export const ProductsPage: React.FC = () => {
       status: p.status,
       description: p.description,
       imageUrl: p.image || '',
-      websiteId: p.websiteId || primaryWebsite?.id || '',
+      websiteId: p.websiteId || '',
       isVisible: p.isVisible !== false,
       sortOrder: products.length,
       isFeatured: false,
@@ -424,6 +440,29 @@ export const ProductsPage: React.FC = () => {
     );
   }, [storeCategories, categoryPickerQuery]);
 
+  const selectedCategoryScopePartition = useMemo(
+    () =>
+      partitionCategoriesByProductCompatibility(
+        formData.categoryIds,
+        storeCategories,
+        formData.websiteId || null,
+        activeStore?.id || null
+      ),
+    [formData.categoryIds, storeCategories, formData.websiteId, activeStore?.id]
+  );
+
+  const handleRemoveIncompatibleCategories = () => {
+    const nextIds = selectedCategoryScopePartition.compatibleIds;
+    const remaining = storeCategories.filter((sc) => nextIds.includes(sc.id));
+    setCategoriesDirty(true);
+    setFormData((prev) => ({
+      ...prev,
+      categoryIds: nextIds,
+      categoryId: nextIds[0] || '',
+      category: remaining.map((sc) => sc.name).join(', ') || UNCATEGORIZED_LABEL,
+    }));
+  };
+
   const handleCreateInlineCategory = async () => {
     const trimmedName = inlineCategoryName.trim();
     if (!trimmedName) {
@@ -437,9 +476,13 @@ export const ProductsPage: React.FC = () => {
       const desiredSlug =
         inlineCategorySlug.trim() ||
         ensureUniqueCategorySlug(trimmedName, storeCategories, { storeId });
+      const effectiveInlineWebsiteId =
+        inlineCategoryWebsiteId && inlineCategoryWebsiteId === formData.websiteId
+          ? inlineCategoryWebsiteId
+          : undefined;
       const res = await addProductCategory({
         storeId,
-        websiteId: formData.websiteId || primaryWebsite?.id,
+        websiteId: effectiveInlineWebsiteId,
         name: trimmedName,
         slug: desiredSlug,
         description: inlineCategoryDesc.trim(),
@@ -470,6 +513,7 @@ export const ProductsPage: React.FC = () => {
       setInlineCategoryName('');
       setInlineCategorySlug('');
       setInlineCategoryDesc('');
+      setInlineCategoryWebsiteId('');
       setCategoryPickerQuery('');
     } finally {
       setIsSavingInlineCategory(false);
@@ -552,6 +596,15 @@ export const ProductsPage: React.FC = () => {
       return;
     }
 
+    if (selectedCategoryScopePartition.incompatibleCategories.length > 0) {
+      const names = selectedCategoryScopePartition.incompatibleCategories.map((c) => c.name).join(', ');
+      showToast(
+        `Remove incompatible website-specific category (${names}) before saving for this storefront.`,
+        'warning'
+      );
+      return;
+    }
+
     setIsSavingProduct(true);
     try {
       const selectedCategoryIds = Array.isArray(formData.categoryIds) ? formData.categoryIds : [];
@@ -601,6 +654,15 @@ export const ProductsPage: React.FC = () => {
       return;
     }
 
+    if (selectedCategoryScopePartition.incompatibleCategories.length > 0) {
+      const names = selectedCategoryScopePartition.incompatibleCategories.map((c) => c.name).join(', ');
+      showToast(
+        `Remove incompatible website-specific category (${names}) before saving for this storefront.`,
+        'warning'
+      );
+      return;
+    }
+
     setIsSavingProduct(true);
     try {
       const selectedCategoryIds = Array.isArray(formData.categoryIds) ? formData.categoryIds : [];
@@ -609,6 +671,8 @@ export const ProductsPage: React.FC = () => {
       const categoryLabel = selectedCats.length > 0
         ? selectedCats.map((c) => c.name).join(', ')
         : primaryCat?.name || formData.category.trim() || UNCATEGORIZED_LABEL;
+      const prevWebsiteId = activeProduct.websiteId || '';
+      const websiteChanged = formData.websiteId !== prevWebsiteId;
 
       const updated = await updateProduct(activeProduct.id, {
         name: formData.name.trim(),
@@ -628,8 +692,8 @@ export const ProductsPage: React.FC = () => {
         status: formData.status,
         description: formData.description.trim(),
         image: formData.imageUrl.trim(),
-        websiteId: formData.websiteId,
-        isVisible: Boolean(formData.websiteId) && formData.isVisible,
+        ...(websiteChanged ? { websiteId: formData.websiteId } : {}),
+        isVisible: websiteChanged ? Boolean(formData.websiteId) && formData.isVisible : formData.isVisible,
         sortOrder: Number(formData.sortOrder) || 0,
         isFeatured: Boolean(formData.isFeatured),
       });
@@ -1406,6 +1470,7 @@ export const ProductsPage: React.FC = () => {
                             <Star className={`w-3.5 h-3.5 ${p.isFeatured ? 'fill-amber-400' : ''}`} />
                           </button>
                           <button
+                            type="button"
                             onClick={() => {
                               setActiveProduct(p);
                               setIsDetailModalOpen(true);
@@ -1416,6 +1481,7 @@ export const ProductsPage: React.FC = () => {
                             <Eye className="w-3.5 h-3.5" />
                           </button>
                           <button
+                            type="button"
                             onClick={() => {
                               setActiveProduct(p);
                               setStockAdjustDelta(10);
@@ -1427,6 +1493,7 @@ export const ProductsPage: React.FC = () => {
                             <SlidersHorizontal className="w-3.5 h-3.5" />
                           </button>
                           <button
+                            type="button"
                             onClick={() => handleOpenEdit(p)}
                             className="p-1.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
                             title="Edit Product"
@@ -1434,6 +1501,7 @@ export const ProductsPage: React.FC = () => {
                             <Edit className="w-3.5 h-3.5" />
                           </button>
                           <button
+                            type="button"
                             onClick={() => {
                               setActiveProduct(p);
                               setIsDeleteDialogOpen(true);
@@ -1587,6 +1655,7 @@ export const ProductsPage: React.FC = () => {
                         </a>
                       )}
                       <button
+                        type="button"
                         onClick={() => {
                           setActiveProduct(p);
                           setIsStockAdjustModalOpen(true);
@@ -1605,6 +1674,7 @@ export const ProductsPage: React.FC = () => {
                         <Copy className="w-3.5 h-3.5" />
                       </button>
                       <button
+                        type="button"
                         onClick={() => handleOpenEdit(p)}
                         className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
                         title="Edit Product"
@@ -1612,6 +1682,7 @@ export const ProductsPage: React.FC = () => {
                         <Edit className="w-3.5 h-3.5" />
                       </button>
                       <button
+                        type="button"
                         onClick={() => {
                           setActiveProduct(p);
                           setIsDeleteDialogOpen(true);
@@ -1640,9 +1711,10 @@ export const ProductsPage: React.FC = () => {
           </div>
           <div className="flex items-center gap-1">
             <button
+              type="button"
               onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
               disabled={currentPage === 1}
-              className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40"
+              className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 cursor-pointer"
             >
               <ChevronLeft className="w-4 h-4" />
             </button>
@@ -1650,9 +1722,10 @@ export const ProductsPage: React.FC = () => {
               {currentPage} / {totalPages}
             </span>
             <button
+              type="button"
               onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
               disabled={currentPage === totalPages}
-              className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40"
+              className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 cursor-pointer"
             >
               <ChevronRight className="w-4 h-4" />
             </button>
@@ -1811,51 +1884,80 @@ export const ProductsPage: React.FC = () => {
                 (c) => formData.categoryIds && formData.categoryIds.includes(c.id)
               );
               return selectedCats.length > 0 ? (
-                <div className="flex flex-wrap gap-1.5 p-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
-                  {selectedCats.map((cat) => (
-                    <span
-                      key={cat.id}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 text-xs font-semibold"
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap gap-1.5 p-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+                    {selectedCats.map((cat) => {
+                      const isIncompatible = selectedCategoryScopePartition.incompatibleIds.includes(cat.id);
+                      const scopeLabel = getCategoryScopeLabel(cat, myWebsites);
+                      return (
+                        <span
+                          key={cat.id}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-semibold ${
+                            isIncompatible
+                              ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-amber-300 dark:border-amber-800'
+                              : 'bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 border-blue-200 dark:border-blue-800'
+                          }`}
+                          title={isIncompatible ? `Website-only category (${scopeLabel}) does not match selected storefront` : scopeLabel}
+                        >
+                          <Tags className={`w-3 h-3 ${isIncompatible ? 'text-amber-600' : 'text-blue-500'}`} />
+                          <span>{cat.name}</span>
+                          {cat.websiteId && (
+                            <span className="text-[10px] opacity-80 font-medium">({scopeLabel})</span>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCategoriesDirty(true);
+                              setFormData((prev) => {
+                                const nextIds = prev.categoryIds.filter((id) => id !== cat.id);
+                                const remaining = storeCategories.filter((sc) => nextIds.includes(sc.id));
+                                return {
+                                  ...prev,
+                                  categoryIds: nextIds,
+                                  categoryId: nextIds[0] || '',
+                                  category: remaining.map((sc) => sc.name).join(', ') || UNCATEGORIZED_LABEL,
+                                };
+                              });
+                            }}
+                            className="hover:text-blue-900 dark:hover:text-white cursor-pointer ml-0.5"
+                            title={`Remove ${cat.name}`}
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </span>
+                      );
+                    })}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCategoriesDirty(true);
+                        setFormData((prev) => ({
+                          ...prev,
+                          categoryIds: [],
+                          categoryId: '',
+                          category: UNCATEGORIZED_LABEL,
+                        }));
+                      }}
+                      className="text-[11px] text-slate-500 hover:text-rose-600 dark:hover:text-rose-400 font-medium px-1 cursor-pointer self-center"
                     >
-                      <Tags className="w-3 h-3 text-blue-500" />
-                      <span>{cat.name}</span>
+                      Clear All
+                    </button>
+                  </div>
+                  {selectedCategoryScopePartition.incompatibleCategories.length > 0 && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 text-[11px] text-amber-800 dark:text-amber-300">
+                      <span>
+                        <strong>{selectedCategoryScopePartition.incompatibleCategories.map((c) => c.name).join(', ')}</strong>{' '}
+                        belongs to a different website than the selected storefront. Remove it or switch the product storefront before saving.
+                      </span>
                       <button
                         type="button"
-                        onClick={() => {
-                          setCategoriesDirty(true);
-                          setFormData((prev) => {
-                            const nextIds = prev.categoryIds.filter((id) => id !== cat.id);
-                            const remaining = storeCategories.filter((sc) => nextIds.includes(sc.id));
-                            return {
-                              ...prev,
-                              categoryIds: nextIds,
-                              categoryId: nextIds[0] || '',
-                              category: remaining.map((sc) => sc.name).join(', ') || UNCATEGORIZED_LABEL,
-                            };
-                          });
-                        }}
-                        className="hover:text-blue-900 dark:hover:text-white cursor-pointer ml-0.5"
-                        title={`Remove ${cat.name}`}
+                        onClick={handleRemoveIncompatibleCategories}
+                        className="px-2 py-1 rounded bg-amber-600 hover:bg-amber-700 text-white font-semibold text-[10px] cursor-pointer whitespace-nowrap"
                       >
-                        <X className="w-3 h-3" />
+                        Remove Incompatible
                       </button>
-                    </span>
-                  ))}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setCategoriesDirty(true);
-                      setFormData((prev) => ({
-                        ...prev,
-                        categoryIds: [],
-                        categoryId: '',
-                        category: UNCATEGORIZED_LABEL,
-                      }));
-                    }}
-                    className="text-[11px] text-slate-500 hover:text-rose-600 dark:hover:text-rose-400 font-medium px-1 cursor-pointer self-center"
-                  >
-                    Clear All
-                  </button>
+                    </div>
+                  )}
                 </div>
               ) : null;
             })()}
@@ -1925,11 +2027,19 @@ export const ProductsPage: React.FC = () => {
                       filteredPickerCategories.map((cat) => {
                         const isSelected =
                           Array.isArray(formData.categoryIds) && formData.categoryIds.includes(cat.id);
+                        const isCompatible = isProductCompatibleWithCategory(
+                          { storeId: activeStore?.id, websiteId: formData.websiteId || null },
+                          cat
+                        );
+                        const scopeLabel = getCategoryScopeLabel(cat, myWebsites);
+                        const isDisabled = !isCompatible && !isSelected;
                         return (
                           <button
                             key={cat.id}
                             type="button"
+                            disabled={isDisabled}
                             onClick={() => {
+                              if (isDisabled) return;
                               setCategoriesDirty(true);
                               setFormData((prev) => {
                                 const prevIds = Array.isArray(prev.categoryIds) ? prev.categoryIds : [];
@@ -1945,10 +2055,17 @@ export const ProductsPage: React.FC = () => {
                                 };
                               });
                             }}
-                            className={`w-full px-3 py-2 text-left text-xs transition-colors flex items-center justify-between gap-2 cursor-pointer ${
-                              isSelected
-                                ? 'bg-blue-50/60 dark:bg-blue-950/30'
-                                : 'hover:bg-slate-50 dark:hover:bg-slate-800'
+                            title={
+                              isDisabled
+                                ? `Restricted to ${scopeLabel}. Change Target Storefront under More Options to assign.`
+                                : undefined
+                            }
+                            className={`w-full px-3 py-2 text-left text-xs transition-colors flex items-center justify-between gap-2 ${
+                              isDisabled
+                                ? 'opacity-50 cursor-not-allowed bg-slate-50/60 dark:bg-slate-900/40'
+                                : isSelected
+                                ? 'bg-blue-50/60 dark:bg-blue-950/30 cursor-pointer'
+                                : 'hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer'
                             }`}
                           >
                             <div className="min-w-0 flex items-center gap-2">
@@ -1972,7 +2089,18 @@ export const ProductsPage: React.FC = () => {
                                 </span>
                               </div>
                             </div>
-                            <div className="flex items-center gap-2 shrink-0">
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <span
+                                className={`px-1.5 py-0.5 rounded text-[10px] font-medium max-w-[110px] truncate ${
+                                  cat.websiteId
+                                    ? isCompatible
+                                      ? 'bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300'
+                                      : 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300'
+                                    : 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300'
+                                }`}
+                              >
+                                {scopeLabel}
+                              </span>
                               {!cat.isActive && (
                                 <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] text-slate-500">
                                   Disabled
@@ -2073,6 +2201,23 @@ export const ProductsPage: React.FC = () => {
                   placeholder="Optional short description"
                   className="w-full px-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
                 />
+                {formData.websiteId ? (
+                  <select
+                    value={inlineCategoryWebsiteId === formData.websiteId ? inlineCategoryWebsiteId : ''}
+                    onChange={(e) => setInlineCategoryWebsiteId(e.target.value)}
+                    aria-label="New category scope"
+                    className="w-full px-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
+                  >
+                    <option value="">Scope: Store-level (All websites &amp; legacy products)</option>
+                    <option value={formData.websiteId}>
+                      Scope: Only {myWebsites.find((s) => s.id === formData.websiteId)?.businessName || 'selected website'}
+                    </option>
+                  </select>
+                ) : (
+                  <p className="text-[10px] text-slate-500">
+                    Scope: Store-level (usable across all websites &amp; legacy products in this store).
+                  </p>
+                )}
                 <div className="flex items-center justify-end gap-2">
                   <button
                     type="button"
@@ -2223,13 +2368,18 @@ export const ProductsPage: React.FC = () => {
                       onChange={(e) => setFormData({ ...formData, websiteId: e.target.value })}
                       className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
                     >
-                      <option value="">Dashboard only (Draft)</option>
+                      <option value="">Dashboard only (No website)</option>
                       {myWebsites.map((site) => (
                         <option key={site.id} value={site.id}>
                           {site.businessName} ({site.fullDomainUrl})
                         </option>
                       ))}
                     </select>
+                    {selectedCategoryScopePartition.incompatibleCategories.length > 0 && (
+                      <p className="text-[10px] text-amber-700 dark:text-amber-300 mt-1">
+                        {selectedCategoryScopePartition.incompatibleCategories.length} selected category(ies) belong to another website — remove them above before saving.
+                      </p>
+                    )}
                   </div>
                 )}
                 <div>
@@ -2372,20 +2522,27 @@ export const ProductsPage: React.FC = () => {
       </Modal>
 
       {/* Product Details Modal */}
-      {activeProduct && (
+      {liveDetailProduct && (
         <Modal
           isOpen={isDetailModalOpen}
           onClose={() => setIsDetailModalOpen(false)}
-          title={activeProduct.name}
-          description={`SKU: ${activeProduct.sku} · Category: ${activeProduct.category}`}
+          title={liveDetailProduct.name}
+          description={`SKU: ${liveDetailProduct.sku} · Category: ${getProductCategoryDisplayLabel(
+            liveDetailProduct,
+            storeCategories,
+            {
+              includeInactive: true,
+              fallbackLabel: UNCATEGORIZED_LABEL,
+            }
+          )}`}
           maxWidth="md"
         >
           <div className="space-y-4 text-xs">
-            {activeProduct.image && (
+            {liveDetailProduct.image && (
               <div className="rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800 max-h-56 bg-slate-50 dark:bg-slate-900 flex items-center justify-center">
                 <img
-                  src={activeProduct.image}
-                  alt={activeProduct.name}
+                  src={liveDetailProduct.image}
+                  alt={liveDetailProduct.name}
                   referrerPolicy="no-referrer"
                   className="max-h-56 w-auto object-contain"
                 />
@@ -2395,9 +2552,9 @@ export const ProductsPage: React.FC = () => {
             <div className="flex items-center justify-between p-3 rounded-lg border border-slate-200 dark:border-slate-800">
               <span className="text-slate-500">Website Publishing Status:</span>
               {renderWebsiteSyncStatus(
-                productSyncMap.get(activeProduct.id)?.state ||
-                  computeProductWebsiteSyncState(activeProduct, myWebsites).state,
-                activeProduct.id
+                productSyncMap.get(liveDetailProduct.id)?.state ||
+                  computeProductWebsiteSyncState(liveDetailProduct, myWebsites).state,
+                liveDetailProduct.id
               )}
             </div>
 
@@ -2405,19 +2562,19 @@ export const ProductsPage: React.FC = () => {
               <div>
                 <span className="text-slate-400 block text-[10px]">Effective Selling Price:</span>
                 <span className="font-bold text-sm font-mono tabular-nums text-slate-900 dark:text-white">
-                  ৳{getEffectiveProductUnitPrice(activeProduct).unitPrice.toLocaleString()}
+                  ৳{getEffectiveProductUnitPrice(liveDetailProduct).unitPrice.toLocaleString()}
                 </span>
-                {activeProduct.discountPrice && activeProduct.discountPrice < activeProduct.price && (
+                {liveDetailProduct.discountPrice && liveDetailProduct.discountPrice < liveDetailProduct.price && (
                   <span className="ml-1.5 text-[10px] font-mono text-slate-400 line-through">
-                    ৳{activeProduct.price.toLocaleString()}
+                    ৳{liveDetailProduct.price.toLocaleString()}
                   </span>
                 )}
               </div>
               <div>
                 <span className="text-slate-400 block text-[10px]">Estimated Unit Margin:</span>
                 {(() => {
-                  const eff = getEffectiveProductUnitPrice(activeProduct).unitPrice;
-                  const margin = eff - activeProduct.costPrice;
+                  const eff = getEffectiveProductUnitPrice(liveDetailProduct).unitPrice;
+                  const margin = eff - liveDetailProduct.costPrice;
                   return (
                     <span className="font-bold text-sm font-mono tabular-nums text-emerald-600">
                       ৳{margin.toLocaleString()} (
@@ -2429,13 +2586,13 @@ export const ProductsPage: React.FC = () => {
               <div>
                 <span className="text-slate-400 block text-[10px]">Current Stock:</span>
                 <span className="font-bold font-mono tabular-nums text-slate-900 dark:text-white">
-                  {activeProduct.stock} units
+                  {liveDetailProduct.stock} units
                 </span>
               </div>
               <div>
                 <span className="text-slate-400 block text-[10px]">Total Sold:</span>
                 <span className="font-bold font-mono tabular-nums text-blue-600">
-                  {activeProduct.salesCount} units
+                  {liveDetailProduct.salesCount} units
                 </span>
               </div>
             </div>
@@ -2443,20 +2600,20 @@ export const ProductsPage: React.FC = () => {
             <div>
               <span className="text-slate-400 block font-semibold mb-1">Description:</span>
               <p className="text-slate-700 dark:text-slate-300 leading-relaxed">
-                {activeProduct.description || 'No detailed description available.'}
+                {liveDetailProduct.description || 'No detailed description available.'}
               </p>
             </div>
 
             <div className="pt-2 flex items-center justify-between gap-2 border-t border-slate-100 dark:border-slate-800">
               <div className="flex items-center gap-2">
-                {primaryWebsite && activeProduct.stock > 0 && (
+                {primaryWebsite && liveDetailProduct.stock > 0 && (
                   <button
                     type="button"
-                    disabled={publishingProductId === activeProduct.id}
-                    onClick={() => void handlePublishAction(activeProduct)}
+                    disabled={publishingProductId === liveDetailProduct.id}
+                    onClick={() => void handlePublishAction(liveDetailProduct)}
                     className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold cursor-pointer"
                   >
-                    {productSyncMap.get(activeProduct.id)?.state === 'published'
+                    {productSyncMap.get(liveDetailProduct.id)?.state === 'published'
                       ? 'Sync Again'
                       : 'Publish to Website'}
                   </button>

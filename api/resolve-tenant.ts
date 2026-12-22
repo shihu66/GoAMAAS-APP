@@ -1037,11 +1037,21 @@ export default async function handler(req: RequestWithQuery, res: ServerResponse
           servicesOrProducts: Array.isArray(site.servicesOrProducts)
             ? site.servicesOrProducts.filter((item: any) => item && item.isVisible !== false)
             : [],
-          productCategories: Array.isArray(site.productCategories)
+          productCategories: (Array.isArray(site.productCategories)
             ? site.productCategories
             : Array.isArray(meta.productCategories)
             ? meta.productCategories
-            : [],
+            : []
+          ).filter((cat: any) => {
+            if (!cat || typeof cat !== 'object') return false;
+            const active =
+              cat.isActive !== undefined ? cat.isActive !== false : cat.is_active !== false;
+            if (!active) return false;
+            const catSiteId = String(cat.websiteId ?? cat.website_id ?? '').trim();
+            const currentSiteId = String(site.id || '').trim();
+            if (currentSiteId && catSiteId && catSiteId !== currentSiteId) return false;
+            return true;
+          }),
           socialLinks: cleanSocialLinks,
           blogConfig: initialBlogConfig,
           blogPosts: initialBlogPosts,
@@ -1248,23 +1258,23 @@ export default async function handler(req: RequestWithQuery, res: ServerResponse
                   }
 
                   try {
-                    const catalogProductIds = Array.from(
-                      new Set(
-                        [
-                          ...Array.from(dbProdById.keys()),
-                          ...(configCatalog || []).map((it: any) => String(it?.productId || it?.id || '').trim()),
-                        ].filter((id) => uuidRe.test(id))
-                      )
+                    // Restrict service-role assignment lookup strictly to products already verified under resolvedStoreId
+                    const catalogProductIds = Array.from(dbProdById.keys()).filter((id) =>
+                      uuidRe.test(id)
                     );
                     const assignUrl =
                       catalogProductIds.length > 0
                         ? `${supabaseUrl}/rest/v1/product_category_assignments?product_id=in.(${catalogProductIds.map((id) => encodeURIComponent(id)).join(',')})&select=product_id,category_id`
-                        : `${supabaseUrl}/rest/v1/product_category_assignments?website_id=eq.${encodeURIComponent(resolvedWebsiteId)}&select=product_id,category_id`;
-                    const assignResp = await fetch(assignUrl, {
-                      method: 'GET',
-                      headers: adminHeaders,
-                    });
-                    if (assignResp.ok) {
+                        : uuidRe.test(resolvedWebsiteId)
+                        ? `${supabaseUrl}/rest/v1/product_category_assignments?website_id=eq.${encodeURIComponent(resolvedWebsiteId)}&select=product_id,category_id`
+                        : '';
+                    const assignResp = assignUrl
+                      ? await fetch(assignUrl, {
+                          method: 'GET',
+                          headers: adminHeaders,
+                        })
+                      : null;
+                    if (assignResp && assignResp.ok) {
                       const rawAssignments = await assignResp.json();
                       if (Array.isArray(rawAssignments)) {
                         for (const a of rawAssignments) {
@@ -1318,7 +1328,9 @@ export default async function handler(req: RequestWithQuery, res: ServerResponse
                   seenCatSlugs.add(catSlug);
                   const rawImg = String(rawCat.imageUrl ?? rawCat.image_url ?? '').trim();
                   const safeImg =
-                    rawImg && !/^javascript:/i.test(rawImg) && !/^data:image\/svg/i.test(rawImg) && !/\.svgz?([?#]|$)/i.test(rawImg)
+                    rawImg &&
+                    /^(?:https?:\/\/|\/(?!\/)|data:image\/(?:png|jpeg|jpg|webp|gif|avif);base64,)/i.test(rawImg) &&
+                    !/\.svgz?(?:[?#]|$)/i.test(rawImg)
                       ? rawImg
                       : undefined;
                   normalizedActiveCategories.push({

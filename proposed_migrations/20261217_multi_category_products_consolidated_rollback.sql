@@ -12,6 +12,7 @@
 --        - public.product_category_assignments (all multi-category links)
 --        - public.product_categories (all created/edited categories, slugs,
 --          descriptions, image_url values, sort_order, and is_active flags)
+--        - public.product_category_migration_state (one-time backfill marker)
 --      Any multi-category assignments or category metadata created/modified AFTER
 --      applying the forward migration WILL BE PERMANENTLY LOST unless exported
 --      to a backup table/snapshot beforehand.
@@ -128,13 +129,27 @@ BEGIN
       );
     END LOOP;
   END IF;
+  IF pg_catalog.to_regclass('public.product_category_migration_state') IS NOT NULL THEN
+    FOR v_pol IN
+      SELECT policyname
+      FROM pg_catalog.pg_policies
+      WHERE schemaname = 'public'
+        AND tablename = 'product_category_migration_state'
+    LOOP
+      EXECUTE pg_catalog.format(
+        'DROP POLICY IF EXISTS %I ON public.product_category_migration_state',
+        v_pol.policyname
+      );
+    END LOOP;
+  END IF;
 END $_rb_cleanup_$;
 
 -- ------------------------------------------------------------------------------
--- 3. DROP JUNCTION TABLE THEN CATEGORIES TABLE (STRICT DEPENDENCY ORDER)
+-- 3. DROP NEW TABLES IN STRICT DEPENDENCY ORDER (NON-CASCADING)
 -- ------------------------------------------------------------------------------
 DROP TABLE IF EXISTS public.product_category_assignments;
 DROP TABLE IF EXISTS public.product_categories;
+DROP TABLE IF EXISTS public.product_category_migration_state;
 
 -- ------------------------------------------------------------------------------
 -- 4. DROP NEW TRIGGER & RLS HELPER FUNCTIONS ONLY
@@ -159,6 +174,10 @@ BEGIN
 
   IF pg_catalog.to_regclass('public.product_categories') IS NOT NULL THEN
     RAISE EXCEPTION 'Rollback failed: public.product_categories still exists.';
+  END IF;
+
+  IF pg_catalog.to_regclass('public.product_category_migration_state') IS NOT NULL THEN
+    RAISE EXCEPTION 'Rollback failed: public.product_category_migration_state still exists.';
   END IF;
 
   IF pg_catalog.to_regprocedure('public.validate_product_category_scope()') IS NOT NULL

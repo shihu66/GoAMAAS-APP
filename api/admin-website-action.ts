@@ -12,9 +12,41 @@ type AdminWebsiteAction =
   | 'renew'
   | 'delete'
   | 'retry_storage_cleanup'
+  | 'list_storage_cleanups'
   | 'approve_payment'
   | 'reject_payment'
   | 'update_payment_gateway_config';
+
+export const STORAGE_LEASE_TTL_MS = 120_000;
+export const STORAGE_VERIFY_RPC_TIMEOUT_MS = 15_000;
+export const STORAGE_LIST_TIMEOUT_MS = 15_000;
+export const STORAGE_DELETE_TIMEOUT_MS = 20_000;
+export const STORAGE_DELETE_SAFETY_MARGIN_MS = 10_000;
+export const STORAGE_MIN_LEASE_FOR_DELETE_MS = 30_000;
+export const STORAGE_RECORD_RPC_TIMEOUT_MS = 12_000;
+
+export function computeEffectiveDeleteTimeoutMs(
+  localLeaseDeadlineMs: number | null | undefined,
+  nowMs = Date.now()
+): { allowed: boolean; timeoutMs: number; remainingLeaseMs: number | null } {
+  if (
+    typeof localLeaseDeadlineMs !== 'number' ||
+    !Number.isFinite(localLeaseDeadlineMs) ||
+    typeof nowMs !== 'number' ||
+    !Number.isFinite(nowMs)
+  ) {
+    return { allowed: false, timeoutMs: 0, remainingLeaseMs: null };
+  }
+  const remainingLeaseMs = localLeaseDeadlineMs - nowMs;
+  if (remainingLeaseMs < STORAGE_MIN_LEASE_FOR_DELETE_MS) {
+    return { allowed: false, timeoutMs: 0, remainingLeaseMs };
+  }
+  const timeoutMs = Math.min(
+    STORAGE_DELETE_TIMEOUT_MS,
+    Math.max(1_000, remainingLeaseMs - STORAGE_DELETE_SAFETY_MARGIN_MS)
+  );
+  return { allowed: true, timeoutMs, remainingLeaseMs };
+}
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const AUTHORIZED_ADMIN_EMAIL = 'official.amaas.dev@gmail.com';
@@ -852,7 +884,7 @@ async function listStorageObjectsRecursively(
             sortBy: { column: 'name', order: 'asc' },
           }),
         },
-        15_000
+        STORAGE_LIST_TIMEOUT_MS
       );
       if (!resp.ok) return { hadError: true };
       const entries = (await resp.json()) as Array<{ id?: string | null; name?: string | null }>;
@@ -885,7 +917,21 @@ async function listStorageObjectsRecursively(
   return { hadError };
 }
 
-async function verifyStoragePathsGloballyViaRpc(
+export interface VerifyStoragePathsResult {
+  verified: boolean;
+  verificationToken: string | null;
+  serverNow: string | null;
+  leaseExpiresAt: string | null;
+  localLeaseDeadlineMs: number | null;
+  safeToDeletePaths: string[];
+  referencedPaths: string[];
+  abortedPaths: string[];
+  manualReviewPaths: string[];
+  staleRejectedPaths: string[];
+  alreadyDeletedPaths: string[];
+}
+
+export async function verifyStoragePathsGloballyViaRpc(
   supabaseUrl: string,
   serviceHeaders: Record<string, string>,
   params: {
@@ -894,15 +940,7 @@ async function verifyStoragePathsGloballyViaRpc(
     excludeWebsiteId: string;
     verificationToken?: string | null;
   }
-): Promise<{
-  verified: boolean;
-  verificationToken: string | null;
-  safeToDeletePaths: string[];
-  referencedPaths: string[];
-  abortedPaths: string[];
-  manualReviewPaths: string[];
-  staleRejectedPaths: string[];
-}> {
+): Promise<VerifyStoragePathsResult> {
   const fallbackToken =
     typeof params.verificationToken === 'string' && UUID_REGEX.test(params.verificationToken.trim())
       ? params.verificationToken.trim()
@@ -912,13 +950,18 @@ async function verifyStoragePathsGloballyViaRpc(
     return {
       verified: true,
       verificationToken: fallbackToken,
+      serverNow: null,
+      leaseExpiresAt: null,
+      localLeaseDeadlineMs: null,
       safeToDeletePaths: [],
       referencedPaths: [],
       abortedPaths: [],
       manualReviewPaths: [],
       staleRejectedPaths: [],
+      alreadyDeletedPaths: [],
     };
   }
+  const verifyStartedLocalMs = Date.now();
   try {
     const resp = await fetchWithTimeout(
       `${supabaseUrl}/rest/v1/rpc/admin_verify_storage_paths_for_deletion`,
@@ -932,37 +975,48 @@ async function verifyStoragePathsGloballyViaRpc(
           ...(fallbackToken ? { p_verification_token: fallbackToken } : {}),
         }),
       },
-      15_000
+      STORAGE_VERIFY_RPC_TIMEOUT_MS
     );
     if (!resp.ok) {
       return {
         verified: false,
         verificationToken: fallbackToken,
+        serverNow: null,
+        leaseExpiresAt: null,
+        localLeaseDeadlineMs: null,
         safeToDeletePaths: [],
         referencedPaths: [],
         abortedPaths: [],
         manualReviewPaths: [],
         staleRejectedPaths: [],
+        alreadyDeletedPaths: [],
       };
     }
     const payload = (await resp.json().catch(() => null)) as {
       success?: boolean;
       verificationToken?: unknown;
+      serverNow?: unknown;
+      leaseExpiresAt?: unknown;
       safeToDeletePaths?: unknown;
       referencedPaths?: unknown;
       abortedPaths?: unknown;
       manualReviewPaths?: unknown;
       staleRejectedPaths?: unknown;
+      alreadyDeletedPaths?: unknown;
     } | null;
     if (!payload || payload.success !== true) {
       return {
         verified: false,
         verificationToken: fallbackToken,
+        serverNow: null,
+        leaseExpiresAt: null,
+        localLeaseDeadlineMs: null,
         safeToDeletePaths: [],
         referencedPaths: [],
         abortedPaths: [],
         manualReviewPaths: [],
         staleRejectedPaths: [],
+        alreadyDeletedPaths: [],
       };
     }
     const nextToken =
@@ -970,6 +1024,25 @@ async function verifyStoragePathsGloballyViaRpc(
       UUID_REGEX.test(payload.verificationToken.trim())
         ? payload.verificationToken.trim()
         : fallbackToken;
+    const serverNow =
+      typeof payload.serverNow === 'string' && payload.serverNow.trim().length > 0
+        ? payload.serverNow.trim()
+        : null;
+    const leaseExpiresAt =
+      typeof payload.leaseExpiresAt === 'string' && payload.leaseExpiresAt.trim().length > 0
+        ? payload.leaseExpiresAt.trim()
+        : null;
+    const serverNowMs = serverNow ? Date.parse(serverNow) : NaN;
+    const leaseExpiresAtMs = leaseExpiresAt ? Date.parse(leaseExpiresAt) : NaN;
+    const hasValidLeaseWindow =
+      serverNow !== null &&
+      leaseExpiresAt !== null &&
+      Number.isFinite(serverNowMs) &&
+      Number.isFinite(leaseExpiresAtMs) &&
+      leaseExpiresAtMs > serverNowMs;
+    const localLeaseDeadlineMs = hasValidLeaseWindow
+      ? verifyStartedLocalMs + (leaseExpiresAtMs - serverNowMs)
+      : null;
     const referenced = Array.isArray(payload.referencedPaths)
       ? payload.referencedPaths.filter((p): p is string => typeof p === 'string' && p.length > 0)
       : [];
@@ -982,11 +1055,15 @@ async function verifyStoragePathsGloballyViaRpc(
     const staleRejectedPaths = Array.isArray(payload.staleRejectedPaths)
       ? payload.staleRejectedPaths.filter((p): p is string => typeof p === 'string' && p.length > 0)
       : [];
+    const alreadyDeletedPaths = Array.isArray(payload.alreadyDeletedPaths)
+      ? payload.alreadyDeletedPaths.filter((p): p is string => typeof p === 'string' && p.length > 0)
+      : [];
     const blockedLower = new Set<string>();
     for (const p of referenced) blockedLower.add(p.trim().toLowerCase());
     for (const p of aborted) blockedLower.add(p.trim().toLowerCase());
     for (const p of manualReviewPaths) blockedLower.add(p.trim().toLowerCase());
     for (const p of staleRejectedPaths) blockedLower.add(p.trim().toLowerCase());
+    for (const p of alreadyDeletedPaths) blockedLower.add(p.trim().toLowerCase());
 
     const safeList = Array.isArray(payload.safeToDeletePaths)
       ? payload.safeToDeletePaths.filter(
@@ -994,41 +1071,70 @@ async function verifyStoragePathsGloballyViaRpc(
             typeof p === 'string' && p.length > 0 && !blockedLower.has(p.trim().toLowerCase())
         )
       : [];
+
+    // Fail closed: non-empty safeToDeletePaths requires a valid, strictly positive lease window
+    if (safeList.length > 0 && !hasValidLeaseWindow) {
+      return {
+        verified: false,
+        verificationToken: fallbackToken,
+        serverNow: null,
+        leaseExpiresAt: null,
+        localLeaseDeadlineMs: null,
+        safeToDeletePaths: [],
+        referencedPaths: referenced,
+        abortedPaths: aborted,
+        manualReviewPaths,
+        staleRejectedPaths,
+        alreadyDeletedPaths,
+      };
+    }
+
     return {
       verified: true,
       verificationToken: nextToken,
+      serverNow: hasValidLeaseWindow ? serverNow : null,
+      leaseExpiresAt: hasValidLeaseWindow ? leaseExpiresAt : null,
+      localLeaseDeadlineMs,
       safeToDeletePaths: safeList,
       referencedPaths: referenced,
       abortedPaths: aborted,
       manualReviewPaths,
       staleRejectedPaths,
+      alreadyDeletedPaths,
     };
   } catch {
     return {
       verified: false,
       verificationToken: fallbackToken,
+      serverNow: null,
+      leaseExpiresAt: null,
+      localLeaseDeadlineMs: null,
       safeToDeletePaths: [],
       referencedPaths: [],
       abortedPaths: [],
       manualReviewPaths: [],
       staleRejectedPaths: [],
+      alreadyDeletedPaths: [],
     };
   }
 }
 
-async function removeStorageObjectsBatch(
+export async function removeStorageObjectsBatch(
   supabaseUrl: string,
   serviceHeaders: Record<string, string>,
   paths: string[],
   opts?: {
     excludePathsLower?: Set<string>;
+    initialLeaseDeadlineMs?: number | null;
     preDeleteVerify?: (batchPaths: string[]) => Promise<{
       verified: boolean;
+      localLeaseDeadlineMs?: number | null;
       safeToDeletePaths: string[];
       referencedPaths: string[];
       abortedPaths: string[];
       manualReviewPaths?: string[];
       staleRejectedPaths?: string[];
+      alreadyDeletedPaths?: string[];
     }>;
   }
 ): Promise<{
@@ -1088,6 +1194,7 @@ async function removeStorageObjectsBatch(
   for (let i = 0; i < dedupedPaths.length; i += 100) {
     const chunk = dedupedPaths.slice(i, i + 100);
     let safeChunk = chunk;
+    let chunkLeaseDeadlineMs: number | null | undefined = opts?.initialLeaseDeadlineMs ?? null;
 
     if (opts?.preDeleteVerify) {
       const confirmRes = await opts.preDeleteVerify(chunk);
@@ -1097,8 +1204,12 @@ async function removeStorageObjectsBatch(
           'Pre-deletion global Storage reference confirmation failed; unverified objects were preserved for manual review.';
         continue;
       }
+      chunkLeaseDeadlineMs = confirmRes.localLeaseDeadlineMs ?? null;
       for (const rp of confirmRes.referencedPaths) recordAborted(rp);
       for (const ap of confirmRes.abortedPaths) recordAborted(ap);
+      if (Array.isArray(confirmRes.alreadyDeletedPaths) && confirmRes.alreadyDeletedPaths.length > 0) {
+        skippedAlreadyDeletedCount += confirmRes.alreadyDeletedPaths.length;
+      }
       if (Array.isArray(confirmRes.manualReviewPaths) && confirmRes.manualReviewPaths.length > 0) {
         unverifiedPaths.push(...confirmRes.manualReviewPaths);
       }
@@ -1106,7 +1217,7 @@ async function removeStorageObjectsBatch(
         unverifiedPaths.push(...confirmRes.staleRejectedPaths);
         warning =
           warning ||
-          'Cleanup worker lease expired or was superseded; unconfirmed objects remain reserved for manual review.';
+          'Cleanup worker lease expired or was superseded; unconfirmed objects were flagged for manual review. Under the 6-state reservation model, affected paths in reserved, failed, or manual_review status remain blocked until confirmed deleted or resolved by operator review.';
       }
 
       const safeLowerSet = new Set(
@@ -1120,6 +1231,18 @@ async function removeStorageObjectsBatch(
 
     if (safeChunk.length === 0) continue;
 
+    // Enforce remaining lease budget before sending any external Storage DELETE request
+    const budget = computeEffectiveDeleteTimeoutMs(chunkLeaseDeadlineMs);
+    if (!budget.allowed) {
+      unverifiedPaths.push(...safeChunk);
+      warning =
+        warning ||
+        (budget.remainingLeaseMs === null
+          ? 'Missing or invalid cleanup lease deadline; affected objects were preserved and flagged for manual review without issuing Storage DELETE.'
+          : 'Remaining cleanup lease budget is below the minimum safe DELETE window (30s); affected objects were preserved and flagged for manual review.');
+      continue;
+    }
+
     try {
       const resp = await fetchWithTimeout(
         `${supabaseUrl}/storage/v1/object/${WEBSITE_ASSETS_BUCKET}`,
@@ -1128,7 +1251,7 @@ async function removeStorageObjectsBatch(
           headers: serviceHeaders,
           body: JSON.stringify({ prefixes: safeChunk }),
         },
-        20_000
+        budget.timeoutMs
       );
       if (resp.ok) {
         const respJson = await resp.json().catch(() => null);
@@ -1163,7 +1286,7 @@ async function removeStorageObjectsBatch(
         } else {
           unverifiedPaths.push(...safeChunk);
           warning =
-            'Storage service returned an unexpected response format; affected objects remain quarantined in manual review indefinitely.';
+            'Storage service returned an unexpected response format; affected objects were flagged for manual review. Under the 6-state reservation model, affected paths in reserved, failed, or manual_review status remain blocked until confirmed deleted or resolved by operator review.';
         }
 
         for (const dp of batchDeleted) {
@@ -1176,7 +1299,7 @@ async function removeStorageObjectsBatch(
       } else if (resp.status >= 500) {
         failedPaths.push(...safeChunk);
         unverifiedPaths.push(...safeChunk);
-        warning = `Storage service returned HTTP ${resp.status}; because the external DELETE request cannot be proven terminated, affected objects remain quarantined in manual review indefinitely.`;
+        warning = `Storage service returned HTTP ${resp.status}; because the external DELETE request cannot be proven terminated, affected objects were flagged for manual review. Under the 6-state reservation model, affected paths in reserved, failed, or manual_review status remain blocked until confirmed deleted or resolved by operator review.`;
       } else {
         failedPaths.push(...safeChunk);
         warning = 'Some storage files could not be removed automatically after database deletion.';
@@ -1184,7 +1307,7 @@ async function removeStorageObjectsBatch(
     } catch {
       unverifiedPaths.push(...safeChunk);
       warning =
-        'Storage service cleanup encountered a timeout, abort, or network error; because the external DELETE request may still complete, affected objects remain quarantined in manual review indefinitely.';
+        'Storage service cleanup encountered a timeout, abort, or network error; because the external DELETE request may still complete, affected objects were flagged for manual review. Under the 6-state reservation model, affected paths in reserved, failed, or manual_review status remain blocked until confirmed deleted or resolved by operator review.';
     }
   }
 
@@ -1364,7 +1487,291 @@ async function collectProtectedAssetPathsForOwner(
   return { protectedPaths, hadError };
 }
 
-async function recordStorageCleanupResultBestEffort(
+export interface StorageCleanupRecordResult {
+  recorded: boolean;
+  failureCode?: string;
+  failureMessage?: string;
+  lateConcurrentReferencePaths: string[];
+  rejectedReservationPaths?: string[];
+  staleLeaseRejected?: boolean;
+  deletedObjectsCount?: number;
+  cleanupStatus?: 'pending' | 'partial_failed' | 'manual_review_required' | 'completed' | 'skipped';
+  manualReviewRequired?: boolean;
+  manualReviewPaths?: string[];
+}
+
+export interface StorageCleanupRetryResponseInput {
+  websiteId: string;
+  finalStatus: 'completed' | 'partial_failed' | 'manual_review_required';
+  recordRes: StorageCleanupRecordResult;
+  deletedCount: number;
+  failedPaths: string[];
+  finalManualArr: string[];
+  finalManualRequired: boolean;
+  finalWarning?: string;
+  finalPreservedArr: string[];
+  concurrentConflicts: string[];
+}
+
+export interface StorageCleanupRetryResponsePayload {
+  ok: true;
+  success: true;
+  idempotent: false;
+  code: string;
+  message: string;
+  websiteId: string;
+  cleanupStatus: 'pending' | 'partial_failed' | 'manual_review_required' | 'completed' | 'skipped';
+  deletedStorageObjects: number;
+  failedStoragePaths: string[];
+  manualReviewRequired: boolean;
+  manualReviewAssetPaths: string[];
+  preservedReferencedAssetPaths: string[];
+  storageCleanupRecordingFailed?: boolean;
+  storageCleanupRecordingErrorCode?: string;
+  staleLeaseRejected?: boolean;
+  rejectedReservationPaths?: string[];
+  concurrentReferenceConflicts?: string[];
+  storageCleanupWarning?: string;
+}
+
+export function buildStorageCleanupRetryResponse(
+  input: StorageCleanupRetryResponseInput
+): StorageCleanupRetryResponsePayload {
+  const {
+    websiteId,
+    finalStatus,
+    recordRes,
+    deletedCount,
+    failedPaths,
+    finalManualArr,
+    finalManualRequired,
+    finalWarning,
+    finalPreservedArr,
+    concurrentConflicts,
+  } = input;
+
+  const rejectedPaths = Array.isArray(recordRes.rejectedReservationPaths)
+    ? recordRes.rejectedReservationPaths
+    : [];
+  const staleRejected = recordRes.staleLeaseRejected === true || rejectedPaths.length > 0;
+  const hasLateConflicts = recordRes.lateConcurrentReferencePaths.length > 0;
+
+  let rawEffectiveStatus =
+    recordRes.recorded && recordRes.cleanupStatus ? recordRes.cleanupStatus : finalStatus;
+  if (recordRes.recorded && (staleRejected || hasLateConflicts) && rawEffectiveStatus === 'completed') {
+    rawEffectiveStatus = 'manual_review_required';
+  }
+  const effectiveManualArr =
+    recordRes.recorded && Array.isArray(recordRes.manualReviewPaths)
+      ? recordRes.manualReviewPaths
+      : finalManualArr;
+  const effectiveManualRequired =
+    recordRes.recorded && typeof recordRes.manualReviewRequired === 'boolean'
+      ? recordRes.manualReviewRequired || staleRejected || hasLateConflicts
+      : finalManualRequired || effectiveManualArr.length > 0 || staleRejected || hasLateConflicts;
+
+  if (!recordRes.recorded) {
+    const isMissingJob = recordRes.failureCode === 'CLEANUP_JOB_NOT_FOUND';
+    const codeSuffix = recordRes.failureCode ? ` (${recordRes.failureCode})` : '';
+    const detailSuffix = recordRes.failureMessage ? ` Details: ${recordRes.failureMessage}` : '';
+    const unrecordedCleanupStatus:
+      | 'pending'
+      | 'partial_failed'
+      | 'manual_review_required'
+      | 'skipped' =
+      rawEffectiveStatus === 'completed'
+        ? isMissingJob
+          ? 'manual_review_required'
+          : 'partial_failed'
+        : rawEffectiveStatus;
+
+    const warning = isMissingJob
+      ? `Storage cleanup executed (${deletedCount} object(s) deleted), but recording the result failed because no cleanup job record exists (CLEANUP_JOB_NOT_FOUND). Storage deletions may already have occurred; manual database and Storage inspection is required. Under the 6-state reservation model, affected paths in reserved, failed, or manual_review status remain blocked until confirmed deleted or resolved by operator review.${detailSuffix}`
+      : `Storage cleanup executed (${deletedCount} object(s) deleted), but persisting the cleanup result failed${codeSuffix}. Storage deletions may already have occurred; retry recording or inspect the cleanup job manually. Under the 6-state reservation model, affected paths in reserved, failed, or manual_review status remain blocked until confirmed deleted or resolved by operator review.${detailSuffix}`;
+
+    const message = isMissingJob
+      ? `Cleanup executed, but no cleanup job record exists (CLEANUP_JOB_NOT_FOUND). Storage deletions may already have occurred; manual inspection is required.`
+      : `Cleanup executed, but recording the cleanup result failed${codeSuffix}. Storage deletions may already have occurred; please retry or inspect manually.`;
+
+    return {
+      ok: true,
+      success: true,
+      idempotent: false,
+      code: 'STORAGE_CLEANUP_RECORDING_FAILED',
+      message,
+      websiteId,
+      cleanupStatus: unrecordedCleanupStatus,
+      deletedStorageObjects: deletedCount,
+      failedStoragePaths: failedPaths,
+      manualReviewRequired: isMissingJob ? true : effectiveManualRequired,
+      manualReviewAssetPaths: effectiveManualArr,
+      preservedReferencedAssetPaths: finalPreservedArr,
+      storageCleanupRecordingFailed: true,
+      ...(recordRes.failureCode ? { storageCleanupRecordingErrorCode: recordRes.failureCode } : {}),
+      ...(concurrentConflicts.length > 0 ? { concurrentReferenceConflicts: concurrentConflicts } : {}),
+      storageCleanupWarning: warning,
+    };
+  }
+
+  const responseCode =
+    rawEffectiveStatus === 'completed'
+      ? 'STORAGE_CLEANUP_COMPLETED'
+      : rawEffectiveStatus === 'manual_review_required'
+      ? 'STORAGE_CLEANUP_MANUAL_REVIEW_REQUIRED'
+      : 'STORAGE_CLEANUP_PARTIAL';
+
+  const effectiveWarning =
+    finalWarning ||
+    (staleRejected
+      ? 'One or more deleted paths were rejected because the worker reservation token expired or did not match; affected objects were flagged for manual review.'
+      : hasLateConflicts
+      ? 'A late concurrent reference was detected for one or more reserved storage paths; manual review is required.'
+      : effectiveManualRequired
+      ? 'One or more storage objects could not be proven exclusive and were preserved for manual review.'
+      : undefined);
+
+  return {
+    ok: true,
+    success: true,
+    idempotent: false,
+    code: responseCode,
+    message:
+      rawEffectiveStatus === 'completed'
+        ? 'Pending storage cleanup completed successfully.'
+        : rawEffectiveStatus === 'manual_review_required'
+        ? 'Unconfirmed or ambiguous storage objects were flagged for manual review. Under the 6-state reservation model, affected paths in reserved, failed, or manual_review status remain blocked until confirmed deleted or resolved by operator review.'
+        : 'Storage cleanup retried, though some objects remain pending retry.',
+    websiteId,
+    cleanupStatus: rawEffectiveStatus,
+    deletedStorageObjects: deletedCount,
+    failedStoragePaths: failedPaths,
+    manualReviewRequired: effectiveManualRequired,
+    manualReviewAssetPaths: effectiveManualArr,
+    preservedReferencedAssetPaths: finalPreservedArr,
+    ...(staleRejected ? { staleLeaseRejected: true } : {}),
+    ...(rejectedPaths.length > 0 ? { rejectedReservationPaths: rejectedPaths } : {}),
+    ...(concurrentConflicts.length > 0 ? { concurrentReferenceConflicts: concurrentConflicts } : {}),
+    ...(effectiveWarning ? { storageCleanupWarning: effectiveWarning } : {}),
+  };
+}
+
+export function buildDeleteRecordingOutcome(params: {
+  cleanupRecordedStatus: 'pending' | 'partial_failed' | 'manual_review_required' | 'completed' | 'skipped';
+  deletedCount: number;
+  manualReviewRequired: boolean;
+  existingWarning?: string;
+  recordRes: StorageCleanupRecordResult;
+}): {
+  storageCleanupStatus: 'pending' | 'partial_failed' | 'manual_review_required' | 'completed' | 'skipped';
+  manualReviewRequired: boolean;
+  storageCleanupWarning?: string;
+  storageCleanupRecordingFailed?: true;
+  storageCleanupRecordingErrorCode?: string;
+  staleLeaseRejected?: true;
+  rejectedReservationPaths?: string[];
+} {
+  const { cleanupRecordedStatus, deletedCount, manualReviewRequired, existingWarning, recordRes } =
+    params;
+  if (recordRes.recorded) {
+    const rejectedPaths = Array.isArray(recordRes.rejectedReservationPaths)
+      ? recordRes.rejectedReservationPaths
+      : [];
+    const staleRejected = recordRes.staleLeaseRejected === true || rejectedPaths.length > 0;
+    const hasLateConflicts = recordRes.lateConcurrentReferencePaths.length > 0;
+    const resolvedStatus =
+      (staleRejected || hasLateConflicts) && cleanupRecordedStatus === 'completed'
+        ? 'manual_review_required'
+        : recordRes.cleanupStatus && (staleRejected || hasLateConflicts)
+        ? recordRes.cleanupStatus
+        : cleanupRecordedStatus;
+    const resolvedWarning =
+      existingWarning ||
+      (staleRejected
+        ? 'Database deletion committed, but one or more storage paths failed reservation token or lease-expiry fencing and were flagged for manual review.'
+        : hasLateConflicts
+        ? 'Database deletion committed, but a late concurrent reference was detected for one or more reserved paths; manual review is required.'
+        : undefined);
+    return {
+      storageCleanupStatus: resolvedStatus,
+      manualReviewRequired: manualReviewRequired || staleRejected || hasLateConflicts,
+      ...(resolvedWarning ? { storageCleanupWarning: resolvedWarning } : {}),
+      ...(staleRejected ? { staleLeaseRejected: true as const } : {}),
+      ...(rejectedPaths.length > 0 ? { rejectedReservationPaths: rejectedPaths } : {}),
+    };
+  }
+
+  const isMissingJob = recordRes.failureCode === 'CLEANUP_JOB_NOT_FOUND';
+  const codeSuffix = recordRes.failureCode ? ` (${recordRes.failureCode})` : '';
+  const detailSuffix = recordRes.failureMessage ? ` Details: ${recordRes.failureMessage}` : '';
+  const unrecordedStatus =
+    cleanupRecordedStatus === 'completed'
+      ? isMissingJob
+        ? 'manual_review_required'
+        : 'partial_failed'
+      : cleanupRecordedStatus;
+
+  const warning = isMissingJob
+    ? `Database deletion committed and Storage cleanup may already have run (${deletedCount} object(s) deleted), but recording the cleanup result failed because no cleanup job record exists (CLEANUP_JOB_NOT_FOUND). Manual database and Storage inspection is required. Under the 6-state reservation model, affected paths in reserved, failed, or manual_review status remain blocked until confirmed deleted or resolved by operator review.${detailSuffix}`
+    : `Database deletion committed and Storage cleanup may already have run (${deletedCount} object(s) deleted), but recording the cleanup result failed${codeSuffix}. Retry storage cleanup recording or inspect the cleanup job manually. Under the 6-state reservation model, affected paths in reserved, failed, or manual_review status remain blocked until confirmed deleted or resolved by operator review.${detailSuffix}`;
+
+  return {
+    storageCleanupStatus: unrecordedStatus,
+    manualReviewRequired: isMissingJob ? true : manualReviewRequired,
+    storageCleanupWarning: warning,
+    storageCleanupRecordingFailed: true,
+    ...(recordRes.failureCode ? { storageCleanupRecordingErrorCode: recordRes.failureCode } : {}),
+  };
+}
+
+export function shouldSkipZeroPathCleanupRecording(params: {
+  storageCleanupJobId: unknown;
+  rpcOwnerUserId: unknown;
+  hasValidOwnerUid: boolean;
+  hasValidWebsiteMatch: boolean;
+  hasValidIsSharedFlag: boolean;
+  hasValidDeletedStoreId: boolean;
+  hasInconsistentSharedState: boolean;
+  hasMismatchedDeletedStoreId: boolean;
+  siblingLookupFailed: boolean;
+  rpcManualReviewRequired: boolean;
+  manualReviewRequired: boolean;
+  rpcCleanupObjectPathsRaw: unknown;
+  rpcManualReviewPathsRaw: unknown;
+  manualReviewAssetPaths: string[];
+  preRpcWebsiteScopedPathCount: number;
+  preRpcWebsiteUncertainPathCount: number;
+  deletedCount: number;
+  failedPathCount: number;
+  abortedPathCount: number;
+  unverifiedPathCount: number;
+}): boolean {
+  const isStrictlyEmptyArray = (val: unknown): boolean => Array.isArray(val) && val.length === 0;
+
+  return (
+    params.storageCleanupJobId === null &&
+    params.rpcOwnerUserId === null &&
+    params.hasValidOwnerUid === false &&
+    params.hasValidWebsiteMatch === true &&
+    params.hasValidIsSharedFlag === true &&
+    params.hasValidDeletedStoreId === true &&
+    params.hasInconsistentSharedState === false &&
+    params.hasMismatchedDeletedStoreId === false &&
+    params.siblingLookupFailed === false &&
+    params.rpcManualReviewRequired === false &&
+    params.manualReviewRequired === false &&
+    isStrictlyEmptyArray(params.rpcCleanupObjectPathsRaw) &&
+    isStrictlyEmptyArray(params.rpcManualReviewPathsRaw) &&
+    params.manualReviewAssetPaths.length === 0 &&
+    params.preRpcWebsiteScopedPathCount === 0 &&
+    params.preRpcWebsiteUncertainPathCount === 0 &&
+    params.deletedCount === 0 &&
+    params.failedPathCount === 0 &&
+    params.abortedPathCount === 0 &&
+    params.unverifiedPathCount === 0
+  );
+}
+
+export async function recordStorageCleanupResultBestEffort(
   supabaseUrl: string,
   serviceHeaders: Record<string, string>,
   params: {
@@ -1378,14 +1785,7 @@ async function recordStorageCleanupResultBestEffort(
     manualReviewPaths?: string[];
     error?: string | null;
   }
-): Promise<{
-  recorded: boolean;
-  lateConcurrentReferencePaths: string[];
-  deletedObjectsCount?: number;
-  cleanupStatus?: 'pending' | 'partial_failed' | 'manual_review_required' | 'completed' | 'skipped';
-  manualReviewRequired?: boolean;
-  manualReviewPaths?: string[];
-}> {
+): Promise<StorageCleanupRecordResult> {
   try {
     const resp = await fetchWithTimeout(
       `${supabaseUrl}/rest/v1/rpc/admin_record_website_storage_cleanup_result`,
@@ -1412,29 +1812,93 @@ async function recordStorageCleanupResultBestEffort(
               : null,
         }),
       },
-      12_000
+      STORAGE_RECORD_RPC_TIMEOUT_MS
     );
-    if (!resp.ok) {
-      return { recorded: false, lateConcurrentReferencePaths: [] };
+
+    const rawText = await resp.text().catch(() => '');
+    let parsed: unknown = null;
+    let jsonValid = false;
+    if (rawText.trim().length > 0) {
+      try {
+        parsed = JSON.parse(rawText);
+        jsonValid = true;
+      } catch {
+        jsonValid = false;
+      }
     }
-    const payload = (await resp.json().catch(() => null)) as {
-      lateConcurrentReferencePaths?: unknown;
-      deletedObjectsCount?: unknown;
-      cleanupStatus?: unknown;
-      manualReviewRequired?: unknown;
-      manualReviewPaths?: unknown;
-    } | null;
-    const lateConcurrentReferencePaths = Array.isArray(payload?.lateConcurrentReferencePaths)
+
+    const payload =
+      jsonValid && parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? (parsed as {
+            success?: unknown;
+            code?: unknown;
+            message?: unknown;
+            error?: unknown;
+            lateConcurrentReferencePaths?: unknown;
+            rejectedReservationPaths?: unknown;
+            staleLeaseRejected?: unknown;
+            deletedObjectsCount?: unknown;
+            cleanupStatus?: unknown;
+            manualReviewRequired?: unknown;
+            manualReviewPaths?: unknown;
+          })
+        : null;
+
+    const rpcCode =
+      typeof payload?.code === 'string' && payload.code.trim().length > 0
+        ? payload.code.trim()
+        : undefined;
+    const rpcMessage =
+      typeof payload?.message === 'string' && payload.message.trim().length > 0
+        ? payload.message.trim()
+        : typeof payload?.error === 'string' && payload.error.trim().length > 0
+        ? payload.error.trim()
+        : undefined;
+
+    if (!resp.ok) {
+      return {
+        recorded: false,
+        failureCode: rpcCode || `HTTP_${resp.status}`,
+        failureMessage: rpcMessage || `Storage cleanup recording RPC failed with HTTP ${resp.status}.`,
+        lateConcurrentReferencePaths: [],
+      };
+    }
+
+    if (!payload) {
+      return {
+        recorded: false,
+        failureCode: 'MALFORMED_RECORDING_RESPONSE',
+        failureMessage: 'Storage cleanup recording RPC returned an empty or malformed JSON response.',
+        lateConcurrentReferencePaths: [],
+      };
+    }
+
+    if (payload.success !== true) {
+      return {
+        recorded: false,
+        failureCode: rpcCode || 'RECORDING_RPC_REJECTED',
+        failureMessage: rpcMessage || 'Storage cleanup recording RPC did not confirm success.',
+        lateConcurrentReferencePaths: [],
+      };
+    }
+
+    const lateConcurrentReferencePaths = Array.isArray(payload.lateConcurrentReferencePaths)
       ? payload.lateConcurrentReferencePaths.filter(
           (p): p is string => typeof p === 'string' && p.length > 0
         )
       : [];
+    const rejectedReservationPaths = Array.isArray(payload.rejectedReservationPaths)
+      ? payload.rejectedReservationPaths.filter(
+          (p): p is string => typeof p === 'string' && p.length > 0
+        )
+      : [];
+    const staleLeaseRejected = payload.staleLeaseRejected === true;
     const deletedObjectsCount =
-      typeof payload?.deletedObjectsCount === 'number'
+      typeof payload.deletedObjectsCount === 'number'
         ? payload.deletedObjectsCount
         : undefined;
     const rawStatus =
-      typeof payload?.cleanupStatus === 'string' ? payload.cleanupStatus.trim().toLowerCase() : '';
+      typeof payload.cleanupStatus === 'string' ? payload.cleanupStatus.trim().toLowerCase() : '';
     const cleanupStatus =
       rawStatus === 'pending' ||
       rawStatus === 'partial_failed' ||
@@ -1444,25 +1908,40 @@ async function recordStorageCleanupResultBestEffort(
         ? rawStatus
         : undefined;
     const manualReviewRequired =
-      typeof payload?.manualReviewRequired === 'boolean'
+      typeof payload.manualReviewRequired === 'boolean'
         ? payload.manualReviewRequired
         : undefined;
-    const manualReviewPaths = Array.isArray(payload?.manualReviewPaths)
+    const manualReviewPaths = Array.isArray(payload.manualReviewPaths)
       ? payload.manualReviewPaths.filter(
           (p): p is string => typeof p === 'string' && p.trim().length > 0
         )
       : undefined;
+
     return {
       recorded: true,
       lateConcurrentReferencePaths,
+      ...(rejectedReservationPaths.length > 0 ? { rejectedReservationPaths } : {}),
+      ...(staleLeaseRejected ? { staleLeaseRejected } : {}),
       ...(deletedObjectsCount !== undefined ? { deletedObjectsCount } : {}),
       ...(cleanupStatus !== undefined ? { cleanupStatus } : {}),
       ...(manualReviewRequired !== undefined ? { manualReviewRequired } : {}),
       ...(manualReviewPaths !== undefined ? { manualReviewPaths } : {}),
     };
-  } catch {
-    // Non-fatal if outbox helper RPC is not yet installed or unreachable
-    return { recorded: false, lateConcurrentReferencePaths: [] };
+  } catch (err: unknown) {
+    const rawMessage = err instanceof Error ? err.message : String(err || '');
+    const isTimeout =
+      (err instanceof Error && err.name === 'AbortError') ||
+      /timeout|timed out|aborted/i.test(rawMessage);
+    return {
+      recorded: false,
+      failureCode: isTimeout ? 'RECORDING_RPC_TIMEOUT' : 'RECORDING_RPC_NETWORK_ERROR',
+      failureMessage:
+        rawMessage ||
+        (isTimeout
+          ? 'Storage cleanup recording RPC timed out.'
+          : 'Network error calling storage cleanup recording RPC.'),
+      lateConcurrentReferencePaths: [],
+    };
   }
 }
 
@@ -1574,14 +2053,20 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
     action === 'renew' ||
     action === 'delete' ||
     action === 'retry_storage_cleanup';
+  const isListCleanupsAction = action === 'list_storage_cleanups';
   const isPaymentAction = action === 'approve_payment' || action === 'reject_payment';
   const isGatewayConfigAction = action === 'update_payment_gateway_config';
 
-  if (!isWebsiteTargetedAction && !isPaymentAction && !isGatewayConfigAction) {
+  if (
+    !isWebsiteTargetedAction &&
+    !isListCleanupsAction &&
+    !isPaymentAction &&
+    !isGatewayConfigAction
+  ) {
     sendJson(res, 400, {
       code: 'INVALID_ACTION',
       error:
-        'Unsupported action. Expected suspend, reactivate, renew, delete, retry_storage_cleanup, approve_payment, reject_payment, or update_payment_gateway_config.',
+        'Unsupported action. Expected suspend, reactivate, renew, delete, retry_storage_cleanup, list_storage_cleanups, approve_payment, reject_payment, or update_payment_gateway_config.',
     });
     return;
   }
@@ -1940,6 +2425,48 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
       return;
     }
 
+    if (action === 'list_storage_cleanups') {
+      const requestedLimit = Number(rawBody.limit);
+      const safeLimit = Number.isFinite(requestedLimit)
+        ? Math.min(Math.max(Math.trunc(requestedLimit), 1), 200)
+        : 50;
+
+      const listResp = await fetchWithTimeout(
+        `${env.supabaseUrl}/rest/v1/rpc/admin_get_pending_website_storage_cleanups`,
+        {
+          method: 'POST',
+          headers: serviceHeaders,
+          body: JSON.stringify({ p_admin_id: callerId, p_limit: safeLimit }),
+        },
+        STORAGE_RECORD_RPC_TIMEOUT_MS
+      );
+      if (!listResp.ok) {
+        sendJson(res, 502, {
+          code: 'STORAGE_CLEANUP_LIST_FAILED',
+          error: 'Unable to load storage cleanup jobs from the server.',
+        });
+        return;
+      }
+      const listPayload = (await listResp.json().catch(() => null)) as {
+        success?: boolean;
+        jobs?: unknown[];
+      } | null;
+      if (!listPayload || listPayload.success !== true || !Array.isArray(listPayload.jobs)) {
+        sendJson(res, 502, {
+          code: 'STORAGE_CLEANUP_LIST_MALFORMED',
+          error: 'Storage cleanup listing returned an invalid response.',
+        });
+        return;
+      }
+      sendJson(res, 200, {
+        ok: true,
+        success: true,
+        code: 'OK',
+        jobs: listPayload.jobs,
+      });
+      return;
+    }
+
     if (action === 'retry_storage_cleanup') {
       interface StorageCleanupJobRow {
         websiteId?: string;
@@ -1968,7 +2495,7 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
           headers: serviceHeaders,
           body: JSON.stringify({ p_admin_id: callerId, p_website_id: websiteId }),
         },
-        12_000
+        STORAGE_RECORD_RPC_TIMEOUT_MS
       );
 
       if (singleJobResp.ok) {
@@ -1993,7 +2520,7 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
             headers: serviceHeaders,
             body: JSON.stringify({ p_admin_id: callerId, p_limit: 50 }),
           },
-          12_000
+          STORAGE_RECORD_RPC_TIMEOUT_MS
         );
         if (!pendingResp.ok) {
           sendJson(res, 502, {
@@ -2236,23 +2763,38 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
           manualReviewSet.add(p);
         }
         const manualArr = Array.from(manualReviewSet);
-        await recordStorageCleanupResultBestEffort(env.supabaseUrl, serviceHeaders, {
-          websiteId,
-          adminId: callerId,
-          status: 'manual_review_required',
-          deletedCount: 0,
-          deletedPaths: [],
-          failedPaths: [],
-          manualReviewPaths: manualArr,
-          error:
-            'Failed to verify surviving sibling website/store/order references during cleanup retry; assets preserved for manual review.',
-        });
+        const abortRecordRes = await recordStorageCleanupResultBestEffort(
+          env.supabaseUrl,
+          serviceHeaders,
+          {
+            websiteId,
+            adminId: callerId,
+            status: 'manual_review_required',
+            deletedCount: 0,
+            deletedPaths: [],
+            failedPaths: [],
+            manualReviewPaths: manualArr,
+            error:
+              'Failed to verify surviving sibling website/store/order references during cleanup retry; assets preserved for manual review.',
+          }
+        );
         sendJson(res, 502, {
           code: 'STORAGE_PROTECTION_CHECK_FAILED',
           error:
             'Unable to verify surviving merchant and order assets before retrying storage cleanup; assets preserved for manual review.',
           manualReviewRequired: manualArr.length > 0,
           manualReviewAssetPaths: manualArr,
+          ...(abortRecordRes.recorded
+            ? {}
+            : {
+                storageCleanupRecordingFailed: true,
+                ...(abortRecordRes.failureCode
+                  ? { storageCleanupRecordingErrorCode: abortRecordRes.failureCode }
+                  : {}),
+                storageCleanupWarning: `Surviving reference verification failed and persisting manual_review_required status also failed${
+                  abortRecordRes.failureCode ? ` (${abortRecordRes.failureCode})` : ''
+                }. Manual database and Storage inspection is required.`,
+              }),
         });
         return;
       }
@@ -2267,6 +2809,7 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
       let finalRetryPaths: string[] = [];
       let verificationFailed = false;
       let verificationToken: string | null = null;
+      let initialLeaseDeadlineMs: number | null = null;
       const concurrentConflicts: string[] = [];
       const addConcurrentConflict = (p: string) => {
         const clean = p.trim();
@@ -2295,12 +2838,16 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
           }
         } else {
           verificationToken = globalVerifyRes.verificationToken;
+          initialLeaseDeadlineMs = globalVerifyRes.localLeaseDeadlineMs;
           for (const rp of globalVerifyRes.referencedPaths) {
             preservedRefSet.add(rp);
             protectedLowerSet.add(rp.trim().toLowerCase());
           }
           for (const ap of globalVerifyRes.abortedPaths) {
             addConcurrentConflict(ap);
+          }
+          for (const adp of globalVerifyRes.alreadyDeletedPaths) {
+            alreadyDeletedLower.add(adp.trim().toLowerCase());
           }
           for (const mp of globalVerifyRes.manualReviewPaths) {
             manualReviewSet.add(mp);
@@ -2325,6 +2872,7 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
           }
         : await removeStorageObjectsBatch(env.supabaseUrl, serviceHeaders, finalRetryPaths, {
             excludePathsLower: alreadyDeletedLower,
+            initialLeaseDeadlineMs,
             preDeleteVerify: (batchPaths) =>
               verifyStoragePathsGloballyViaRpc(env.supabaseUrl, serviceHeaders, {
                 adminId: callerId,
@@ -2375,55 +2923,20 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
       }
       const finalPreservedArr = Array.from(preservedRefSet);
 
-      const effectiveStatus =
-        recordRes.recorded && recordRes.cleanupStatus ? recordRes.cleanupStatus : finalStatus;
-      const effectiveManualArr =
-        recordRes.recorded && Array.isArray(recordRes.manualReviewPaths)
-          ? recordRes.manualReviewPaths
-          : finalManualArr;
-      const effectiveManualRequired =
-        recordRes.recorded && typeof recordRes.manualReviewRequired === 'boolean'
-          ? recordRes.manualReviewRequired
-          : finalManualRequired || effectiveManualArr.length > 0;
-
-      const responseCode =
-        effectiveStatus === 'completed'
-          ? 'STORAGE_CLEANUP_COMPLETED'
-          : effectiveStatus === 'manual_review_required'
-          ? 'STORAGE_CLEANUP_MANUAL_REVIEW_REQUIRED'
-          : 'STORAGE_CLEANUP_PARTIAL';
-
-      const effectiveWarning = !recordRes.recorded
-        ? 'Storage deletion executed, but recording the cleanup result failed; reservations remain blocked indefinitely in manual review and cannot be released.'
-        : finalWarning ||
-          (effectiveManualRequired
-            ? 'One or more storage objects could not be proven exclusive and were preserved for manual review.'
-            : undefined);
-
-      sendJson(res, 200, {
-        ok: true,
-        success: true,
-        idempotent: false,
-        code: responseCode,
-        message:
-          effectiveStatus === 'completed' && recordRes.recorded
-            ? 'Pending storage cleanup completed successfully.'
-            : !recordRes.recorded
-            ? 'Storage cleanup ran, but persisting the cleanup result failed; reservations remain blocked indefinitely until operator verification.'
-            : effectiveStatus === 'manual_review_required'
-            ? 'Unconfirmed or ambiguous storage objects were quarantined for manual review indefinitely.'
-            : 'Storage cleanup retried, though some objects remain pending retry.',
+      const retryPayload = buildStorageCleanupRetryResponse({
         websiteId,
-        cleanupStatus: effectiveStatus,
-        deletedStorageObjects: retryResult.deletedCount,
-        failedStoragePaths: retryResult.failedPaths,
-        manualReviewRequired: effectiveManualRequired,
-        manualReviewAssetPaths: effectiveManualArr,
-        preservedReferencedAssetPaths: finalPreservedArr,
-        ...(recordRes.recorded ? {} : { storageCleanupRecordingFailed: true }),
-        ...(concurrentConflicts.length > 0 ? { concurrentReferenceConflicts: concurrentConflicts } : {}),
-        ...(effectiveWarning ? { storageCleanupWarning: effectiveWarning } : {}),
+        finalStatus,
+        recordRes,
+        deletedCount: retryResult.deletedCount,
+        failedPaths: retryResult.failedPaths,
+        finalManualArr,
+        finalManualRequired,
+        finalWarning,
+        finalPreservedArr,
+        concurrentConflicts,
       });
+
+      sendJson(res, 200, { ...retryPayload });
       return;
     }
 
@@ -3006,6 +3519,8 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
       preservedReferencedObjectPaths?: unknown;
       manualReviewObjectPaths?: unknown;
       manualReviewRequired?: unknown;
+      ownerUserId?: unknown;
+      storageCleanupJobId?: unknown;
       deletedCounts?: Record<string, number>;
       auditLogId?: unknown;
     } | null;
@@ -3322,6 +3837,7 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
       const preVerifyCandidates = Array.from(cleanupPaths);
       let finalExclusiveAssetPaths: string[] = [];
       let globalVerifyFailed = false;
+      let initialLeaseDeadlineMs: number | null = null;
 
       if (preVerifyCandidates.length > 0) {
         const verifyRes = await verifyStoragePathsGloballyViaRpc(
@@ -3341,6 +3857,7 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
           }
         } else {
           verificationToken = verifyRes.verificationToken;
+          initialLeaseDeadlineMs = verifyRes.localLeaseDeadlineMs;
           for (const rp of verifyRes.referencedPaths) {
             protectedAssetPaths.add(rp);
             protectedAssetPathsLower.add(rp.trim().toLowerCase());
@@ -3375,6 +3892,7 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
           serviceHeaders,
           finalExclusiveAssetPaths,
           {
+            initialLeaseDeadlineMs,
             preDeleteVerify: (batchPaths) =>
               verifyStoragePathsGloballyViaRpc(env.supabaseUrl, serviceHeaders, {
                 adminId: callerId,
@@ -3416,27 +3934,62 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
     const manualReviewAssetPaths = Array.from(manualReviewPaths);
     const manualReviewRequired = manualReviewAssetPaths.length > 0;
 
-    const recordRes = await recordStorageCleanupResultBestEffort(env.supabaseUrl, serviceHeaders, {
-      websiteId,
-      adminId: callerId,
-      status: cleanupRecordedStatus,
+    const skipZeroPathRecording = shouldSkipZeroPathCleanupRecording({
+      storageCleanupJobId: rpcResult.storageCleanupJobId,
+      rpcOwnerUserId: rpcResult.ownerUserId,
+      hasValidOwnerUid,
+      hasValidWebsiteMatch,
+      hasValidIsSharedFlag,
+      hasValidDeletedStoreId,
+      hasInconsistentSharedState,
+      hasMismatchedDeletedStoreId,
+      siblingLookupFailed,
+      rpcManualReviewRequired: rpcResult.manualReviewRequired !== false,
+      manualReviewRequired,
+      rpcCleanupObjectPathsRaw: rpcResult.cleanupObjectPaths,
+      rpcManualReviewPathsRaw: rpcResult.manualReviewObjectPaths,
+      manualReviewAssetPaths,
+      preRpcWebsiteScopedPathCount: preRpcWebsiteScopedPaths.size,
+      preRpcWebsiteUncertainPathCount: preRpcWebsiteUncertainPaths.size,
       deletedCount: storageCleanup.deletedCount,
-      deletedPaths: storageCleanup.deletedPaths,
-      verificationToken,
-      failedPaths: storageCleanup.failedPaths,
-      manualReviewPaths: manualReviewAssetPaths,
-      error: storageCleanup.warning || null,
+      failedPathCount: storageCleanup.failedPaths.length,
+      abortedPathCount: storageCleanup.abortedPaths.length,
+      unverifiedPathCount: storageCleanup.unverifiedPaths.length,
     });
 
-    for (const lateRef of recordRes.lateConcurrentReferencePaths) {
-      addConcurrentConflict(lateRef);
+    let deleteRecordingOutcome: ReturnType<typeof buildDeleteRecordingOutcome>;
+    if (skipZeroPathRecording) {
+      deleteRecordingOutcome = {
+        storageCleanupStatus: 'skipped',
+        manualReviewRequired: false,
+      };
+    } else {
+      const recordRes = await recordStorageCleanupResultBestEffort(env.supabaseUrl, serviceHeaders, {
+        websiteId,
+        adminId: callerId,
+        status: cleanupRecordedStatus,
+        deletedCount: storageCleanup.deletedCount,
+        deletedPaths: storageCleanup.deletedPaths,
+        verificationToken,
+        failedPaths: storageCleanup.failedPaths,
+        manualReviewPaths: manualReviewAssetPaths,
+        error: storageCleanup.warning || null,
+      });
+
+      for (const lateRef of recordRes.lateConcurrentReferencePaths) {
+        addConcurrentConflict(lateRef);
+      }
+
+      deleteRecordingOutcome = buildDeleteRecordingOutcome({
+        cleanupRecordedStatus,
+        deletedCount: storageCleanup.deletedCount,
+        manualReviewRequired,
+        existingWarning: storageCleanup.warning,
+        recordRes,
+      });
     }
 
     const preservedReferencedAssetPaths = Array.from(protectedAssetPaths);
-
-    const effectiveDeleteWarning = !recordRes.recorded
-      ? 'Database deletion committed, and Storage cleanup ran, but recording the cleanup result failed; reservations remain blocked indefinitely in manual review and cannot be released.'
-      : storageCleanup.warning;
 
     sendJson(res, 200, {
       ok: true,
@@ -3457,17 +4010,30 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
       preservedSharedProductIds: rpcPreservedSharedProductIds,
       deletedCounts: rpcResult.deletedCounts || {},
       deletedStorageObjects: storageCleanup.deletedCount,
-      storageCleanupStatus: cleanupRecordedStatus,
-      manualReviewRequired,
+      storageCleanupStatus: deleteRecordingOutcome.storageCleanupStatus,
+      manualReviewRequired: deleteRecordingOutcome.manualReviewRequired,
       manualReviewAssetPaths,
       preservedReferencedAssetPaths,
-      ...(recordRes.recorded ? {} : { storageCleanupRecordingFailed: true }),
+      ...(deleteRecordingOutcome.storageCleanupRecordingFailed
+        ? { storageCleanupRecordingFailed: true }
+        : {}),
+      ...(deleteRecordingOutcome.storageCleanupRecordingErrorCode
+        ? { storageCleanupRecordingErrorCode: deleteRecordingOutcome.storageCleanupRecordingErrorCode }
+        : {}),
+      ...(deleteRecordingOutcome.staleLeaseRejected
+        ? { staleLeaseRejected: true }
+        : {}),
+      ...(deleteRecordingOutcome.rejectedReservationPaths
+        ? { rejectedReservationPaths: deleteRecordingOutcome.rejectedReservationPaths }
+        : {}),
       ...(concurrentReferenceConflicts.length > 0
         ? { concurrentReferenceConflicts }
         : {}),
       ...(storageCleanup.failedPaths.length > 0 ? { failedStoragePaths: storageCleanup.failedPaths } : {}),
       ...(storageCleanupSkipped ? { storageCleanupSkipped: true } : {}),
-      ...(effectiveDeleteWarning ? { storageCleanupWarning: effectiveDeleteWarning } : {}),
+      ...(deleteRecordingOutcome.storageCleanupWarning
+        ? { storageCleanupWarning: deleteRecordingOutcome.storageCleanupWarning }
+        : {}),
       auditLogId: typeof rpcResult.auditLogId === 'string' ? rpcResult.auditLogId : undefined,
       subdomain: actualSubdomain,
       businessName: site.business_name || actualSubdomain,

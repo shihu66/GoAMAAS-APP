@@ -300,7 +300,7 @@ export const BillingPage: React.FC = () => {
                 className="w-full py-1.5 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
               >
                 <Globe className="w-3.5 h-3.5" />
-                <span>Build Website (৳600/mo)</span>
+                <span>Build Website (৳{websiteSubscriptionPlan.priceMonthly.toLocaleString()}/mo)</span>
               </button>
             </div>
           </div>

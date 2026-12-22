@@ -1,5 +1,9 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
+  getDeleteWebsiteToastVariant,
+  getRetryStorageCleanupToastVariant,
+} from '../lib/storageCleanupFeedback';
+import {
   Product,
   Order,
   ServiceTrialRecord,
@@ -237,6 +241,7 @@ import {
   UNCATEGORIZED_LABEL,
   detachDeletedCategoryFromProducts,
   ensureUniqueCategorySlug,
+  isProductCompatibleWithCategory,
   resolveAllProductCategoryMatches,
   sanitizeCategoriesForTenant,
   sortProductCategories,
@@ -344,7 +349,7 @@ interface AppContextType {
       categoryId?: string;
       category: string;
     }>
-  ) => Promise<{ updatedCount: number; failedCount: number }>;
+  ) => Promise<{ updatedCount: number; failedCount: number; errors?: string[] }>;
   deleteProduct: (id: string) => Promise<boolean>;
   adjustProductStock: (id: string, delta: number, reason: string) => void;
   publishProductToWebsite: (
@@ -390,7 +395,7 @@ interface AppContextType {
 
   // Landing Page Builder
   landingPages: LandingPage[];
-  createLandingPage: (page: Omit<LandingPage, 'id' | 'visitors' | 'conversions' | 'updatedAt'>) => void;
+  createLandingPage: (page: Omit<LandingPage, 'id' | 'visitors' | 'conversions' | 'updatedAt'>) => LandingPage;
   updateLandingPage: (id: string, page: Partial<LandingPage>) => void;
   deleteLandingPage: (id: string) => void;
   togglePublishLandingPage: (id: string) => void;
@@ -872,6 +877,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       localStorage.removeItem('goamaas_service_trials');
       if (isSupabaseConfigured) {
         localStorage.removeItem('goamaas_onboarding');
+        localStorage.removeItem('goamaas_landingPages');
+        localStorage.removeItem('goamaas_websiteRequests');
       }
     } catch {}
   }, []);
@@ -1722,7 +1729,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     const storeScopedCategories = sortProductCategories(
-      productCategoriesRef.current.filter((c) => !site.storeId || !c.storeId || c.storeId === site.storeId)
+      productCategoriesRef.current.filter(
+        (c) =>
+          (!site.storeId || !c.storeId || c.storeId === site.storeId) &&
+          (!c.websiteId || c.websiteId === site.id)
+      )
     );
     const matchedCategories = resolveAllProductCategoryMatches(prod, storeScopedCategories);
     const explicitlyClearedCategories =
@@ -2095,6 +2106,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       // Keep website catalog & productCatalogMeta synchronized whenever linked or previously published
       const latestWebsitesCount =
         subscribedWebsitesRef.current.length > 0 ? subscribedWebsitesRef.current.length : subscribedWebsites.length;
+      if (
+        existing.websiteId &&
+        mergedConfirmed.websiteId &&
+        existing.websiteId !== mergedConfirmed.websiteId
+      ) {
+        await syncProductCatalogStateToWebsite(mergedConfirmed, {
+          targetWebsiteId: existing.websiteId,
+          forcePublish: false,
+          removeFromCatalog: true,
+        });
+      }
       const syncRes = await syncProductCatalogStateToWebsite(mergedConfirmed, {
         targetWebsiteId: mergedConfirmed.websiteId || existing.websiteId,
         forcePublish: Boolean(
@@ -2139,7 +2161,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       categoryId?: string;
       category: string;
     }>
-  ): Promise<{ updatedCount: number; failedCount: number }> => {
+  ): Promise<{ updatedCount: number; failedCount: number; errors?: string[] }> => {
     if (!patches || patches.length === 0) {
       return { updatedCount: 0, failedCount: 0 };
     }
@@ -2148,6 +2170,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const prodById = new Map<string, Product>(baseList.map((p) => [p.id, p]));
     const confirmedMap = new Map<string, Product>();
     let failedCount = 0;
+    const errors: string[] = [];
 
     for (const patch of patches) {
       const existing = prodById.get(patch.productId);
@@ -2168,6 +2191,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         );
         if (error || !data) {
           failedCount += 1;
+          if (error?.message && !errors.includes(error.message)) {
+            errors.push(error.message);
+          }
           continue;
         }
         confirmedMap.set(existing.id, {
@@ -2192,7 +2218,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     if (confirmedMap.size === 0) {
-      return { updatedCount: 0, failedCount };
+      return { updatedCount: 0, failedCount, ...(errors.length > 0 ? { errors } : {}) };
     }
 
     const nextProducts = baseList.map((p) => confirmedMap.get(p.id) || p);
@@ -2219,7 +2245,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (!site) continue;
 
       const storeScopedCategories = sortProductCategories(
-        productCategoriesRef.current.filter((c) => !site.storeId || !c.storeId || c.storeId === site.storeId)
+        productCategoriesRef.current.filter(
+          (c) =>
+            (!site.storeId || !c.storeId || c.storeId === site.storeId) &&
+            (!c.websiteId || c.websiteId === site.id)
+        )
       );
       const nextMeta = { ...(site.productCatalogMeta || {}) };
       let nextCatalog = [...(site.servicesOrProducts || [])];
@@ -2317,7 +2347,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setSubscribedWebsites((prev) => applyWebsiteBatch(prev));
     }
 
-    return { updatedCount: confirmedMap.size, failedCount };
+    return {
+      updatedCount: confirmedMap.size,
+      failedCount,
+      ...(errors.length > 0 ? { errors } : {}),
+    };
   };
 
   const deleteProduct = async (id: string): Promise<boolean> => {
@@ -2404,6 +2438,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             const matches =
               existingIds.includes(updatedCat.id) ||
               (existingIds.length === 0 &&
+                (!updatedCat.websiteId || updatedCat.websiteId === site.id) &&
                 prevNameLower.length > 0 &&
                 legacyTokens.some((t) => t.toLowerCase() === prevNameLower));
             if (!matches) return null;
@@ -2479,6 +2514,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             const matches =
               existingIds.includes(delCat.id) ||
               (existingIds.length === 0 &&
+                (!delCat.websiteId || delCat.websiteId === site.id) &&
                 delNameLower.length > 0 &&
                 legacyTokens.some((t) => t.toLowerCase() === delNameLower));
             if (!matches) return null;
@@ -2541,8 +2577,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
         }
 
+        const siteScopedCategories = storeCategories.filter(
+          (c) => !c.websiteId || c.websiteId === site.id
+        );
         const patch: Partial<SubscribedWebsite> = {
-          productCategories: storeCategories,
+          productCategories: siteScopedCategories,
           ...(options?.updatedCategory || options?.deletedCategory
             ? {
                 servicesOrProducts: nextCatalog,
@@ -2821,16 +2860,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return { category: null, error: validation.error };
     }
 
+    const hasWebsiteUpdate = 'websiteId' in updates;
+    const normalizedNextWebsiteId = hasWebsiteUpdate
+      ? typeof updates.websiteId === 'string' && updates.websiteId.trim().length > 0
+        ? updates.websiteId.trim()
+        : undefined
+      : existing.websiteId;
+
     const nowIso = new Date().toISOString();
+    const { websiteId: _prevSiteId, ...existingWithoutWebsite } = existing;
     let updatedCategory: ProductCategory = {
-      ...existing,
+      ...existingWithoutWebsite,
+      ...(normalizedNextWebsiteId ? { websiteId: normalizedNextWebsiteId } : {}),
       name: validation.normalized.name,
       slug: validation.normalized.slug,
       description: validation.normalized.description,
       imageUrl: validation.normalized.imageUrl,
       sortOrder: validation.normalized.sortOrder,
       isActive: nextIsActive,
-      ...('websiteId' in updates ? { websiteId: updates.websiteId } : {}),
       updatedAt: nowIso,
     };
 
@@ -2842,7 +2889,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         imageUrl: validation.normalized.imageUrl,
         sortOrder: validation.normalized.sortOrder,
         isActive: nextIsActive,
-        ...('websiteId' in updates ? { websiteId: updates.websiteId } : {}),
+        ...(hasWebsiteUpdate ? { websiteId: normalizedNextWebsiteId } : {}),
       });
       if (res.error) {
         const errMsg = res.error.message || 'Failed to update category';
@@ -2868,6 +2915,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const dbUpdates: Array<{ id: string; storeId: string; patch: Partial<Product> }> = [];
 
       const applyRenameToProduct = (p: Product): Product => {
+        if (targetStoreId && p.storeId && p.storeId !== targetStoreId) return p;
         const existingIds =
           Array.isArray(p.categoryIds) && p.categoryIds.length > 0
             ? p.categoryIds.filter(Boolean)
@@ -2882,6 +2930,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           existingIds.includes(id) ||
           (existingIds.length === 0 &&
             prevNameLower.length > 0 &&
+            isProductCompatibleWithCategory(p, updatedCategory) &&
             legacyTokens.some((t) => t.toLowerCase() === prevNameLower));
         if (!matched) return p;
 
@@ -2954,7 +3003,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       productsRef.current,
       existing,
       UNCATEGORIZED_LABEL,
-      nextCategories
+      nextCategories,
+      { enforceLegacyScope: true }
     );
 
     if (isSupabaseConfigured && supabase && userRef.current?.id && UUID_REGEX.test(targetStoreId)) {
@@ -4238,13 +4288,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   // Landing Page Builder
   const [landingPages, setLandingPages] = useState<LandingPage[]>(() =>
-    isSupabaseConfigured ? [] : getStored('landingPages', INITIAL_LANDING_PAGES)
+    getStored('landingPages', isSupabaseConfigured ? [] : INITIAL_LANDING_PAGES)
   );
   useEffect(() => setStored('landingPages', landingPages), [landingPages]);
 
   const createLandingPage = (
     pageData: Omit<LandingPage, 'id' | 'visitors' | 'conversions' | 'updatedAt'>
-  ) => {
+  ): LandingPage => {
     const newPage: LandingPage = {
       ...pageData,
       id: `lp-${Date.now()}`,
@@ -4254,6 +4304,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
     setLandingPages((prev) => [newPage, ...prev]);
     showToast(`Landing page "${pageData.title}" created!`, 'success');
+    return newPage;
   };
 
   const updateLandingPage = (id: string, updated: Partial<LandingPage>) => {
@@ -4280,7 +4331,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   // Automations
   const [automations, setAutomations] = useState<AIAutomation[]>(() =>
-    isSupabaseConfigured ? [] : getStored('automations', INITIAL_AUTOMATIONS)
+    getStored('automations', INITIAL_AUTOMATIONS)
   );
   useEffect(() => setStored('automations', automations), [automations]);
 
@@ -4313,7 +4364,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   // Website Requests
   const [websiteRequests, setWebsiteRequests] = useState<WebsiteRequest[]>(() =>
-    isSupabaseConfigured ? [] : getStored('websiteRequests', INITIAL_WEBSITE_REQUESTS)
+    getStored('websiteRequests', isSupabaseConfigured ? [] : INITIAL_WEBSITE_REQUESTS)
   );
   useEffect(() => setStored('websiteRequests', websiteRequests), [websiteRequests]);
 
@@ -4327,6 +4378,50 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       createdAt: new Date().toISOString().split('T')[0],
     };
     setWebsiteRequests((prev) => [newReq, ...prev]);
+
+    if (isSupabaseConfigured && user?.id && UUID_REGEX.test(user.id)) {
+      const ticketNumber = `WEB-${Date.now().toString().slice(-5)}`;
+      const summary = [
+        `Business: ${req.businessName} (${req.businessCategory})`,
+        `Architecture: ${req.desiredType}`,
+        `Package: ${req.budgetTier}`,
+        `Contact: ${req.contactName} | ${req.phone} | ${req.email}`,
+        `Features: ${req.requiredFeatures.join(', ') || 'Standard'}`,
+        `Brief: ${req.description}`,
+      ].join('\n');
+
+      void (async () => {
+        const { data, error } = await createSupportTicketInDb({
+          userId: user.id,
+          ticketNumber,
+          subject: `Custom Website Request — ${req.businessName}`,
+          category: 'Website Service',
+          priority: 'medium',
+          messages: [
+            {
+              id: `msg-${Date.now()}`,
+              sender: req.contactName || user.name || 'Merchant',
+              text: summary,
+              timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+              isStaff: false,
+            },
+          ],
+        });
+        if (error) {
+          showToast(
+            `Saved locally, but could not sync ticket to support queue: ${error.message}`,
+            'warning'
+          );
+          return;
+        }
+        if (data) {
+          setSupportTickets((prev) => [data, ...prev.filter((t) => t.id !== data.id)]);
+        }
+        showToast('Custom website inquiry submitted and logged to Support!', 'success');
+      })();
+      return;
+    }
+
     showToast('Your custom website inquiry has been logged for engineering review!', 'success');
   };
 
@@ -5578,8 +5673,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       };
     }
 
-    if (res.cleanupStatus === 'partial_failed' || res.cleanupStatus === 'skipped') {
-      showToast(res.storageCleanupWarning || res.message, 'warning');
+    const retryToastVariant = getRetryStorageCleanupToastVariant(res);
+    if (retryToastVariant === 'warning') {
+      showToast(
+        res.storageCleanupWarning || res.message || 'Storage cleanup result could not be recorded.',
+        'warning'
+      );
     } else {
       showToast(res.message || 'Storage asset cleanup completed.', 'success');
     }
@@ -5691,10 +5790,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const baseOkMsg =
           res.message ||
           'Website and all exclusively associated store data were permanently deleted.';
+        const recordingPrefix =
+          res.storageCleanupRecordingFailed === true
+            ? `Cleanup Executed — Result Not Recorded${
+                res.storageCleanupRecordingErrorCode
+                  ? ` (${res.storageCleanupRecordingErrorCode})`
+                  : ''
+              }: `
+            : '';
         const okMsg = res.storageCleanupWarning
-          ? `${baseOkMsg} Warning: ${res.storageCleanupWarning}`
+          ? `${recordingPrefix}${baseOkMsg} Warning: ${res.storageCleanupWarning}`
+          : res.storageCleanupRecordingFailed === true
+          ? `${recordingPrefix}${baseOkMsg} Storage cleanup result was not recorded in the database.`
           : baseOkMsg;
-        showToast(okMsg, res.storageCleanupWarning ? 'warning' : 'info');
+        showToast(okMsg, getDeleteWebsiteToastVariant(res));
         return {
           ...res,
           success: true,
@@ -6063,8 +6172,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (local && isWebsiteTrulyLive(local)) {
       const localCategories =
         local.productCategories && local.productCategories.length > 0
-          ? local.productCategories
-          : productCategories.filter((c) => !local.storeId || !c.storeId || c.storeId === local.storeId);
+          ? local.productCategories.filter((c) => !c.websiteId || c.websiteId === local.id)
+          : productCategories.filter(
+              (c) =>
+                (!local.storeId || !c.storeId || c.storeId === local.storeId) &&
+                (!c.websiteId || c.websiteId === local.id)
+            );
       const activeLocalCategories = localCategories.filter((c) => c && c.isActive);
       const linkedLocalProducts = products.filter((p) => p.websiteId === local.id);
       const resolvedProducts =

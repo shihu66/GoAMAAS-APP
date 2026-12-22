@@ -32,17 +32,31 @@ export const LandingPageBuilderPage: React.FC = () => {
     updateLandingPage,
     deleteLandingPage,
     togglePublishLandingPage,
-    showToast,
+    subscribedWebsites,
+    products,
+    activeStore,
   } = useApp();
 
   const [activeTab, setActiveTab] = useState<'pages' | 'editor'>('pages');
-  const [selectedPage, setSelectedPage] = useState<LandingPage>(landingPages[0]);
+  const [selectedPageId, setSelectedPageId] = useState<string | null>(() => landingPages[0]?.id || null);
+  const [linkedProductId, setLinkedProductId] = useState<string>(() => products[0]?.id || '');
   const [previewDevice, setPreviewDevice] = useState<'desktop' | 'mobile'>('desktop');
 
   // Modals
   const [isTemplateModalOpen, setIsTemplateModalOpen] = useState(false);
   const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
   const [pageToDelete, setPageToDelete] = useState<LandingPage | null>(null);
+
+  const selectedPage =
+    landingPages.find((lp) => lp.id === selectedPageId) || landingPages[0] || null;
+  const primaryWebsite =
+    subscribedWebsites.find((w) => w.storeId === activeStore?.id) || subscribedWebsites[0] || null;
+  const storefrontHost =
+    primaryWebsite?.fullDomainUrl ||
+    (activeStore?.slug ? `${activeStore.slug}.amaas.xyz` : 'yourstore.amaas.xyz');
+  const featuredProduct =
+    products.find((p) => p.id === linkedProductId) || products[0] || null;
+  const currencySymbol = activeStore?.currency || '৳';
 
   // Template options
   const templates = [
@@ -76,12 +90,16 @@ export const LandingPageBuilderPage: React.FC = () => {
     const title = `Campaign Drop #${landingPages.length + 1}`;
     const slug = `campaign-${Date.now().toString().slice(-4)}`;
 
-    createLandingPage({
+    const created = createLandingPage({
       title,
       slug,
       templateId,
-      headline: 'Experience Premium Quality Direct to Your Door',
-      subheadline: 'Crafted with premium materials and backed by our 7-day hassle-free exchange guarantee.',
+      headline: featuredProduct
+        ? `${featuredProduct.name} — Direct From ${activeStore?.name || 'Our Store'}`
+        : 'Experience Premium Quality Direct to Your Door',
+      subheadline:
+        featuredProduct?.description?.trim() ||
+        'Crafted with premium quality and fast Cash-on-Delivery service.',
       ctaText: 'Order Now via Cash on Delivery',
       ctaLink: '#checkout',
       themeColor,
@@ -97,26 +115,24 @@ export const LandingPageBuilderPage: React.FC = () => {
       },
     });
 
+    setSelectedPageId(created.id);
     setIsTemplateModalOpen(false);
-    showToast('New landing page draft initiated! Opening editor...', 'success');
+    setActiveTab('editor');
   };
 
   const handleOpenEditor = (page: LandingPage) => {
-    setSelectedPage(page);
+    setSelectedPageId(page.id);
     setActiveTab('editor');
   };
 
   const handleToggleSection = (sectionKey: keyof LandingPage['sections']) => {
     if (!selectedPage) return;
-    const updated = {
-      ...selectedPage,
+    updateLandingPage(selectedPage.id, {
       sections: {
         ...selectedPage.sections,
         [sectionKey]: !selectedPage.sections[sectionKey],
       },
-    };
-    setSelectedPage(updated);
-    updateLandingPage(selectedPage.id, updated);
+    });
   };
 
   return (
@@ -254,6 +270,16 @@ export const LandingPageBuilderPage: React.FC = () => {
           </div>
           )}
         </div>
+      ) : !selectedPage ? (
+        <EmptyState
+          icon={Layers}
+          title="No landing page selected"
+          description="Choose a template to create your first campaign landing page."
+          primaryAction={{
+            label: 'Create New Page',
+            onClick: () => setIsTemplateModalOpen(true),
+          }}
+        />
       ) : (
         /* VIEW 2: Visual Editor & Live Preview Split */
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
@@ -265,6 +291,7 @@ export const LandingPageBuilderPage: React.FC = () => {
               </span>
               <div className="flex items-center gap-2">
                 <button
+                  type="button"
                   onClick={() => togglePublishLandingPage(selectedPage.id)}
                   className={`px-3 py-1 rounded-lg text-[11px] font-bold uppercase cursor-pointer ${
                     selectedPage.status === 'published'
@@ -279,6 +306,25 @@ export const LandingPageBuilderPage: React.FC = () => {
 
             {/* Page Meta */}
             <div className="space-y-3">
+              {products.length > 0 && (
+                <div>
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Featured Catalog Product
+                  </label>
+                  <select
+                    value={featuredProduct?.id || ''}
+                    onChange={(e) => setLinkedProductId(e.target.value)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white"
+                  >
+                    {products.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name} ({currencySymbol}{p.price.toLocaleString()})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
               <div>
                 <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
                   Campaign Title
@@ -286,11 +332,7 @@ export const LandingPageBuilderPage: React.FC = () => {
                 <input
                   type="text"
                   value={selectedPage.title}
-                  onChange={(e) => {
-                    const updated = { ...selectedPage, title: e.target.value };
-                    setSelectedPage(updated);
-                    updateLandingPage(selectedPage.id, updated);
-                  }}
+                  onChange={(e) => updateLandingPage(selectedPage.id, { title: e.target.value })}
                   className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white"
                 />
               </div>
@@ -304,11 +346,7 @@ export const LandingPageBuilderPage: React.FC = () => {
                   <input
                     type="text"
                     value={selectedPage.slug}
-                    onChange={(e) => {
-                      const updated = { ...selectedPage, slug: e.target.value };
-                      setSelectedPage(updated);
-                      updateLandingPage(selectedPage.id, updated);
-                    }}
+                    onChange={(e) => updateLandingPage(selectedPage.id, { slug: e.target.value })}
                     className="flex-1 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white"
                   />
                 </div>
@@ -321,11 +359,7 @@ export const LandingPageBuilderPage: React.FC = () => {
                 <textarea
                   rows={2}
                   value={selectedPage.headline}
-                  onChange={(e) => {
-                    const updated = { ...selectedPage, headline: e.target.value };
-                    setSelectedPage(updated);
-                    updateLandingPage(selectedPage.id, updated);
-                  }}
+                  onChange={(e) => updateLandingPage(selectedPage.id, { headline: e.target.value })}
                   className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white"
                 />
               </div>
@@ -337,11 +371,7 @@ export const LandingPageBuilderPage: React.FC = () => {
                 <textarea
                   rows={3}
                   value={selectedPage.subheadline}
-                  onChange={(e) => {
-                    const updated = { ...selectedPage, subheadline: e.target.value };
-                    setSelectedPage(updated);
-                    updateLandingPage(selectedPage.id, updated);
-                  }}
+                  onChange={(e) => updateLandingPage(selectedPage.id, { subheadline: e.target.value })}
                   className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white"
                 />
               </div>
@@ -353,11 +383,7 @@ export const LandingPageBuilderPage: React.FC = () => {
                 <input
                   type="text"
                   value={selectedPage.ctaText}
-                  onChange={(e) => {
-                    const updated = { ...selectedPage, ctaText: e.target.value };
-                    setSelectedPage(updated);
-                    updateLandingPage(selectedPage.id, updated);
-                  }}
+                  onChange={(e) => updateLandingPage(selectedPage.id, { ctaText: e.target.value })}
                   className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white"
                 />
               </div>
@@ -370,13 +396,10 @@ export const LandingPageBuilderPage: React.FC = () => {
                 <div className="flex items-center gap-2">
                   {['#2563EB', '#0EA5E9', '#10B981', '#D97706', '#8B5CF6', '#E11D48'].map((col) => (
                     <button
+                      type="button"
                       key={col}
-                      onClick={() => {
-                        const updated = { ...selectedPage, themeColor: col };
-                        setSelectedPage(updated);
-                        updateLandingPage(selectedPage.id, updated);
-                      }}
-                      className={`w-6 h-6 rounded-full transition-transform ${
+                      onClick={() => updateLandingPage(selectedPage.id, { themeColor: col })}
+                      className={`w-6 h-6 rounded-full transition-transform cursor-pointer ${
                         selectedPage.themeColor === col ? 'ring-2 ring-offset-2 ring-slate-900 dark:ring-white scale-110' : ''
                       }`}
                       style={{ backgroundColor: col }}
@@ -453,7 +476,7 @@ export const LandingPageBuilderPage: React.FC = () => {
               {/* Minimal Preview Domain Bar */}
               <div className="bg-slate-900 px-4 py-2.5 border-b border-slate-800 flex items-center justify-between text-[11px] text-slate-400">
                 <Globe className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                <span className="font-mono text-slate-300 truncate px-2">shop.goamaas.com/p/{selectedPage.slug}</span>
+                <span className="font-mono text-slate-300 truncate px-2">{storefrontHost}/p/{selectedPage.slug}</span>
                 <span className="text-[10px] text-blue-400 font-semibold uppercase tracking-wider">Preview</span>
               </div>
 
@@ -525,10 +548,13 @@ export const LandingPageBuilderPage: React.FC = () => {
                         className="w-full px-3 py-2 rounded-lg border bg-white dark:bg-slate-800 text-[11px]"
                       />
                       <button
+                        type="button"
                         style={{ backgroundColor: selectedPage.themeColor }}
                         className="w-full py-2.5 rounded-lg text-white font-bold text-xs"
                       >
-                        Confirm Cash on Delivery Order (৳1,850)
+                        {featuredProduct
+                          ? `Confirm Cash on Delivery Order (${currencySymbol}${featuredProduct.price.toLocaleString()})`
+                          : 'Confirm Cash on Delivery Order'}
                       </button>
                     </div>
                   </div>

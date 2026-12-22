@@ -75,7 +75,7 @@ BEGIN
 
   SELECT array_agg(req.col ORDER BY req.col)
   INTO v_missing_cols
-  FROM unnest(ARRAY['id', 'user_id', 'store_id', 'payment_status', 'status', 'deployment_status', 'grace_period_end']) AS req(col)
+  FROM unnest(ARRAY['id', 'user_id', 'store_id', 'payment_status', 'status', 'deployment_status', 'current_period_end']) AS req(col)
   WHERE NOT EXISTS (
     SELECT 1 FROM information_schema.columns c
     WHERE c.table_schema = 'public' AND c.table_name = 'subscribed_websites' AND c.column_name = req.col
@@ -225,6 +225,35 @@ ALTER TABLE public.product_category_assignments NO FORCE ROW LEVEL SECURITY;
 
 
 -- ------------------------------------------------------------------------------
+-- 2b. INTERNAL BACKFILL STATE MARKER (PREVENTS RE-RUNNING ONE-TIME BACKFILL)
+--     Tracks completion of the initial legacy public.products.category backfill
+--     so repeated migration runs NEVER recreate assignments that merchants
+--     intentionally removed afterward. Service-role only; zero PUBLIC/anon/auth grants.
+-- ------------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.product_category_migration_state (
+  backfill_key        TEXT        PRIMARY KEY,
+  applied_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  categories_created  INTEGER     NOT NULL DEFAULT 0 CHECK (categories_created >= 0),
+  assignments_created INTEGER     NOT NULL DEFAULT 0 CHECK (assignments_created >= 0)
+);
+
+ALTER TABLE public.product_category_migration_state ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.product_category_migration_state NO FORCE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Product category migration state service role policy" ON public.product_category_migration_state;
+CREATE POLICY "Product category migration state service role policy"
+  ON public.product_category_migration_state
+  AS PERMISSIVE
+  FOR ALL
+  TO service_role
+  USING (true)
+  WITH CHECK (true);
+
+REVOKE ALL ON TABLE public.product_category_migration_state FROM PUBLIC, anon, authenticated;
+GRANT ALL ON TABLE public.product_category_migration_state TO service_role;
+
+
+-- ------------------------------------------------------------------------------
 -- 3. SECURITY & TENANT-SCOPE VALIDATION TRIGGERS (NEW TABLES ONLY)
 -- ------------------------------------------------------------------------------
 
@@ -237,6 +266,7 @@ DECLARE
   v_store_owner_id UUID;
   v_clean_img      TEXT;
   v_norm_img       TEXT;
+  v_conflict_count INTEGER;
 BEGIN
   IF TG_OP = 'UPDATE' AND NEW.store_id IS DISTINCT FROM OLD.store_id THEN
     RAISE EXCEPTION 'Access denied: Cannot transfer product categories between stores.';
@@ -313,6 +343,26 @@ BEGIN
       IF v_store_owner_id IS NULL OR v_site_user_id IS NULL OR v_store_owner_id <> v_site_user_id THEN
         RAISE EXCEPTION 'Access denied: Category website_id belongs to a different merchant.';
       END IF;
+    END IF;
+  END IF;
+
+  -- Prevent narrowing or switching a category's website scope while incompatible
+  -- product assignments still reference it (widening to NULL is always safe).
+  IF TG_OP = 'UPDATE'
+     AND NEW.website_id IS DISTINCT FROM OLD.website_id
+     AND NEW.website_id IS NOT NULL THEN
+    SELECT count(*)::integer
+    INTO v_conflict_count
+    FROM public.product_category_assignments a
+    JOIN public.products p ON p.id = a.product_id
+    WHERE a.category_id = NEW.id
+      AND (
+        p.website_id IS DISTINCT FROM NEW.website_id
+        OR a.website_id IS DISTINCT FROM NEW.website_id
+      );
+
+    IF v_conflict_count > 0 THEN
+      RAISE EXCEPTION 'Cannot narrow category website scope: % assigned product(s) belong to another website or have no website assigned. Reassign or remove them first.', v_conflict_count;
     END IF;
   END IF;
 
@@ -453,6 +503,10 @@ CREATE TRIGGER trg_validate_product_category_assignment_scope
 -- ------------------------------------------------------------------------------
 
 -- 4.1 Public storefront category visibility check
+--     Matches GoAMAAS strict 30-day active subscription cutoff enforced by
+--     api/resolve-tenant.ts, sibling public APIs, and isWebsiteTrulyLive():
+--     blocks grace_period, past_due, suspended, cancelled, draft, unpaid,
+--     non-live, and expired current_period_end websites.
 CREATE OR REPLACE FUNCTION public.can_public_view_product_category(
   p_store_id   UUID,
   p_website_id UUID,
@@ -473,9 +527,9 @@ AS $$
       LEFT JOIN public.stores s ON s.id = p_store_id
       WHERE sw.deployment_status = 'live'
         AND sw.payment_status = 'paid'
-        AND sw.status IN ('active', 'grace_period')
-        AND sw.grace_period_end IS NOT NULL
-        AND sw.grace_period_end > NOW()
+        AND sw.status = 'active'
+        AND sw.current_period_end IS NOT NULL
+        AND sw.current_period_end > NOW()
         AND (
           sw.store_id = p_store_id
           OR (sw.store_id IS NULL AND s.id = p_store_id AND s.owner_id = sw.user_id)
@@ -529,9 +583,9 @@ AS $$
         AND p_website_id IS NOT DISTINCT FROM p.website_id
         AND sw.deployment_status = 'live'
         AND sw.payment_status = 'paid'
-        AND sw.status IN ('active', 'grace_period')
-        AND sw.grace_period_end IS NOT NULL
-        AND sw.grace_period_end > NOW()
+        AND sw.status = 'active'
+        AND sw.current_period_end IS NOT NULL
+        AND sw.current_period_end > NOW()
         AND (p_website_id IS NULL OR sw.id = p_website_id)
         AND (p.website_id IS NULL OR sw.id = p.website_id)
         AND (pc.website_id IS NULL OR sw.id = pc.website_id)
@@ -707,19 +761,37 @@ GRANT ALL ON TABLE public.product_category_assignments TO service_role;
 --      120 chars, verifies website compatibility before reusing any existing
 --      category (re-run safe), generates deterministic collision-free slugs,
 --      and inserts idempotent junction rows.
+--    - Gated by public.product_category_migration_state so repeated runs of this
+--      migration NEVER restore assignments that merchants intentionally removed.
 -- ------------------------------------------------------------------------------
 DO $_backfill_$
 DECLARE
-  v_rec               RECORD;
-  v_cat_id            UUID;
-  v_base_slug         TEXT;
-  v_candidate_slug    TEXT;
-  v_suffix            INTEGER;
-  v_suffix_str        TEXT;
-  v_next_sort         INTEGER;
-  v_safe_website      UUID;
-  v_target_cat_site   UUID;
+  v_backfill_key        CONSTANT TEXT := 'initial_products_category_text_backfill_v1';
+  v_backfill_applied_at TIMESTAMPTZ;
+  v_cats_created        INTEGER := 0;
+  v_assigns_created     INTEGER := 0;
+  v_row_count           INTEGER := 0;
+  v_rec                 RECORD;
+  v_cat_id              UUID;
+  v_base_slug           TEXT;
+  v_candidate_slug      TEXT;
+  v_suffix              INTEGER;
+  v_suffix_str          TEXT;
+  v_next_sort           INTEGER;
+  v_safe_website        UUID;
+  v_target_cat_site     UUID;
 BEGIN
+  SELECT ms.applied_at
+  INTO v_backfill_applied_at
+  FROM public.product_category_migration_state ms
+  WHERE ms.backfill_key = v_backfill_key;
+
+  IF FOUND THEN
+    RAISE NOTICE 'Initial legacy category backfill (%) already completed at %; skipping to preserve manual assignment edits and removals.',
+      v_backfill_key, v_backfill_applied_at;
+    RETURN;
+  END IF;
+
   FOR v_rec IN
     SELECT DISTINCT ON (p.store_id, p.id, LOWER(tok.clean_name))
       p.id                                                     AS product_id,
@@ -849,6 +921,10 @@ BEGIN
       ON CONFLICT (store_id, slug) DO NOTHING
       RETURNING id INTO v_cat_id;
 
+      IF v_cat_id IS NOT NULL THEN
+        v_cats_created := v_cats_created + 1;
+      END IF;
+
       IF v_cat_id IS NULL THEN
         SELECT pc.id
         INTO v_cat_id
@@ -878,8 +954,25 @@ BEGIN
         v_cat_id
       )
       ON CONFLICT (product_id, category_id) DO NOTHING;
+
+      GET DIAGNOSTICS v_row_count = ROW_COUNT;
+      v_assigns_created := v_assigns_created + v_row_count;
     END IF;
   END LOOP;
+
+  INSERT INTO public.product_category_migration_state (
+    backfill_key,
+    applied_at,
+    categories_created,
+    assignments_created
+  )
+  VALUES (
+    v_backfill_key,
+    NOW(),
+    v_cats_created,
+    v_assigns_created
+  )
+  ON CONFLICT (backfill_key) DO NOTHING;
 END $_backfill_$;
 
 
@@ -893,7 +986,12 @@ DECLARE
   v_products_oid oid;
   v_cat_oid      oid;
   v_assign_oid   oid;
+  v_state_oid    oid;
   v_pol_count    integer;
+  v_fk           record;
+  v_fk_ok        boolean;
+  v_role         text;
+  v_fn_sig       text;
 BEGIN
   -- 7.1 Verify new tables exist with RLS enabled & FORCE RLS disabled
   SELECT c.oid INTO v_cat_oid
@@ -916,7 +1014,17 @@ BEGIN
     RAISE EXCEPTION 'Postflight failed: public.product_category_assignments missing or RLS state invalid.';
   END IF;
 
-  -- 7.2 Verify exact policy counts on both new tables
+  SELECT c.oid INTO v_state_oid
+  FROM pg_catalog.pg_class c
+  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+  WHERE n.nspname = 'public' AND c.relname = 'product_category_migration_state' AND c.relkind = 'r'
+    AND c.relrowsecurity IS TRUE AND c.relforcerowsecurity IS FALSE;
+
+  IF v_state_oid IS NULL THEN
+    RAISE EXCEPTION 'Postflight failed: public.product_category_migration_state missing or RLS state invalid.';
+  END IF;
+
+  -- 7.2 Verify exact policy counts on new tables
   SELECT count(*) INTO v_pol_count
   FROM pg_catalog.pg_policies
   WHERE schemaname = 'public' AND tablename = 'product_categories';
@@ -931,12 +1039,57 @@ BEGIN
     RAISE EXCEPTION 'Postflight failed: Expected 6 RLS policies on public.product_category_assignments, found %.', v_pol_count;
   END IF;
 
-  -- 7.3 Verify least-privilege table grants (PUBLIC none, anon SELECT only, authenticated CRUD)
+  SELECT count(*) INTO v_pol_count
+  FROM pg_catalog.pg_policies
+  WHERE schemaname = 'public' AND tablename = 'product_category_migration_state';
+  IF v_pol_count <> 1 THEN
+    RAISE EXCEPTION 'Postflight failed: Expected 1 RLS policy on public.product_category_migration_state, found %.', v_pol_count;
+  END IF;
+
+  -- 7.2b Verify all required foreign keys exist with ON DELETE CASCADE (confdeltype = 'c')
+  FOR v_fk IN
+    SELECT * FROM (VALUES
+      ('product_categories',           'store_id',    'stores',              'id'),
+      ('product_categories',           'website_id',  'subscribed_websites', 'id'),
+      ('product_category_assignments', 'store_id',    'stores',              'id'),
+      ('product_category_assignments', 'website_id',  'subscribed_websites', 'id'),
+      ('product_category_assignments', 'product_id',  'products',            'id'),
+      ('product_category_assignments', 'category_id', 'product_categories',  'id')
+    ) AS req(tbl_name, col_name, ref_tbl, ref_col)
+  LOOP
+    SELECT EXISTS (
+      SELECT 1
+      FROM pg_catalog.pg_constraint con
+      JOIN pg_catalog.pg_class src ON src.oid = con.conrelid
+      JOIN pg_catalog.pg_namespace srcn ON srcn.oid = src.relnamespace
+      JOIN pg_catalog.pg_attribute srca ON srca.attrelid = src.oid AND srca.attnum = con.conkey[1]
+      JOIN pg_catalog.pg_class ref ON ref.oid = con.confrelid
+      JOIN pg_catalog.pg_namespace refn ON refn.oid = ref.relnamespace
+      JOIN pg_catalog.pg_attribute refa ON refa.attrelid = ref.oid AND refa.attnum = con.confkey[1]
+      WHERE con.contype = 'f'
+        AND srcn.nspname = 'public'
+        AND src.relname = v_fk.tbl_name
+        AND pg_catalog.array_length(con.conkey, 1) = 1
+        AND srca.attname = v_fk.col_name
+        AND refn.nspname = 'public'
+        AND ref.relname = v_fk.ref_tbl
+        AND pg_catalog.array_length(con.confkey, 1) = 1
+        AND refa.attname = v_fk.ref_col
+        AND con.confdeltype = 'c'
+    ) INTO v_fk_ok;
+
+    IF NOT v_fk_ok THEN
+      RAISE EXCEPTION 'Postflight failed: Missing required ON DELETE CASCADE foreign key %.% -> public.%(%).',
+        v_fk.tbl_name, v_fk.col_name, v_fk.ref_tbl, v_fk.ref_col;
+    END IF;
+  END LOOP;
+
+  -- 7.3 Verify least-privilege table grants (PUBLIC none, anon SELECT only, migration state service_role only)
   IF EXISTS (
     SELECT 1
     FROM pg_catalog.pg_class c
     CROSS JOIN LATERAL pg_catalog.aclexplode(COALESCE(c.relacl, pg_catalog.acldefault('r', c.relowner))) x
-    WHERE c.oid IN (v_cat_oid, v_assign_oid)
+    WHERE c.oid IN (v_cat_oid, v_assign_oid, v_state_oid)
       AND x.grantee = 0
   ) THEN
     RAISE EXCEPTION 'Postflight failed: PUBLIC holds unexpected privileges on category tables.';
@@ -954,13 +1107,29 @@ BEGIN
     RAISE EXCEPTION 'Postflight failed: authenticated table grants incomplete on category tables.';
   END IF;
 
-  -- 7.4 Verify function EXECUTE ACLs
+  IF pg_catalog.has_table_privilege('anon', 'public.product_category_migration_state', 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
+     OR pg_catalog.has_table_privilege('authenticated', 'public.product_category_migration_state', 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER') THEN
+    RAISE EXCEPTION 'Postflight failed: anon/authenticated must hold zero privileges on public.product_category_migration_state.';
+  END IF;
+
+  -- 7.4 Verify function EXECUTE ACLs (trigger functions locked down; public-read predicates granted explicitly)
   IF pg_catalog.has_function_privilege('anon', 'public.validate_product_category_scope()', 'EXECUTE')
      OR pg_catalog.has_function_privilege('authenticated', 'public.validate_product_category_scope()', 'EXECUTE')
      OR pg_catalog.has_function_privilege('anon', 'public.validate_product_category_assignment_scope()', 'EXECUTE')
      OR pg_catalog.has_function_privilege('authenticated', 'public.validate_product_category_assignment_scope()', 'EXECUTE') THEN
     RAISE EXCEPTION 'Postflight failed: anon/authenticated must not hold EXECUTE on trigger functions.';
   END IF;
+
+  FOREACH v_fn_sig IN ARRAY ARRAY[
+    'public.can_public_view_product_category(uuid,uuid,boolean)',
+    'public.can_public_view_product_category_assignment(uuid,uuid,uuid,uuid)'
+  ] LOOP
+    FOREACH v_role IN ARRAY ARRAY['anon', 'authenticated', 'service_role'] LOOP
+      IF NOT pg_catalog.has_function_privilege(v_role, v_fn_sig, 'EXECUTE') THEN
+        RAISE EXCEPTION 'Postflight failed: Role % is missing EXECUTE privilege on %.', v_role, v_fn_sig;
+      END IF;
+    END LOOP;
+  END LOOP;
 
   IF EXISTS (
     SELECT 1
@@ -979,7 +1148,7 @@ BEGIN
     RAISE EXCEPTION 'Postflight failed: PUBLIC holds EXECUTE on one or more new helper/trigger functions.';
   END IF;
 
-  -- 7.5 Verify zero cross-store assignments exist
+  -- 7.5 Verify zero cross-store or cross-website assignment violations and backfill marker recorded
   IF EXISTS (
     SELECT 1
     FROM public.product_category_assignments a
@@ -987,8 +1156,18 @@ BEGIN
     JOIN public.product_categories pc ON pc.id = a.category_id
     WHERE a.store_id <> p.store_id
        OR a.store_id <> pc.store_id
+       OR (pc.website_id IS NOT NULL AND p.website_id IS DISTINCT FROM pc.website_id)
+       OR a.website_id IS DISTINCT FROM p.website_id
   ) THEN
-    RAISE EXCEPTION 'Postflight failed: Cross-store assignment integrity violation detected.';
+    RAISE EXCEPTION 'Postflight failed: Cross-store or cross-website assignment integrity violation detected.';
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1
+    FROM public.product_category_migration_state
+    WHERE backfill_key = 'initial_products_category_text_backfill_v1'
+  ) THEN
+    RAISE EXCEPTION 'Postflight failed: Initial backfill state marker row is missing.';
   END IF;
 
   -- 7.6 Prove existing public.products schema, triggers, RLS policies, and rows were NOT modified
