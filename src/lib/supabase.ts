@@ -4957,6 +4957,12 @@ interface AdminWebsiteActionApiResult {
     customers?: number;
     orders?: number;
     storeMembers?: number;
+    blogPosts?: number;
+    businessModuleRecords?: number;
+    productCategories?: number;
+    productCategoryAssignments?: number;
+    merchantCheckoutSettings?: number;
+    merchantPaymentGatewaySecrets?: number;
   };
   deletedStorageObjects?: number;
   storageCleanupStatus?: string;
@@ -4972,6 +4978,7 @@ interface AdminWebsiteActionApiResult {
   storageCleanupRecordingErrorCode?: string;
   staleLeaseRejected?: boolean;
   rejectedReservationPaths?: string[];
+  erasureReport?: import('./websiteErasure').WebsiteErasureReport;
   jobs?: unknown[];
 }
 
@@ -5123,6 +5130,7 @@ export async function adminDeleteSubscribedWebsiteInDb(
         storageCleanupRecordingErrorCode: apiRes.storageCleanupRecordingErrorCode,
         staleLeaseRejected: apiRes.staleLeaseRejected,
         rejectedReservationPaths: apiRes.rejectedReservationPaths,
+        erasureReport: apiRes.erasureReport,
         error: apiRes.success ? null : new Error(apiRes.message),
       };
     }
@@ -5247,6 +5255,7 @@ export async function adminRetryWebsiteStorageCleanupInDb(
         storageCleanupRecordingErrorCode: apiRes.storageCleanupRecordingErrorCode,
         staleLeaseRejected: apiRes.staleLeaseRejected,
         rejectedReservationPaths: apiRes.rejectedReservationPaths,
+        erasureReport: apiRes.erasureReport,
         message: apiRes.message,
         error: apiRes.success ? null : new Error(apiRes.message),
       };

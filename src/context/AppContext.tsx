@@ -3,6 +3,7 @@ import {
   getDeleteWebsiteToastVariant,
   getRetryStorageCleanupToastVariant,
 } from '../lib/storageCleanupFeedback';
+import { purgeLocalWebsiteCaches } from '../lib/websiteErasure';
 import {
   Product,
   Order,
@@ -5781,6 +5782,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             setInventoryLogs((prev) => prev.filter((l) => !deletedProdIdSet.has(l.productId)));
           }
         }
+
+        purgeLocalWebsiteCaches(id, deletedStoreId);
 
         await Promise.all([
           refreshSubscribedWebsites(),

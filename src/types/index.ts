@@ -967,6 +967,12 @@ export interface AdminWebsiteDeleteResult {
     customers?: number;
     orders?: number;
     storeMembers?: number;
+    blogPosts?: number;
+    businessModuleRecords?: number;
+    productCategories?: number;
+    productCategoryAssignments?: number;
+    merchantCheckoutSettings?: number;
+    merchantPaymentGatewaySecrets?: number;
   };
   deletedStorageObjects?: number;
   storageCleanupStatus?: string;
@@ -982,6 +988,7 @@ export interface AdminWebsiteDeleteResult {
   staleLeaseRejected?: boolean;
   rejectedReservationPaths?: string[];
   auditLogId?: string;
+  erasureReport?: import('../lib/websiteErasure').WebsiteErasureReport;
 }
 
 export interface AdminStorageCleanupRetryResult {
@@ -1002,6 +1009,7 @@ export interface AdminStorageCleanupRetryResult {
   storageCleanupRecordingErrorCode?: string;
   staleLeaseRejected?: boolean;
   rejectedReservationPaths?: string[];
+  erasureReport?: import('../lib/websiteErasure').WebsiteErasureReport;
 }
 
 export interface PostDeleteDanglingReference {

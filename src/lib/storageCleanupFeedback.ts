@@ -41,6 +41,7 @@ export interface RawAdminWebsiteActionApiBody {
   storageCleanupRecordingErrorCode?: string;
   staleLeaseRejected?: boolean;
   rejectedReservationPaths?: string[];
+  erasureReport?: import('./websiteErasure').WebsiteErasureReport;
   jobs?: unknown[];
 }
 
@@ -134,6 +135,7 @@ export function mapAdminWebsiteActionApiBody(
     rejectedReservationPaths: Array.isArray(body?.rejectedReservationPaths)
       ? body.rejectedReservationPaths
       : undefined,
+    erasureReport: body?.erasureReport,
     jobs: Array.isArray(body?.jobs) ? body.jobs : undefined,
     ...recordingFields,
   };
@@ -149,8 +151,12 @@ export function getRetryStorageCleanupToastVariant(
     | 'storageCleanupRecordingFailed'
     | 'storageCleanupRecordingErrorCode'
     | 'staleLeaseRejected'
+    | 'erasureReport'
   >
 ): 'warning' | 'success' {
+  const hasUnexpectedBucket =
+    (res.erasureReport?.storageBuckets?.unexpectedBuckets?.length ?? 0) > 0 ||
+    res.erasureReport?.storageBuckets?.discoveryOk === false;
   if (
     res.storageCleanupRecordingFailed === true ||
     res.staleLeaseRejected === true ||
@@ -160,6 +166,7 @@ export function getRetryStorageCleanupToastVariant(
     res.cleanupStatus === 'manual_review_required' ||
     res.cleanupStatus === 'skipped' ||
     res.manualReviewRequired === true ||
+    hasUnexpectedBucket ||
     Boolean(res.storageCleanupWarning)
   ) {
     return 'warning';
@@ -178,8 +185,12 @@ export function getDeleteWebsiteToastVariant(
     | 'storageCleanupRecordingFailed'
     | 'storageCleanupRecordingErrorCode'
     | 'staleLeaseRejected'
+    | 'erasureReport'
   >
 ): 'warning' | 'info' {
+  const hasUnexpectedBucket =
+    (res.erasureReport?.storageBuckets?.unexpectedBuckets?.length ?? 0) > 0 ||
+    res.erasureReport?.storageBuckets?.discoveryOk === false;
   const isCleanNoCleanupSkipped =
     res.storageCleanupStatus === 'skipped' &&
     res.storageCleanupSkipped === true &&
@@ -188,6 +199,7 @@ export function getDeleteWebsiteToastVariant(
     !res.storageCleanupRecordingErrorCode &&
     res.manualReviewRequired !== true &&
     (res.manualReviewAssetPaths?.length ?? 0) === 0 &&
+    !hasUnexpectedBucket &&
     !res.storageCleanupWarning;
 
   if (isCleanNoCleanupSkipped) {
@@ -202,6 +214,7 @@ export function getDeleteWebsiteToastVariant(
     res.storageCleanupStatus === 'manual_review_required' ||
     res.storageCleanupStatus === 'skipped' ||
     res.manualReviewRequired === true ||
+    hasUnexpectedBucket ||
     Boolean(res.storageCleanupWarning)
   ) {
     return 'warning';
@@ -246,11 +259,15 @@ export function buildWebsiteDeleteWorkflowFeedback(params: {
     (res.storageCleanupStatus === 'partial_failed' ||
       res.storageCleanupStatus === 'skipped' ||
       hasFailedPaths);
+  const hasUnexpectedBucket =
+    (res.erasureReport?.storageBuckets?.unexpectedBuckets?.length ?? 0) > 0 ||
+    res.erasureReport?.storageBuckets?.discoveryOk === false;
   const needsManualReview =
     res.manualReviewRequired === true ||
     res.storageCleanupStatus === 'manual_review_required' ||
     hasStaleLeaseRejection ||
-    hasManualPaths;
+    hasManualPaths ||
+    hasUnexpectedBucket;
   const hasUnresolvedWarning =
     needsStorageRetry || needsManualReview || hasWarning || hasConcurrentConflicts;
 
@@ -334,11 +351,15 @@ export function buildStorageCleanupRetryWorkflowFeedback(params: {
     res.cleanupStatus === 'partial_failed' ||
     res.cleanupStatus === 'skipped' ||
     hasFailedPaths;
+  const hasUnexpectedBucket =
+    (res.erasureReport?.storageBuckets?.unexpectedBuckets?.length ?? 0) > 0 ||
+    res.erasureReport?.storageBuckets?.discoveryOk === false;
   const needsManualReview =
     res.manualReviewRequired === true ||
     res.cleanupStatus === 'manual_review_required' ||
     hasStaleLeaseRejection ||
-    hasManualPaths;
+    hasManualPaths ||
+    hasUnexpectedBucket;
   const hasUnresolvedWarning =
     stillNeedsRetry || needsManualReview || hasWarning || hasConcurrentConflicts;
 

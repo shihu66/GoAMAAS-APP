@@ -788,6 +788,337 @@ function collectJsonbAssetPaths(
   }
 }
 
+export function collectTextEmbeddedAssetPaths(
+  rawText: unknown,
+  targetSet: Set<string>,
+  uncertainSet?: Set<string>
+): void {
+  if (typeof rawText !== 'string' || !rawText.trim()) return;
+  const storageUrlMatches = rawText.match(
+    /(?:https?:\/\/[^\s"'<>)\]]+)?\/storage\/v1\/object\/[^\s"'<>)\]]+/gi
+  );
+  if (storageUrlMatches) {
+    for (const raw of storageUrlMatches) {
+      const cleaned = raw.replace(/[.,;:'")\]>]+$/, '');
+      const p = extractWebsiteAssetPath(cleaned);
+      if (p) {
+        targetSet.add(p);
+      } else if (uncertainSet && isSupabaseStorageUrlOrPath(cleaned)) {
+        uncertainSet.add(cleaned.trim());
+      }
+    }
+  }
+  const directMatches = rawText.match(/\bwebsite-assets\/[^\s"'<>)\]]+/gi);
+  if (directMatches) {
+    for (const raw of directMatches) {
+      const cleaned = raw.replace(/[.,;:'")\]>]+$/, '');
+      const p = extractWebsiteAssetPath(cleaned);
+      if (p) {
+        targetSet.add(p);
+      }
+    }
+  }
+}
+
+async function fetchJsonAllowingMissingTable(
+  url: string,
+  serviceHeaders: Record<string, string>,
+  timeoutMs = 12_000
+): Promise<{ ok: boolean; missingTable: boolean; rows: Array<Record<string, unknown>> }> {
+  try {
+    const resp = await fetchWithTimeout(url, { method: 'GET', headers: serviceHeaders }, timeoutMs);
+    if (resp.ok) {
+      const data = await resp.json().catch(() => null);
+      return {
+        ok: true,
+        missingTable: false,
+        rows: Array.isArray(data) ? (data as Array<Record<string, unknown>>) : [],
+      };
+    }
+    const errBody = (await resp.json().catch(() => null)) as
+      | { code?: string; message?: string }
+      | null;
+    const errCode = String(errBody?.code || '');
+    const errMsg = String(errBody?.message || '').toLowerCase();
+    if (
+      (resp.status === 404 || resp.status === 400) &&
+      (errCode === 'PGRST205' ||
+        errCode === '42P01' ||
+        errCode === '42703' ||
+        errMsg.includes('could not find the table') ||
+        errMsg.includes('does not exist'))
+    ) {
+      return { ok: true, missingTable: true, rows: [] };
+    }
+    return { ok: false, missingTable: false, rows: [] };
+  } catch {
+    return { ok: false, missingTable: false, rows: [] };
+  }
+}
+
+export interface StorageBucketDiscoveryResult {
+  scannedBuckets: string[];
+  unexpectedBuckets: string[];
+  discoveryOk: boolean;
+  discoveryWarning?: string;
+}
+
+export async function discoverStorageBuckets(
+  supabaseUrl: string,
+  serviceHeaders: Record<string, string>
+): Promise<StorageBucketDiscoveryResult> {
+  try {
+    const resp = await fetchWithTimeout(
+      `${supabaseUrl}/storage/v1/bucket`,
+      { method: 'GET', headers: serviceHeaders },
+      STORAGE_LIST_TIMEOUT_MS
+    );
+    if (!resp.ok) {
+      return {
+        scannedBuckets: [WEBSITE_ASSETS_BUCKET],
+        unexpectedBuckets: [],
+        discoveryOk: false,
+        discoveryWarning:
+          'Unable to verify complete Supabase Storage bucket list; only canonical website-assets bucket was processed. Manual verification of any additional buckets is recommended.',
+      };
+    }
+    const rawBuckets = (await resp.json().catch(() => null)) as
+      | Array<{ id?: unknown; name?: unknown }>
+      | null;
+    if (!Array.isArray(rawBuckets)) {
+      return {
+        scannedBuckets: [WEBSITE_ASSETS_BUCKET],
+        unexpectedBuckets: [],
+        discoveryOk: false,
+        discoveryWarning:
+          'Supabase Storage bucket list returned an unexpected format; only canonical website-assets bucket was processed.',
+      };
+    }
+    const unexpectedBuckets = Array.from(
+      new Set(
+        rawBuckets
+          .map((b) => String(b?.id || b?.name || '').trim())
+          .filter((name) => name.length > 0 && name.toLowerCase() !== WEBSITE_ASSETS_BUCKET)
+      )
+    ).sort();
+    return {
+      scannedBuckets: [WEBSITE_ASSETS_BUCKET],
+      unexpectedBuckets,
+      discoveryOk: true,
+      ...(unexpectedBuckets.length > 0
+        ? {
+            discoveryWarning: `Additional Storage bucket(s) detected (${unexpectedBuckets.join(', ')}) outside canonical website-assets. Objects in unexpected buckets were preserved untouched and flagged for manual review.`,
+          }
+        : {}),
+    };
+  } catch {
+    return {
+      scannedBuckets: [WEBSITE_ASSETS_BUCKET],
+      unexpectedBuckets: [],
+      discoveryOk: false,
+      discoveryWarning:
+        'Timed out or failed while listing Supabase Storage buckets; only canonical website-assets bucket was processed.',
+    };
+  }
+}
+
+export function buildWebsiteErasureReport(params: {
+  websiteId: string;
+  subdomain?: string;
+  mode: 'delete' | 'retry_storage_cleanup';
+  storageCleanupStatus: string;
+  deletedStorageObjects: number;
+  failedPathsCount: number;
+  manualReviewPathsCount: number;
+  preservedReferencedCount: number;
+  concurrentConflictsCount: number;
+  recordingFailed: boolean;
+  staleLeaseRejected: boolean;
+  storePreserved: boolean;
+  isSharedStore: boolean;
+  bucketDiscovery: StorageBucketDiscoveryResult;
+  deletedStoreId?: string | null;
+}) {
+  const cleanSiteId = (params.websiteId || '').trim();
+  const cleanStoreId = (params.deletedStoreId || '').trim();
+  const clientLocalStoragePurgeKeys = Array.from(
+    new Set([
+      ...(cleanSiteId
+        ? [
+            `goamaas_local_business_records_v1:${cleanSiteId}`,
+            `goamaas_storefront_guest_cart_v1:${cleanSiteId}`,
+            `goamaas_storefront_customer_cart_v1:${cleanSiteId}:`,
+          ]
+        : []),
+      ...(cleanStoreId
+        ? [
+            `goamaas_storefront_guest_cart_v1:${cleanStoreId}`,
+            `goamaas_storefront_customer_cart_v1:${cleanStoreId}:`,
+          ]
+        : []),
+    ])
+  );
+
+  const hasUnexpectedBuckets = params.bucketDiscovery.unexpectedBuckets.length > 0;
+  const hasBucketIssue = hasUnexpectedBuckets || !params.bucketDiscovery.discoveryOk;
+  const hasPartialFailure =
+    params.failedPathsCount > 0 || params.storageCleanupStatus === 'partial_failed';
+  const hasManualReview =
+    params.staleLeaseRejected ||
+    params.manualReviewPathsCount > 0 ||
+    hasBucketIssue ||
+    params.storageCleanupStatus === 'manual_review_required';
+  const hasRetainedStoreOrLegalRecords = true;
+
+  const overallStatus = params.recordingFailed
+    ? 'recording_failed'
+    : hasPartialFailure
+    ? 'partial_failed'
+    : hasManualReview
+    ? 'manual_review_required'
+    : hasRetainedStoreOrLegalRecords
+    ? 'completed_with_retention_notes'
+    : 'completed';
+
+  return {
+    engineVersion: '2026.12.23-erasure-v1',
+    websiteId: cleanSiteId,
+    ...(params.subdomain ? { subdomain: params.subdomain } : {}),
+    overallStatus,
+    generatedAt: new Date().toISOString(),
+    workflowSteps: [
+      {
+        step: 1,
+        key: 'inventory_website_data',
+        label: 'Inventory website data & references',
+        status: params.bucketDiscovery.discoveryOk ? 'completed' : 'completed_with_warnings',
+        detail: params.bucketDiscovery.discoveryOk
+          ? `Inventoried DB modules and Storage bucket(s): ${params.bucketDiscovery.scannedBuckets.join(', ')}.`
+          : params.bucketDiscovery.discoveryWarning || 'Bucket discovery incomplete.',
+      },
+      {
+        step: 2,
+        key: 'identify_shared_and_legal_retention',
+        label: 'Identify shared resources & legal retention',
+        status: 'retained',
+        detail:
+          params.storePreserved || params.isSharedStore
+            ? `Shared/preserved store data, ${params.preservedReferencedCount} surviving Storage reference(s), payment_requests, and immutable audit logs preserved.`
+            : `Financial payment_requests, service_trials, support_tickets, global auth.users, and immutable audit logs retained; ${params.preservedReferencedCount} surviving Storage reference(s) preserved.`,
+      },
+      {
+        step: 3,
+        key: 'reserve_and_verify_storage',
+        label: 'Reserve & verify Storage ownership',
+        status: params.staleLeaseRejected
+          ? 'manual_review_required'
+          : params.concurrentConflictsCount > 0
+          ? 'completed_with_warnings'
+          : 'completed',
+        detail:
+          params.concurrentConflictsCount > 0
+            ? `${params.concurrentConflictsCount} concurrent reference conflict(s) aborted deletion and preserved objects.`
+            : '6-state reservation, canonical lock ordering, and lease/token fencing enforced.',
+      },
+      {
+        step: 4,
+        key: 'delete_exclusive_storage_objects',
+        label: 'Delete exclusively owned Storage objects',
+        status: hasPartialFailure
+          ? 'partial_failed'
+          : hasManualReview
+          ? 'manual_review_required'
+          : params.storageCleanupStatus === 'skipped'
+          ? 'skipped'
+          : 'completed',
+        detail: `Deleted ${params.deletedStorageObjects} object(s); failed=${params.failedPathsCount}; manual_review=${params.manualReviewPathsCount}.`,
+      },
+      {
+        step: 5,
+        key: 'delete_database_records',
+        label: 'Delete database records in dependency order',
+        status: params.mode === 'delete' ? 'completed' : 'not_applicable',
+        detail:
+          params.mode === 'delete'
+            ? 'Committed atomically via public.admin_permanently_delete_website.'
+            : 'Skipped on storage cleanup retry (DB deletion already committed).',
+      },
+      {
+        step: 6,
+        key: 'purge_caches_and_indexes',
+        label: 'Purge caches & search indexes',
+        status: 'completed',
+        detail:
+          'No external search index or server data cache exists. HTTP APIs use no-store; Upstash Redis stores ephemeral rate limits only; browser localStorage purge keys returned to client.',
+      },
+      {
+        step: 7,
+        key: 'verify_deletions',
+        label: 'Verify deletion recording & integrity',
+        status: params.recordingFailed
+          ? 'partial_failed'
+          : hasPartialFailure
+          ? 'partial_failed'
+          : hasManualReview
+          ? 'manual_review_required'
+          : 'completed',
+        detail: params.recordingFailed
+          ? 'Cleanup result could not be recorded in the database; manual inspection required.'
+          : hasBucketIssue
+          ? params.bucketDiscovery.discoveryWarning || 'Bucket discovery requires review.'
+          : 'Database deletion and cleanup job recording verified.',
+      },
+      {
+        step: 8,
+        key: 'record_unresolved_for_review',
+        label: 'Record unresolved items for operator review',
+        status:
+          hasManualReview || hasPartialFailure || params.recordingFailed
+            ? 'manual_review_required'
+            : 'completed',
+        detail:
+          params.manualReviewPathsCount > 0 || hasPartialFailure || hasUnexpectedBuckets
+            ? 'Unresolved objects/buckets remain visible in pending Storage cleanup alerts and are never silently marked completed.'
+            : 'No unresolved objects pending manual review.',
+      },
+      {
+        step: 9,
+        key: 'generate_final_erasure_report',
+        label: 'Generate final erasure report',
+        status:
+          overallStatus === 'recording_failed' || overallStatus === 'partial_failed'
+            ? 'partial_failed'
+            : overallStatus === 'manual_review_required'
+            ? 'manual_review_required'
+            : 'completed',
+        detail: `Final status: ${overallStatus}. Immutable backups expire per configured retention window.`,
+      },
+    ],
+    storageBuckets: params.bucketDiscovery,
+    cacheAndIndexPurge: {
+      externalSearchIndexes: 'none' as const,
+      serverDataCaches: 'none' as const,
+      rateLimitKeys: 'ephemeral_ttl_only' as const,
+      serviceWorkerCache: 'static_shell_only' as const,
+      clientLocalStoragePurgeKeys,
+    },
+    retainedRecords: {
+      paymentRequests: true,
+      lifecycleAuditLogs: true,
+      erasureCleanupJob: true,
+      reservationAuditRegistry: true,
+      serviceTrials: true,
+      supportTickets: true,
+      globalAuthUsersProtected: true,
+      preservedStoreData: params.storePreserved || params.isSharedStore,
+    },
+    backupPolicy: {
+      immutableBackupsImmediateErasure: false as const,
+      note: 'Database backups and point-in-time recovery (PITR) snapshots are immutable and cannot be selectively purged immediately upon website deletion. Erased records remain excluded from active production and naturally expire when backups age out under the configured Supabase retention window.',
+    },
+  };
+}
+
 function isSafeOwnedScopePath(candidate: string, ownerUserId: string, scopeId: string): boolean {
   if (!candidate || !UUID_REGEX.test(ownerUserId)) return false;
   if (
@@ -1479,6 +1810,68 @@ async function collectProtectedAssetPathsForOwner(
     } else if (ownerProfileRes.rows[0]) {
       const p = extractWebsiteAssetPath(ownerProfileRes.rows[0].avatar_url);
       if (p) protectedPaths.add(p);
+    }
+
+    // Also protect surviving sibling blog posts, product categories, and business module records
+    const survivingWebsiteIds = otherSites
+      .map((s) => String(s.id || '').trim())
+      .filter((id) => UUID_REGEX.test(id));
+    const [blogRefsRes, catRefsRes, bmrRefsRes] = await Promise.all([
+      survivingWebsiteIds.length > 0
+        ? fetchJsonAllowingMissingTable(
+            `${supabaseUrl}/rest/v1/website_blog_posts?website_id=in.(${survivingWebsiteIds.join(
+              ','
+            )})&select=id,cover_image_url,content,excerpt`,
+            serviceHeaders
+          )
+        : Promise.resolve({ ok: true, missingTable: false, rows: [] }),
+      storeIdList.length > 0
+        ? fetchJsonAllowingMissingTable(
+            `${supabaseUrl}/rest/v1/product_categories?store_id=in.(${storeIdList.join(
+              ','
+            )})&select=id,website_id,image_url`,
+            serviceHeaders
+          )
+        : Promise.resolve({ ok: true, missingTable: false, rows: [] }),
+      survivingWebsiteIds.length > 0
+        ? fetchJsonAllowingMissingTable(
+            `${supabaseUrl}/rest/v1/business_module_records?website_id=in.(${survivingWebsiteIds.join(
+              ','
+            )})&select=id,payload`,
+            serviceHeaders
+          )
+        : Promise.resolve({ ok: true, missingTable: false, rows: [] }),
+    ]);
+
+    if (!blogRefsRes.ok) {
+      hadError = true;
+    } else {
+      for (const bp of blogRefsRes.rows) {
+        const cp = extractWebsiteAssetPath(bp?.cover_image_url);
+        if (cp) protectedPaths.add(cp);
+        collectTextEmbeddedAssetPaths(bp?.content, protectedPaths);
+        collectTextEmbeddedAssetPaths(bp?.excerpt, protectedPaths);
+      }
+    }
+
+    if (!catRefsRes.ok) {
+      hadError = true;
+    } else {
+      for (const cat of catRefsRes.rows) {
+        if (String(cat?.website_id || '').toLowerCase() === excludeWebsiteId.toLowerCase()) {
+          continue;
+        }
+        const cp = extractWebsiteAssetPath(cat?.image_url);
+        if (cp) protectedPaths.add(cp);
+      }
+    }
+
+    if (!bmrRefsRes.ok) {
+      hadError = true;
+    } else {
+      for (const rec of bmrRefsRes.rows) {
+        collectJsonbAssetPaths(rec?.payload, protectedPaths);
+      }
     }
   } catch {
     hadError = true;
@@ -2482,6 +2875,7 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
     if (action === 'retry_storage_cleanup') {
       interface StorageCleanupJobRow {
         websiteId?: string;
+        subdomain?: string | null;
         ownerUserId?: string;
         deletedStoreId?: string | null;
         preservedStoreId?: string | null;
@@ -2901,8 +3295,12 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
         manualReviewSet.add(up);
       }
 
+      const bucketDiscovery = await discoverStorageBuckets(env.supabaseUrl, serviceHeaders);
       const finalManualArr = Array.from(manualReviewSet);
-      const finalManualRequired = finalManualArr.length > 0;
+      const finalManualRequired =
+        finalManualArr.length > 0 ||
+        bucketDiscovery.unexpectedBuckets.length > 0 ||
+        !bucketDiscovery.discoveryOk;
 
       const finalStatus: 'completed' | 'partial_failed' | 'manual_review_required' =
         retryResult.failedPaths.length > 0 || listHadError
@@ -2912,6 +3310,7 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
           : 'completed';
       const finalWarning =
         retryResult.warning ||
+        bucketDiscovery.discoveryWarning ||
         (listHadError
           ? 'Some storage folders could not be listed cleanly during cleanup retry.'
           : finalManualRequired
@@ -2948,7 +3347,25 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
         concurrentConflicts,
       });
 
-      sendJson(res, 200, { ...retryPayload });
+      const erasureReport = buildWebsiteErasureReport({
+        websiteId,
+        subdomain: targetJob.subdomain || undefined,
+        mode: 'retry_storage_cleanup',
+        storageCleanupStatus: retryPayload.cleanupStatus,
+        deletedStorageObjects: retryResult.deletedCount,
+        failedPathsCount: retryResult.failedPaths.length,
+        manualReviewPathsCount: retryPayload.manualReviewAssetPaths.length,
+        preservedReferencedCount: finalPreservedArr.length,
+        concurrentConflictsCount: concurrentConflicts.length,
+        recordingFailed: retryPayload.storageCleanupRecordingFailed === true,
+        staleLeaseRejected: retryPayload.staleLeaseRejected === true,
+        storePreserved: jobStorePreserved,
+        isSharedStore: jobIsSharedStore,
+        bucketDiscovery,
+        deletedStoreId: jobDeletedStoreId,
+      });
+
+      sendJson(res, 200, { ...retryPayload, erasureReport });
       return;
     }
 
@@ -3263,8 +3680,82 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
       }
     }
 
-    // Collect protected asset references from ANY surviving sibling websites (both same-owner AND cross-user shared store_id)
     let siblingLookupFailed = false;
+
+    // Also scan target website's blog posts, product categories, and business module records
+    // for candidate website-owned and uncertain Storage references before atomic DB deletion.
+    const [targetBlogRes, targetCatRes, targetBmrRes] = await Promise.all([
+      fetchJsonAllowingMissingTable(
+        `${env.supabaseUrl}/rest/v1/website_blog_posts?website_id=eq.${encodeURIComponent(
+          websiteId
+        )}&select=id,cover_image_url,content,excerpt`,
+        serviceHeaders
+      ),
+      fetchJsonAllowingMissingTable(
+        `${env.supabaseUrl}/rest/v1/product_categories?website_id=eq.${encodeURIComponent(
+          websiteId
+        )}&select=id,image_url`,
+        serviceHeaders
+      ),
+      fetchJsonAllowingMissingTable(
+        `${env.supabaseUrl}/rest/v1/business_module_records?website_id=eq.${encodeURIComponent(
+          websiteId
+        )}&select=id,payload`,
+        serviceHeaders
+      ),
+    ]);
+
+    const recordModuleAsset = (p: string) => {
+      if (isSafeOwnedScopePath(p, ownerUserId, websiteId)) {
+        preRpcWebsiteScopedPaths.add(p);
+      } else {
+        preRpcWebsiteUncertainPaths.add(p);
+      }
+    };
+
+    if (!targetBlogRes.ok) {
+      siblingLookupFailed = true;
+    } else {
+      for (const bp of targetBlogRes.rows) {
+        const bpPaths = new Set<string>();
+        const bpUncertain = new Set<string>();
+        const coverPath = extractWebsiteAssetPath(bp?.cover_image_url);
+        if (coverPath) bpPaths.add(coverPath);
+        else if (isSupabaseStorageUrlOrPath(bp?.cover_image_url)) {
+          bpUncertain.add(String(bp.cover_image_url).trim());
+        }
+        collectTextEmbeddedAssetPaths(bp?.content, bpPaths, bpUncertain);
+        collectTextEmbeddedAssetPaths(bp?.excerpt, bpPaths, bpUncertain);
+        for (const p of bpPaths) recordModuleAsset(p);
+        for (const u of bpUncertain) preRpcWebsiteUncertainPaths.add(u);
+      }
+    }
+
+    if (!targetCatRes.ok) {
+      siblingLookupFailed = true;
+    } else {
+      for (const cat of targetCatRes.rows) {
+        const catPath = extractWebsiteAssetPath(cat?.image_url);
+        if (catPath) recordModuleAsset(catPath);
+        else if (isSupabaseStorageUrlOrPath(cat?.image_url)) {
+          preRpcWebsiteUncertainPaths.add(String(cat.image_url).trim());
+        }
+      }
+    }
+
+    if (!targetBmrRes.ok) {
+      siblingLookupFailed = true;
+    } else {
+      for (const rec of targetBmrRes.rows) {
+        const recPaths = new Set<string>();
+        const recUncertain = new Set<string>();
+        collectJsonbAssetPaths(rec?.payload, recPaths, recUncertain);
+        for (const p of recPaths) recordModuleAsset(p);
+        for (const u of recUncertain) preRpcWebsiteUncertainPaths.add(u);
+      }
+    }
+
+    // Collect protected asset references from ANY surviving sibling websites (both same-owner AND cross-user shared store_id)
     const siblingMap = new Map<
       string,
       { id: string; user_id?: string | null; store_id?: string | null; config?: unknown }
@@ -3458,6 +3949,74 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
           const p = extractWebsiteAssetPath(st?.logo_url);
           if (p) protectedAssetPaths.add(p);
         }
+      }
+    }
+
+    // Protect surviving sibling websites' blog posts, product categories, and business module records
+    const survivingSiteIds = otherSites
+      .map((s) => String(s.id || '').trim())
+      .filter((id) => UUID_REGEX.test(id));
+    const allSurvivingStoreIds = Array.from(
+      new Set([
+        ...otherStoreIds,
+        ...(UUID_REGEX.test(targetStoreId) ? [targetStoreId] : []),
+      ])
+    );
+    const [survivingBlogsRes, survivingCatsRes, survivingBmrRes] = await Promise.all([
+      survivingSiteIds.length > 0
+        ? fetchJsonAllowingMissingTable(
+            `${env.supabaseUrl}/rest/v1/website_blog_posts?website_id=in.(${survivingSiteIds.join(
+              ','
+            )})&select=id,cover_image_url,content,excerpt`,
+            serviceHeaders
+          )
+        : Promise.resolve({ ok: true, missingTable: false, rows: [] }),
+      allSurvivingStoreIds.length > 0
+        ? fetchJsonAllowingMissingTable(
+            `${env.supabaseUrl}/rest/v1/product_categories?store_id=in.(${allSurvivingStoreIds.join(
+              ','
+            )})&select=id,website_id,image_url`,
+            serviceHeaders
+          )
+        : Promise.resolve({ ok: true, missingTable: false, rows: [] }),
+      survivingSiteIds.length > 0
+        ? fetchJsonAllowingMissingTable(
+            `${env.supabaseUrl}/rest/v1/business_module_records?website_id=in.(${survivingSiteIds.join(
+              ','
+            )})&select=id,payload`,
+            serviceHeaders
+          )
+        : Promise.resolve({ ok: true, missingTable: false, rows: [] }),
+    ]);
+
+    if (!survivingBlogsRes.ok) {
+      siblingLookupFailed = true;
+    } else {
+      for (const bp of survivingBlogsRes.rows) {
+        const cp = extractWebsiteAssetPath(bp?.cover_image_url);
+        if (cp) protectedAssetPaths.add(cp);
+        collectTextEmbeddedAssetPaths(bp?.content, protectedAssetPaths);
+        collectTextEmbeddedAssetPaths(bp?.excerpt, protectedAssetPaths);
+      }
+    }
+
+    if (!survivingCatsRes.ok) {
+      siblingLookupFailed = true;
+    } else {
+      for (const cat of survivingCatsRes.rows) {
+        if (String(cat?.website_id || '').toLowerCase() === websiteId.toLowerCase()) {
+          continue;
+        }
+        const cp = extractWebsiteAssetPath(cat?.image_url);
+        if (cp) protectedAssetPaths.add(cp);
+      }
+    }
+
+    if (!survivingBmrRes.ok) {
+      siblingLookupFailed = true;
+    } else {
+      for (const rec of survivingBmrRes.rows) {
+        collectJsonbAssetPaths(rec?.payload, protectedAssetPaths);
       }
     }
 
@@ -3943,31 +4502,43 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
       }
     }
 
+    const bucketDiscovery = await discoverStorageBuckets(env.supabaseUrl, serviceHeaders);
+    const hasBucketIssue =
+      bucketDiscovery.unexpectedBuckets.length > 0 || !bucketDiscovery.discoveryOk;
+    if (hasBucketIssue) {
+      if (!storageCleanup.warning && bucketDiscovery.discoveryWarning) {
+        storageCleanup.warning = bucketDiscovery.discoveryWarning;
+      }
+      if (cleanupRecordedStatus === 'completed' || cleanupRecordedStatus === 'skipped') {
+        cleanupRecordedStatus = 'manual_review_required';
+      }
+    }
+
     const manualReviewAssetPaths = Array.from(manualReviewPaths);
-    const manualReviewRequired = manualReviewAssetPaths.length > 0;
+    const manualReviewRequired = manualReviewAssetPaths.length > 0 || hasBucketIssue;
 
     const skipZeroPathRecording = shouldSkipZeroPathCleanupRecording({
-      storageCleanupJobId: rpcResult.storageCleanupJobId,
-      rpcOwnerUserId: rpcResult.ownerUserId,
-      hasValidOwnerUid,
-      hasValidWebsiteMatch,
-      hasValidIsSharedFlag,
-      hasValidDeletedStoreId,
-      hasInconsistentSharedState,
-      hasMismatchedDeletedStoreId,
-      siblingLookupFailed,
-      rpcManualReviewRequired: rpcResult.manualReviewRequired !== false,
-      manualReviewRequired,
-      rpcCleanupObjectPathsRaw: rpcResult.cleanupObjectPaths,
-      rpcManualReviewPathsRaw: rpcResult.manualReviewObjectPaths,
-      manualReviewAssetPaths,
-      preRpcWebsiteScopedPathCount: preRpcWebsiteScopedPaths.size,
-      preRpcWebsiteUncertainPathCount: preRpcWebsiteUncertainPaths.size,
-      deletedCount: storageCleanup.deletedCount,
-      failedPathCount: storageCleanup.failedPaths.length,
-      abortedPathCount: storageCleanup.abortedPaths.length,
-      unverifiedPathCount: storageCleanup.unverifiedPaths.length,
-    });
+        storageCleanupJobId: rpcResult.storageCleanupJobId,
+        rpcOwnerUserId: rpcResult.ownerUserId,
+        hasValidOwnerUid,
+        hasValidWebsiteMatch,
+        hasValidIsSharedFlag,
+        hasValidDeletedStoreId,
+        hasInconsistentSharedState,
+        hasMismatchedDeletedStoreId,
+        siblingLookupFailed,
+        rpcManualReviewRequired: rpcResult.manualReviewRequired !== false,
+        manualReviewRequired,
+        rpcCleanupObjectPathsRaw: rpcResult.cleanupObjectPaths,
+        rpcManualReviewPathsRaw: rpcResult.manualReviewObjectPaths,
+        manualReviewAssetPaths,
+        preRpcWebsiteScopedPathCount: preRpcWebsiteScopedPaths.size,
+        preRpcWebsiteUncertainPathCount: preRpcWebsiteUncertainPaths.size,
+        deletedCount: storageCleanup.deletedCount,
+        failedPathCount: storageCleanup.failedPaths.length,
+        abortedPathCount: storageCleanup.abortedPaths.length,
+        unverifiedPathCount: storageCleanup.unverifiedPaths.length,
+      });
 
     let deleteRecordingOutcome: ReturnType<typeof buildDeleteRecordingOutcome>;
     if (skipZeroPathRecording) {
@@ -4008,6 +4579,24 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
     }
 
     const preservedReferencedAssetPaths = Array.from(protectedAssetPaths);
+    const effectiveManualPaths = Array.from(manualReviewPaths);
+    const erasureReport = buildWebsiteErasureReport({
+      websiteId,
+      subdomain: actualSubdomain,
+      mode: 'delete',
+      storageCleanupStatus: deleteRecordingOutcome.storageCleanupStatus,
+      deletedStorageObjects: storageCleanup.deletedCount,
+      failedPathsCount: storageCleanup.failedPaths.length,
+      manualReviewPathsCount: effectiveManualPaths.length,
+      preservedReferencedCount: preservedReferencedAssetPaths.length,
+      concurrentConflictsCount: concurrentReferenceConflicts.length,
+      recordingFailed: deleteRecordingOutcome.storageCleanupRecordingFailed === true,
+      staleLeaseRejected: deleteRecordingOutcome.staleLeaseRejected === true,
+      storePreserved: rpcStorePreserved,
+      isSharedStore: typeof rpcResult.isSharedStore === 'boolean' ? rpcResult.isSharedStore : false,
+      bucketDiscovery,
+      deletedStoreId: hasValidDeletedStoreId ? normalizedDeletedStoreId : null,
+    });
 
     sendJson(res, 200, {
       ok: true,
@@ -4016,7 +4605,7 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
       message:
         typeof rpcResult.message === 'string' && rpcResult.message
           ? rpcResult.message
-          : 'Website and all exclusively associated store, product, inventory, customer, and order records were permanently deleted.',
+          : 'Website and all exclusively associated store, product, inventory, customer, order, blog, and module records were permanently deleted.',
       websiteId,
       deletedWebsiteId: hasValidWebsiteMatch ? rpcDeletedWebsiteId : websiteId,
       deletedStoreId: hasValidDeletedStoreId ? normalizedDeletedStoreId : null,
@@ -4029,8 +4618,8 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
       deletedCounts: rpcResult.deletedCounts || {},
       deletedStorageObjects: storageCleanup.deletedCount,
       storageCleanupStatus: deleteRecordingOutcome.storageCleanupStatus,
-      manualReviewRequired: deleteRecordingOutcome.manualReviewRequired,
-      manualReviewAssetPaths: Array.from(manualReviewPaths),
+      manualReviewRequired: deleteRecordingOutcome.manualReviewRequired || hasBucketIssue,
+      manualReviewAssetPaths: effectiveManualPaths,
       preservedReferencedAssetPaths,
       ...(deleteRecordingOutcome.storageCleanupRecordingFailed
         ? { storageCleanupRecordingFailed: true }
@@ -4060,6 +4649,7 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
         lifecycleAuditLogs: true,
         globalAuthUsersProtected: true,
       },
+      erasureReport,
     });
   } catch (err: unknown) {
     const classified = classifyDeleteRpcFailure({
