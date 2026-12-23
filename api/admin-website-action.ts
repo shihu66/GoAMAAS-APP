@@ -1555,6 +1555,57 @@ function isSafeOwnedScopePath(candidate: string, ownerUserId: string, scopeId: s
   return false;
 }
 
+const CANONICAL_WEBSITE_ASSET_FOLDERS = new Set([
+  'logos',
+  'heroes',
+  'banners',
+  'products',
+  'categories',
+  'sections',
+  'blog',
+]);
+
+function isSafeStrictStoreFolderPath(
+  candidate: string,
+  ownerUserId: string,
+  storeId: string,
+  allowedFolders: ReadonlySet<string> = CANONICAL_WEBSITE_ASSET_FOLDERS
+): boolean {
+  if (!candidate || !UUID_REGEX.test(ownerUserId) || !UUID_REGEX.test(storeId)) return false;
+  const clean = candidate.trim();
+  if (
+    !clean ||
+    clean.includes('..') ||
+    clean.includes('\\') ||
+    clean.includes('\0') ||
+    clean.startsWith('/')
+  ) {
+    return false;
+  }
+  const lowerPrefix = `${ownerUserId.toLowerCase()}/${storeId.toLowerCase()}/`;
+  const lowerCand = clean.toLowerCase();
+  if (!lowerCand.startsWith(lowerPrefix)) return false;
+  const remainder = lowerCand.slice(lowerPrefix.length);
+  const slashIdx = remainder.indexOf('/');
+  if (slashIdx <= 0) return false;
+  const folder = remainder.slice(0, slashIdx);
+  return allowedFolders.has(folder);
+}
+
+function collectProvenStoreAssetPathsLower(sources: Array<unknown>): Set<string> {
+  const out = new Set<string>();
+  for (const src of sources) {
+    if (!Array.isArray(src)) continue;
+    for (const item of src) {
+      if (typeof item !== 'string') continue;
+      const extracted = extractWebsiteAssetPath(item) ?? item.trim();
+      const lower = extracted.trim().toLowerCase();
+      if (lower) out.add(lower);
+    }
+  }
+  return out;
+}
+
 async function fetchWithTimeout(
   url: string,
   init: RequestInit,
@@ -3636,6 +3687,7 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
         deletedProductIds?: string[];
         deletedObjectPaths?: string[];
         failedObjectPaths?: string[];
+        erasureMetadata?: Record<string, unknown> | null;
       }
 
       let targetJob: StorageCleanupJobRow | undefined;
@@ -3844,6 +3896,16 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
       );
       const retryPaths = new Set<string>();
       const candidateProductStorePaths = new Set<string>();
+      const targetErasureMeta =
+        targetJob.erasureMetadata &&
+        typeof targetJob.erasureMetadata === 'object' &&
+        !Array.isArray(targetJob.erasureMetadata)
+          ? targetJob.erasureMetadata
+          : null;
+      const provenStoreAssetsLower = collectProvenStoreAssetPathsLower([
+        targetErasureMeta?.deletedWebsiteProvenStoreAssetPaths,
+        targetErasureMeta?.deletedWebsiteProvenBlogPaths,
+      ]);
 
       const addCandidateOrManual = (p: string, allowPreservedStoreProdPrefix: boolean) => {
         const clean = p.trim();
@@ -3865,11 +3927,16 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
         const inPreservedStoreProducts =
           allowPreservedStoreProdPrefix &&
           jobPreservedStoreId !== '' &&
-          isSafeOwnedScopePath(clean, jobOwnerId, jobPreservedStoreId) &&
-          clean.toLowerCase().startsWith(`${jobOwnerId.toLowerCase()}/${jobPreservedStoreId.toLowerCase()}/products/`);
-        if (inSite || inDeletedStore || inPreservedStoreProducts) {
+          isSafeStrictStoreFolderPath(clean, jobOwnerId, jobPreservedStoreId, new Set(['products']));
+        const inPreservedStoreProvenAsset =
+          jobPreservedStoreId !== '' &&
+          isSafeStrictStoreFolderPath(clean, jobOwnerId, jobPreservedStoreId) &&
+          provenStoreAssetsLower.has(lower);
+        if (inSite || inDeletedStore || inPreservedStoreProducts || inPreservedStoreProvenAsset) {
           retryPaths.add(clean);
-          if (inPreservedStoreProducts) candidateProductStorePaths.add(clean);
+          if (inPreservedStoreProducts || inPreservedStoreProvenAsset) {
+            candidateProductStorePaths.add(clean);
+          }
         } else {
           manualReviewSet.add(clean);
           manualLowerSet.add(lower);
@@ -5066,6 +5133,8 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
       preservedSharedProductIds?: unknown;
       deletedProductImageUrls?: unknown;
       cleanupObjectPaths?: unknown;
+      deletedWebsiteProvenStoreAssetPaths?: unknown;
+      deletedWebsiteProvenBlogPaths?: unknown;
       preservedReferencedObjectPaths?: unknown;
       manualReviewObjectPaths?: unknown;
       manualReviewRequired?: unknown;
@@ -5350,22 +5419,37 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
           considerProductImageRaw(rawUrl);
         }
       }
+      const provenStoreAssetsLower = collectProvenStoreAssetPathsLower([
+        rpcResult.deletedWebsiteProvenStoreAssetPaths,
+        rpcResult.deletedWebsiteProvenBlogPaths,
+      ]);
       if (Array.isArray(rpcResult.cleanupObjectPaths)) {
         for (const p of rpcResult.cleanupObjectPaths) {
           if (typeof p === 'string') {
-            const inSiteOrGeneral = isSafeOwnedScopePath(p, ownerUserId, websiteId);
+            const clean = p.trim();
+            const lower = clean.toLowerCase();
+            const inSiteOrGeneral = isSafeOwnedScopePath(clean, ownerUserId, websiteId);
             const inDeletedStoreScope =
               deletedStoreExclusive &&
-              isSafeOwnedScopePath(p, ownerUserId, normalizedDeletedStoreId!);
+              isSafeOwnedScopePath(clean, ownerUserId, normalizedDeletedStoreId!);
             const inPreservedStoreProducts =
               !hasOwnershipMismatch &&
               UUID_REGEX.test(targetStoreId) &&
-              isSafeOwnedScopePath(p, ownerUserId, targetStoreId) &&
-              p.trim().toLowerCase().startsWith(`${ownerUserId.toLowerCase()}/${targetStoreId.toLowerCase()}/products/`);
-            if (inSiteOrGeneral || inDeletedStoreScope || inPreservedStoreProducts) {
-              addCandidatePath(p);
+              isSafeStrictStoreFolderPath(clean, ownerUserId, targetStoreId, new Set(['products']));
+            const inPreservedStoreProvenAsset =
+              !hasOwnershipMismatch &&
+              UUID_REGEX.test(targetStoreId) &&
+              isSafeStrictStoreFolderPath(clean, ownerUserId, targetStoreId) &&
+              provenStoreAssetsLower.has(lower);
+            if (
+              inSiteOrGeneral ||
+              inDeletedStoreScope ||
+              inPreservedStoreProducts ||
+              inPreservedStoreProvenAsset
+            ) {
+              addCandidatePath(clean);
             } else {
-              recordManualReviewIfNotProtected(p);
+              recordManualReviewIfNotProtected(clean);
             }
           }
         }
