@@ -452,7 +452,7 @@ describe('Finding 2 static verification — 6 required scenarios', () => {
 
     // Must return 200 STORAGE_CLEANUP_MANUAL_REVIEW_REQUIRED when no pending objects and manual paths exist
     assert.ok(guardBlock.includes("if (!hasPendingObjects && existingManualPaths.length > 0)"));
-    assert.ok(guardBlock.includes("sendJson(res, 200, {"));
+    assert.ok(guardBlock.includes("sendJson(res, 200, {") || guardBlock.includes("statusCode: 200,"));
     assert.ok(guardBlock.includes("code: 'STORAGE_CLEANUP_MANUAL_REVIEW_REQUIRED'"));
     assert.ok(guardBlock.includes("cleanupStatus: 'manual_review_required'"));
     assert.ok(guardBlock.includes('deletedStorageObjects: 0'));
@@ -460,7 +460,7 @@ describe('Finding 2 static verification — 6 required scenarios', () => {
     assert.ok(guardBlock.includes('manualReviewAssetPaths: existingManualPaths'));
 
     // Must fail closed with 409 AMBIGUOUS_CLEANUP_SCOPE otherwise
-    assert.ok(guardBlock.includes('sendJson(res, 409, {'));
+    assert.ok(guardBlock.includes('sendJson(res, 409, {') || guardBlock.includes('statusCode: 409,'));
     assert.ok(guardBlock.includes("code: 'AMBIGUOUS_CLEANUP_SCOPE'"));
 
     // Must NOT invoke any Storage DELETE inside the !jobOwnerId branch

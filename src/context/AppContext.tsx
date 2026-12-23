@@ -39,6 +39,10 @@ import {
   AdminWebsiteDeleteResult,
   AdminStorageCleanupRetryResult,
   WebsiteStorageCleanupJob,
+  ErasureJobSummary,
+  ErasureJobDiagnosticsResult,
+  ErasureSchemaAudit,
+  AdminErasureReverifyResult,
   WebsiteBlogPost,
   WebsiteBlogPostDraftInput,
   WebsiteBlogConfig,
@@ -141,6 +145,9 @@ import {
   adminDeleteSubscribedWebsiteInDb,
   adminRetryWebsiteStorageCleanupInDb,
   fetchPendingWebsiteStorageCleanupsFromDb,
+  fetchAllWebsiteErasureJobsFromDb,
+  fetchWebsiteErasureDiagnosticsFromDb,
+  adminReverifyWebsiteErasureJobInDb,
   fetchWebsiteBlogPostsFromDb,
   createWebsiteBlogPostInDb,
   updateWebsiteBlogPostInDb,
@@ -464,6 +471,20 @@ interface AppContextType {
   pendingStorageCleanups: WebsiteStorageCleanupJob[];
   refreshPendingStorageCleanups: () => Promise<void>;
   retryWebsiteStorageCleanup: (websiteId: string) => Promise<AdminStorageCleanupRetryResult>;
+  fetchAllWebsiteErasureJobs: (
+    statusFilter?: string,
+    limit?: number
+  ) => Promise<{
+    jobs: ErasureJobSummary[];
+    schemaAudit: ErasureSchemaAudit;
+    storageBuckets?: import('../lib/websiteErasure').WebsiteErasureReport['storageBuckets'];
+    error: string | null;
+  }>;
+  fetchWebsiteErasureDiagnostics: (websiteId: string) => Promise<ErasureJobDiagnosticsResult>;
+  reverifyWebsiteErasureJob: (
+    websiteId: string,
+    options?: { objectPaths?: string[]; reason?: string; autoRetryCleanup?: boolean }
+  ) => Promise<AdminErasureReverifyResult>;
   websiteLifecycleAuditLogs: WebsiteLifecycleAuditLog[];
   refreshWebsiteLifecycleAuditLogs: () => Promise<void>;
   servicePricingCatalog: ServicePricingCatalogEntry[];
@@ -5686,6 +5707,135 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return res;
   };
 
+  const fetchAllWebsiteErasureJobs = async (
+    statusFilter: string = 'all',
+    limit: number = 100
+  ): Promise<{
+    jobs: ErasureJobSummary[];
+    schemaAudit: ErasureSchemaAudit;
+    storageBuckets?: import('../lib/websiteErasure').WebsiteErasureReport['storageBuckets'];
+    error: string | null;
+  }> => {
+    const emptyAudit: ErasureSchemaAudit = { uninventoriedTables: [], uninventoriedCount: 0 };
+    if (!isSupabaseConfigured) {
+      return { jobs: [], schemaAudit: emptyAudit, error: null };
+    }
+    const serverCheck = await verifyServerAdminSession();
+    if (
+      serverCheck.status !== 'authorized' ||
+      !serverCheck.admin ||
+      !isAuthorizedAdminEmail(serverCheck.admin.email)
+    ) {
+      return {
+        jobs: [],
+        schemaAudit: emptyAudit,
+        error:
+          serverCheck.message ||
+          'Unauthorized: Verified platform administrator role with TOTP MFA is required.',
+      };
+    }
+    const res = await fetchAllWebsiteErasureJobsFromDb(statusFilter, limit);
+    return {
+      jobs: res.jobs,
+      schemaAudit: res.schemaAudit,
+      storageBuckets: res.storageBuckets,
+      error: res.error ? res.error.message : null,
+    };
+  };
+
+  const fetchWebsiteErasureDiagnostics = async (
+    websiteId: string
+  ): Promise<ErasureJobDiagnosticsResult> => {
+    const emptyAudit: ErasureSchemaAudit = { uninventoriedTables: [], uninventoriedCount: 0 };
+    if (!isSupabaseConfigured) {
+      return {
+        success: false,
+        code: 'SUPABASE_NOT_CONFIGURED',
+        message: 'Supabase is not configured. Live database diagnostics are unavailable.',
+        websiteId,
+        job: null,
+        objects: [],
+        blockingReferences: [],
+        schemaAudit: emptyAudit,
+      };
+    }
+    const serverCheck = await verifyServerAdminSession();
+    if (
+      serverCheck.status !== 'authorized' ||
+      !serverCheck.admin ||
+      !isAuthorizedAdminEmail(serverCheck.admin.email)
+    ) {
+      return {
+        success: false,
+        code: 'FORBIDDEN_ADMIN_REQUIRED',
+        message:
+          serverCheck.message ||
+          'Unauthorized: Verified platform administrator role with TOTP MFA is required.',
+        websiteId,
+        job: null,
+        objects: [],
+        blockingReferences: [],
+        schemaAudit: emptyAudit,
+      };
+    }
+    return fetchWebsiteErasureDiagnosticsFromDb(websiteId);
+  };
+
+  const reverifyWebsiteErasureJob = async (
+    websiteId: string,
+    options?: { objectPaths?: string[]; reason?: string; autoRetryCleanup?: boolean }
+  ): Promise<AdminErasureReverifyResult> => {
+    if (!isSupabaseConfigured) {
+      const msg = 'Supabase is not configured. Fresh verification requires a live connection.';
+      showToast(msg, 'error');
+      return {
+        success: false,
+        code: 'SUPABASE_NOT_CONFIGURED',
+        message: msg,
+        reverifiedPaths: [],
+        stillBlocked: [],
+      };
+    }
+    const serverCheck = await verifyServerAdminSession();
+    if (
+      serverCheck.status !== 'authorized' ||
+      !serverCheck.admin ||
+      !isAuthorizedAdminEmail(serverCheck.admin.email)
+    ) {
+      const msg =
+        serverCheck.message ||
+        'Unauthorized: Verified platform administrator role with TOTP MFA is required.';
+      showToast(msg, 'error');
+      return {
+        success: false,
+        code: 'FORBIDDEN_ADMIN_REQUIRED',
+        message: msg,
+        reverifiedPaths: [],
+        stillBlocked: [],
+      };
+    }
+
+    const res = await adminReverifyWebsiteErasureJobInDb(websiteId, options);
+    await Promise.all([refreshPendingStorageCleanups(), refreshWebsiteLifecycleAuditLogs()]);
+
+    if (!res.success) {
+      showToast(res.message || 'Fresh verification request failed.', 'error');
+      return res;
+    }
+
+    if (res.stillBlocked.length > 0 || res.manualReviewRequired || res.cleanupStatus === 'partial_failed') {
+      showToast(
+        res.storageCleanupWarning ||
+          res.message ||
+          `${res.stillBlocked.length} object(s) remain preserved pending reference clearance.`,
+        'warning'
+      );
+    } else {
+      showToast(res.message || 'Objects re-verified and erased cleanly.', 'success');
+    }
+    return res;
+  };
+
   const adminDeleteSubscribedWebsite = async (
     id: string,
     confirm?: { confirmSubdomain?: string; explicitConfirmed?: boolean; reason?: string }
@@ -8332,6 +8482,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         pendingStorageCleanups,
         refreshPendingStorageCleanups,
         retryWebsiteStorageCleanup,
+        fetchAllWebsiteErasureJobs,
+        fetchWebsiteErasureDiagnostics,
+        reverifyWebsiteErasureJob,
         websiteLifecycleAuditLogs,
         refreshWebsiteLifecycleAuditLogs,
         servicePricingCatalog,

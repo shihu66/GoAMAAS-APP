@@ -42,6 +42,15 @@ export interface RawAdminWebsiteActionApiBody {
   staleLeaseRejected?: boolean;
   rejectedReservationPaths?: string[];
   erasureReport?: import('./websiteErasure').WebsiteErasureReport;
+  finalVerification?: import('./websiteErasure').FinalErasureVerificationGate;
+  schemaAudit?: import('../types').ErasureSchemaAudit;
+  storageBuckets?: import('./websiteErasure').WebsiteErasureReport['storageBuckets'];
+  job?: unknown;
+  auditOnlyRecord?: unknown;
+  objects?: unknown[];
+  blockingReferences?: unknown[];
+  reverifiedPaths?: string[];
+  stillBlocked?: unknown[];
   jobs?: unknown[];
 }
 
@@ -136,6 +145,15 @@ export function mapAdminWebsiteActionApiBody(
       ? body.rejectedReservationPaths
       : undefined,
     erasureReport: body?.erasureReport,
+    finalVerification: body?.finalVerification ?? body?.erasureReport?.finalVerification,
+    schemaAudit: body?.schemaAudit,
+    storageBuckets: body?.storageBuckets,
+    job: body?.job,
+    auditOnlyRecord: body?.auditOnlyRecord,
+    objects: Array.isArray(body?.objects) ? body.objects : undefined,
+    blockingReferences: Array.isArray(body?.blockingReferences) ? body.blockingReferences : undefined,
+    reverifiedPaths: Array.isArray(body?.reverifiedPaths) ? body.reverifiedPaths : undefined,
+    stillBlocked: Array.isArray(body?.stillBlocked) ? body.stillBlocked : undefined,
     jobs: Array.isArray(body?.jobs) ? body.jobs : undefined,
     ...recordingFields,
   };

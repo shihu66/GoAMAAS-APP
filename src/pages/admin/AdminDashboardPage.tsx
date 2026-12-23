@@ -25,6 +25,7 @@ import {
   unenrollAdminTotpFactor,
 } from '../../lib/adminSecurity';
 import { AdminTotpSetupAndVerifyPanel } from '../../components/admin/AdminTotpSetupFlow';
+import { WebsiteErasureCenter } from '../../components/admin/WebsiteErasureCenter';
 import { Modal } from '../../components/ui/Modal';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
 import { EmptyState } from '../../components/ui/EmptyState';
@@ -71,7 +72,7 @@ import {
   ArrowRight,
 } from 'lucide-react';
 
-type AdminSection = 'overview' | 'payments' | 'websites' | 'customers' | 'gateways' | 'audit';
+type AdminSection = 'overview' | 'payments' | 'websites' | 'erasure' | 'customers' | 'gateways' | 'audit';
 
 const QUICK_REJECTION_REASONS = [
   'Transaction ID was not found in our statement.',
@@ -83,6 +84,7 @@ const QUICK_REJECTION_REASONS = [
 function resolveSectionFromPathname(pathname: string): AdminSection {
   if (pathname.startsWith('/admin/payments')) return 'payments';
   if (pathname.startsWith('/admin/websites')) return 'websites';
+  if (pathname.startsWith('/admin/erasure')) return 'erasure';
   if (pathname.startsWith('/admin/customers') || pathname.startsWith('/admin/requests')) {
     return 'customers';
   }
@@ -335,11 +337,12 @@ export const AdminDashboardPage: React.FC = () => {
     if (
       activeSection === 'overview' ||
       activeSection === 'payments' ||
-      activeSection === 'websites'
+      activeSection === 'websites' ||
+      activeSection === 'erasure'
     ) {
       void refreshPaymentRequests({ asAdmin: true });
       void refreshSubscribedWebsites();
-      if (activeSection === 'websites') {
+      if (activeSection === 'websites' || activeSection === 'erasure') {
         void refreshPendingStorageCleanups();
       }
     }
@@ -2080,7 +2083,7 @@ export const AdminDashboardPage: React.FC = () => {
 
           {pendingStorageCleanups.length > 0 && (
             <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 space-y-3 text-xs">
-              <div className="flex items-start justify-between gap-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="flex items-start gap-2.5">
                   <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
                   <div>
@@ -2092,6 +2095,13 @@ export const AdminDashboardPage: React.FC = () => {
                     </p>
                   </div>
                 </div>
+                <Link
+                  to="/admin/erasure"
+                  className="text-xs font-semibold text-amber-900 dark:text-amber-200 hover:underline inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                >
+                  <span>Open Erasure Center</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </Link>
               </div>
 
               <div className="space-y-2">
@@ -2605,6 +2615,11 @@ export const AdminDashboardPage: React.FC = () => {
           )}
         </div>
       )}
+
+      {/* ===================================================================== */}
+      {/* SECTION 3B: WEBSITE ERASURE CENTER (/admin/erasure)                   */}
+      {/* ===================================================================== */}
+      {activeSection === 'erasure' && <WebsiteErasureCenter isOnline={isOnline} />}
 
       {/* ===================================================================== */}
       {/* SECTION 4: CUSTOMERS, STORES & BESPOKE REQUESTS (/admin/customers)     */}

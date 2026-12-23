@@ -11,7 +11,7 @@
  *  - Client-side browser cache purge helper for website-scoped localStorage entries
  */
 
-export const WEBSITE_ERASURE_ENGINE_VERSION = '2026.12.23-erasure-v1';
+export const WEBSITE_ERASURE_ENGINE_VERSION = '2026.12.24-erasure-v2';
 
 export type ErasureDisposition =
   | 'erase_exclusive'
@@ -357,6 +357,18 @@ export interface ErasureStepResult {
   detail: string;
 }
 
+export interface FinalErasureVerificationGate {
+  fullyErased: boolean;
+  missingGates: string[];
+  gates: {
+    exclusiveDbRecordsDeleted: boolean;
+    exclusiveStorageObjectsDeleted: boolean;
+    zeroUnresolvedEligibleRefs: boolean;
+    retainedRecordsDocumented: boolean;
+    cleanupResultsRecorded: boolean;
+  };
+}
+
 export interface WebsiteErasureReport {
   engineVersion: string;
   websiteId: string;
@@ -368,6 +380,7 @@ export interface WebsiteErasureReport {
     | 'manual_review_required'
     | 'recording_failed';
   generatedAt: string;
+  finalVerification?: FinalErasureVerificationGate;
   workflowSteps: ErasureStepResult[];
   storageBuckets: {
     scannedBuckets: string[];
@@ -484,4 +497,74 @@ export function evaluateErasureCompletion(params: {
     return 'completed_with_retention_notes';
   }
   return 'completed';
+}
+
+export function computeFinalErasureVerification(params: {
+  dbDeletionCommitted: boolean;
+  storageCleanupStatus?: string;
+  failedPathsCount: number;
+  manualReviewPathsCount: number;
+  unexpectedBucketsCount: number;
+  bucketDiscoveryOk: boolean;
+  recordingFailed: boolean;
+  staleLeaseRejected: boolean;
+  uninventoriedTableCount?: number;
+  retainedRecordsDocumented?: boolean;
+}): FinalErasureVerificationGate {
+  const uninventoriedCount = Number(params.uninventoriedTableCount || 0);
+  const exclusiveDbRecordsDeleted = params.dbDeletionCommitted && uninventoriedCount === 0;
+  const exclusiveStorageObjectsDeleted =
+    params.failedPathsCount === 0 &&
+    params.storageCleanupStatus !== 'partial_failed' &&
+    params.storageCleanupStatus !== 'pending';
+  const zeroUnresolvedEligibleRefs =
+    !params.staleLeaseRejected &&
+    params.manualReviewPathsCount === 0 &&
+    params.unexpectedBucketsCount === 0 &&
+    params.bucketDiscoveryOk &&
+    params.storageCleanupStatus !== 'manual_review_required';
+  const retainedRecordsDocumented = params.retainedRecordsDocumented !== false;
+  const cleanupResultsRecorded = !params.recordingFailed;
+
+  const missingGates: string[] = [];
+  if (!exclusiveDbRecordsDeleted) {
+    missingGates.push(
+      uninventoriedCount > 0
+        ? `${uninventoriedCount} uninventoried schema table(s) detected`
+        : 'Exclusive database deletion incomplete'
+    );
+  }
+  if (!exclusiveStorageObjectsDeleted) {
+    missingGates.push('One or more Storage objects remain pending or failed');
+  }
+  if (!zeroUnresolvedEligibleRefs) {
+    missingGates.push('Unresolved Storage references, unexpected buckets, or manual-review items remain');
+  }
+  if (!retainedRecordsDocumented) {
+    missingGates.push('Retained legal or operational records have not been documented');
+  }
+  if (!cleanupResultsRecorded) {
+    missingGates.push('Cleanup completion result has not been recorded durably');
+  }
+
+  return {
+    fullyErased:
+      exclusiveDbRecordsDeleted &&
+      exclusiveStorageObjectsDeleted &&
+      zeroUnresolvedEligibleRefs &&
+      retainedRecordsDocumented &&
+      cleanupResultsRecorded,
+    missingGates,
+    gates: {
+      exclusiveDbRecordsDeleted,
+      exclusiveStorageObjectsDeleted,
+      zeroUnresolvedEligibleRefs,
+      retainedRecordsDocumented,
+      cleanupResultsRecorded,
+    },
+  };
+}
+
+export function getInventoryTablesForExtensionAudit(): string[] {
+  return DATABASE_TABLE_ERASURE_INVENTORY.filter((t) => t.schema === 'public').map((t) => t.table);
 }

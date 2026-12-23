@@ -25,6 +25,10 @@ import {
   AdminWebsiteDeleteResult,
   AdminStorageCleanupRetryResult,
   WebsiteStorageCleanupJob,
+  ErasureSchemaAudit,
+  ErasureJobSummary,
+  ErasureJobDiagnosticsResult,
+  AdminErasureReverifyResult,
   MerchantCheckoutSettings,
   MerchantGatewaySecretInput,
   MerchantGatewaySecretStatus,
@@ -4979,6 +4983,15 @@ interface AdminWebsiteActionApiResult {
   staleLeaseRejected?: boolean;
   rejectedReservationPaths?: string[];
   erasureReport?: import('./websiteErasure').WebsiteErasureReport;
+  finalVerification?: import('./websiteErasure').FinalErasureVerificationGate;
+  schemaAudit?: ErasureSchemaAudit;
+  storageBuckets?: import('./websiteErasure').WebsiteErasureReport['storageBuckets'];
+  job?: unknown;
+  auditOnlyRecord?: unknown;
+  objects?: unknown[];
+  blockingReferences?: unknown[];
+  reverifiedPaths?: string[];
+  stillBlocked?: unknown[];
   jobs?: unknown[];
 }
 
@@ -4990,12 +5003,18 @@ async function callServerAdminWebsiteActionApi(payload: {
     | 'delete'
     | 'retry_storage_cleanup'
     | 'list_storage_cleanups'
+    | 'list_erasure_jobs'
+    | 'get_erasure_diagnostics'
+    | 'reverify_erasure_job'
     | 'approve_payment'
     | 'reject_payment'
     | 'update_payment_gateway_config';
   websiteId?: string;
   requestId?: string;
   limit?: number;
+  statusFilter?: string;
+  objectPaths?: string[];
+  autoRetryCleanup?: boolean;
   reason?: string;
   notes?: string;
   gatewayId?: PaymentGatewayConfig['id'];
@@ -5130,7 +5149,9 @@ export async function adminDeleteSubscribedWebsiteInDb(
         storageCleanupRecordingErrorCode: apiRes.storageCleanupRecordingErrorCode,
         staleLeaseRejected: apiRes.staleLeaseRejected,
         rejectedReservationPaths: apiRes.rejectedReservationPaths,
+        schemaAudit: apiRes.schemaAudit,
         erasureReport: apiRes.erasureReport,
+        finalVerification: apiRes.finalVerification,
         error: apiRes.success ? null : new Error(apiRes.message),
       };
     }
@@ -5256,6 +5277,7 @@ export async function adminRetryWebsiteStorageCleanupInDb(
         staleLeaseRejected: apiRes.staleLeaseRejected,
         rejectedReservationPaths: apiRes.rejectedReservationPaths,
         erasureReport: apiRes.erasureReport,
+        finalVerification: apiRes.finalVerification,
         message: apiRes.message,
         error: apiRes.success ? null : new Error(apiRes.message),
       };
@@ -5378,6 +5400,283 @@ export async function fetchPendingWebsiteStorageCleanupsFromDb(): Promise<{
     return {
       data: [],
       error: err instanceof Error ? err : new Error('Failed to load pending storage cleanups'),
+    };
+  }
+}
+
+export async function fetchAllWebsiteErasureJobsFromDb(
+  statusFilter: string = 'all',
+  limit: number = 100
+): Promise<{
+  jobs: ErasureJobSummary[];
+  schemaAudit: ErasureSchemaAudit;
+  storageBuckets?: import('./websiteErasure').WebsiteErasureReport['storageBuckets'];
+  error: Error | null;
+}> {
+  const emptyAudit: ErasureSchemaAudit = { uninventoriedTables: [], uninventoriedCount: 0 };
+  if (!isSupabaseConfigured || !supabase) {
+    return { jobs: [], schemaAudit: emptyAudit, error: null };
+  }
+  try {
+    const apiRes = await callServerAdminWebsiteActionApi({
+      action: 'list_erasure_jobs',
+      statusFilter,
+      limit,
+    });
+    if (!apiRes.handled) {
+      return {
+        jobs: [],
+        schemaAudit: emptyAudit,
+        error: new Error(
+          apiRes.message ||
+            'Website Erasure Center API (/api/admin-website-action) is unavailable.'
+        ),
+      };
+    }
+    if (!apiRes.success) {
+      return {
+        jobs: [],
+        schemaAudit: emptyAudit,
+        error: new Error(apiRes.message || 'Failed to load website erasure jobs.'),
+      };
+    }
+    const jobs: ErasureJobSummary[] = (Array.isArray(apiRes.jobs) ? apiRes.jobs : []).map(
+      (row: any) => ({
+        id: String(row?.id || ''),
+        websiteId: String(row?.websiteId || row?.website_id || ''),
+        auditLogId: row?.auditLogId ? String(row.auditLogId) : null,
+        ownerUserId: row?.ownerUserId ? String(row.ownerUserId) : '',
+        deletedStoreId: row?.deletedStoreId || null,
+        preservedStoreId: row?.preservedStoreId || null,
+        isSharedStore: Boolean(row?.isSharedStore),
+        storePreserved: Boolean(row?.storePreserved),
+        subdomain: String(row?.subdomain || ''),
+        businessName: row?.businessName || null,
+        cleanupStatus: row?.cleanupStatus || 'pending',
+        deletedObjectsCount: Number(row?.deletedObjectsCount || 0),
+        attemptCount: Number(row?.attemptCount || 0),
+        cleanupObjectPaths: Array.isArray(row?.cleanupObjectPaths) ? row.cleanupObjectPaths : [],
+        deletedObjectPaths: Array.isArray(row?.deletedObjectPaths) ? row.deletedObjectPaths : [],
+        failedObjectPaths: Array.isArray(row?.failedObjectPaths) ? row.failedObjectPaths : [],
+        manualReviewPaths: Array.isArray(row?.manualReviewPaths) ? row.manualReviewPaths : [],
+        manualReviewRequired: Boolean(row?.manualReviewRequired),
+        preservedReferencePaths: Array.isArray(row?.preservedReferencePaths)
+          ? row.preservedReferencePaths
+          : [],
+        abortedReferencePaths: Array.isArray(row?.abortedReferencePaths)
+          ? row.abortedReferencePaths
+          : [],
+        postDeleteReferencedPaths: Array.isArray(row?.postDeleteReferencedPaths)
+          ? row.postDeleteReferencedPaths
+          : [],
+        hasPostDeleteDanglingReferences: Boolean(row?.hasPostDeleteDanglingReferences),
+        lastError: row?.lastError || null,
+        lastAttemptAt: row?.lastAttemptAt || null,
+        createdAt: String(row?.createdAt || ''),
+        source: row?.source === 'audit_log_only' ? 'audit_log_only' : 'cleanup_job',
+        fileStats: {
+          totalFiles: Number(row?.fileStats?.totalFiles || 0),
+          deletedFiles: Number(row?.fileStats?.deletedFiles || 0),
+          retainedFiles: Number(row?.fileStats?.retainedFiles || 0),
+          unresolvedFiles: Number(row?.fileStats?.unresolvedFiles || 0),
+          failedFiles: Number(row?.fileStats?.failedFiles || 0),
+          manualReviewFiles: Number(row?.fileStats?.manualReviewFiles || 0),
+          queuedFiles: Number(row?.fileStats?.queuedFiles || 0),
+        },
+        reservationCounts: row?.reservationCounts || undefined,
+        fullyErasedVerified: Boolean(row?.fullyErasedVerified),
+        erasureMetadata: row?.erasureMetadata || {},
+      })
+    );
+    return {
+      jobs,
+      schemaAudit: apiRes.schemaAudit || emptyAudit,
+      storageBuckets: apiRes.storageBuckets,
+      error: null,
+    };
+  } catch (err: unknown) {
+    return {
+      jobs: [],
+      schemaAudit: emptyAudit,
+      error: err instanceof Error ? err : new Error('Failed to load website erasure jobs'),
+    };
+  }
+}
+
+export async function fetchWebsiteErasureDiagnosticsFromDb(
+  websiteId: string
+): Promise<ErasureJobDiagnosticsResult & { error: Error | null }> {
+  const cleanId = (websiteId || '').trim();
+  const emptyAudit: ErasureSchemaAudit = { uninventoriedTables: [], uninventoriedCount: 0 };
+  if (!UUID_REGEX.test(cleanId)) {
+    const err = new Error('Invalid website ID format');
+    return {
+      success: false,
+      message: err.message,
+      websiteId: cleanId,
+      job: null,
+      objects: [],
+      blockingReferences: [],
+      schemaAudit: emptyAudit,
+      error: err,
+    };
+  }
+  if (!isSupabaseConfigured || !supabase) {
+    const err = new Error('Live Supabase connection is required for erasure diagnostics.');
+    return {
+      success: false,
+      message: err.message,
+      websiteId: cleanId,
+      job: null,
+      objects: [],
+      blockingReferences: [],
+      schemaAudit: emptyAudit,
+      error: err,
+    };
+  }
+  try {
+    const apiRes = await callServerAdminWebsiteActionApi({
+      action: 'get_erasure_diagnostics',
+      websiteId: cleanId,
+    });
+    if (!apiRes.handled || !apiRes.success) {
+      const msg = apiRes.message || 'Unable to load website erasure diagnostics.';
+      return {
+        success: false,
+        code: apiRes.code,
+        message: msg,
+        websiteId: cleanId,
+        job: null,
+        objects: [],
+        blockingReferences: [],
+        schemaAudit: emptyAudit,
+        error: new Error(msg),
+      };
+    }
+    return {
+      success: true,
+      code: apiRes.code,
+      message: apiRes.message,
+      websiteId: cleanId,
+      job: (apiRes.job as ErasureJobSummary) || null,
+      auditOnlyRecord: (apiRes.auditOnlyRecord as ErasureJobDiagnosticsResult['auditOnlyRecord']) || null,
+      objects: Array.isArray(apiRes.objects)
+        ? (apiRes.objects as ErasureJobDiagnosticsResult['objects'])
+        : [],
+      blockingReferences: Array.isArray(apiRes.blockingReferences)
+        ? (apiRes.blockingReferences as ErasureJobDiagnosticsResult['blockingReferences'])
+        : [],
+      schemaAudit: apiRes.schemaAudit || emptyAudit,
+      storageBuckets: apiRes.storageBuckets,
+      erasureReport: apiRes.erasureReport,
+      finalVerification: apiRes.finalVerification,
+      error: null,
+    };
+  } catch (err: unknown) {
+    const error = err instanceof Error ? err : new Error('Failed to load erasure diagnostics');
+    return {
+      success: false,
+      message: error.message,
+      websiteId: cleanId,
+      job: null,
+      objects: [],
+      blockingReferences: [],
+      schemaAudit: emptyAudit,
+      error,
+    };
+  }
+}
+
+export async function adminReverifyWebsiteErasureJobInDb(
+  websiteId: string,
+  options?: { objectPaths?: string[]; reason?: string; autoRetryCleanup?: boolean }
+): Promise<AdminErasureReverifyResult & { error: Error | null }> {
+  const cleanId = (websiteId || '').trim();
+  if (!UUID_REGEX.test(cleanId)) {
+    const err = new Error('Invalid website ID format');
+    return {
+      success: false,
+      message: err.message,
+      reverifiedPaths: [],
+      stillBlocked: [],
+      error: err,
+    };
+  }
+  if (!isSupabaseConfigured || !supabase) {
+    const err = new Error('Supabase is not configured. Re-verification requires a live connection.');
+    return {
+      success: false,
+      code: 'SUPABASE_NOT_CONFIGURED',
+      message: err.message,
+      reverifiedPaths: [],
+      stillBlocked: [],
+      error: err,
+    };
+  }
+  try {
+    const apiRes = await callServerAdminWebsiteActionApi({
+      action: 'reverify_erasure_job',
+      websiteId: cleanId,
+      ...(options?.objectPaths && options.objectPaths.length > 0
+        ? { objectPaths: options.objectPaths }
+        : {}),
+      ...(options?.reason ? { reason: options.reason } : {}),
+      ...(options?.autoRetryCleanup !== undefined
+        ? { autoRetryCleanup: options.autoRetryCleanup }
+        : {}),
+    });
+    if (!apiRes.handled) {
+      const msg = apiRes.message || 'Server-side erasure re-verification endpoint is unavailable.';
+      return {
+        success: false,
+        code: apiRes.code || 'REVERIFY_UNAVAILABLE',
+        message: msg,
+        reverifiedPaths: [],
+        stillBlocked: [],
+        error: new Error(msg),
+      };
+    }
+    return {
+      success: apiRes.success,
+      code: apiRes.code,
+      message: apiRes.message,
+      websiteId: apiRes.websiteId || cleanId,
+      cleanupStatus: apiRes.cleanupStatus || apiRes.storageCleanupStatus,
+      deletedStorageObjects: apiRes.deletedStorageObjects,
+      failedStoragePaths: apiRes.failedStoragePaths,
+      manualReviewRequired: apiRes.manualReviewRequired,
+      manualReviewAssetPaths: apiRes.manualReviewAssetPaths,
+      preservedReferencedAssetPaths: apiRes.preservedReferencedAssetPaths,
+      concurrentReferenceConflicts: apiRes.concurrentReferenceConflicts,
+      storageCleanupWarning: apiRes.storageCleanupWarning,
+      storageCleanupRecordingFailed: apiRes.storageCleanupRecordingFailed,
+      storageCleanupRecordingErrorCode: apiRes.storageCleanupRecordingErrorCode,
+      staleLeaseRejected: apiRes.staleLeaseRejected,
+      rejectedReservationPaths: apiRes.rejectedReservationPaths,
+      erasureReport: apiRes.erasureReport,
+      finalVerification: apiRes.finalVerification,
+      reverifiedPaths: Array.isArray(apiRes.reverifiedPaths) ? apiRes.reverifiedPaths : [],
+      stillBlocked: Array.isArray(apiRes.stillBlocked)
+        ? (apiRes.stillBlocked as AdminErasureReverifyResult['stillBlocked'])
+        : [],
+      schemaAudit: apiRes.schemaAudit,
+      job: (apiRes.job as ErasureJobSummary) || null,
+      objects: Array.isArray(apiRes.objects)
+        ? (apiRes.objects as AdminErasureReverifyResult['objects'])
+        : undefined,
+      blockingReferences: Array.isArray(apiRes.blockingReferences)
+        ? (apiRes.blockingReferences as AdminErasureReverifyResult['blockingReferences'])
+        : undefined,
+      error: apiRes.success ? null : new Error(apiRes.message),
+    };
+  } catch (err: unknown) {
+    const error = err instanceof Error ? err : new Error('Failed to re-verify website erasure job');
+    return {
+      success: false,
+      message: error.message,
+      reverifiedPaths: [],
+      stillBlocked: [],
+      error,
     };
   }
 }

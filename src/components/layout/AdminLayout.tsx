@@ -4,6 +4,7 @@ import {
   LayoutGrid,
   CreditCard,
   Globe,
+  HardDrive,
   Users,
   Sliders,
   ShieldCheck,
@@ -21,7 +22,7 @@ import { ThemeSelector } from '../ui/ThemeSelector';
 
 export const AdminLayout: React.FC = () => {
   const location = useLocation();
-  const { theme, paymentRequests } = useApp();
+  const { theme, paymentRequests, pendingStorageCleanups } = useApp();
   const { verifiedAdmin, isOnline, secureSignOut } = useAdminSecurity();
 
   const pendingCount = useMemo(
@@ -55,6 +56,14 @@ export const AdminLayout: React.FC = () => {
       badge: 0,
     },
     {
+      label: 'Erasure Center',
+      shortLabel: 'Erasure',
+      path: '/admin/erasure',
+      exact: false,
+      icon: HardDrive,
+      badge: pendingStorageCleanups.length,
+    },
+    {
       label: 'Customers',
       shortLabel: 'Customers',
       path: '/admin/customers',
@@ -85,8 +94,8 @@ export const AdminLayout: React.FC = () => {
     navItems[0], // Overview
     navItems[1], // Payments
     navItems[2], // Websites
-    navItems[3], // Customers
-    navItems[5], // Security & Audit
+    navItems[3], // Erasure Center
+    navItems[6], // Security & Audit
   ];
 
   const isPathActive = (path: string, exact = false): boolean => {

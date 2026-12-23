@@ -224,6 +224,7 @@ export default function App() {
             <Route index element={<AdminDashboardPage />} />
             <Route path="payments" element={<AdminDashboardPage />} />
             <Route path="websites" element={<AdminDashboardPage />} />
+            <Route path="erasure" element={<AdminDashboardPage />} />
             <Route path="customers" element={<AdminDashboardPage />} />
             <Route path="requests" element={<AdminDashboardPage />} />
             <Route path="gateways" element={<AdminDashboardPage />} />

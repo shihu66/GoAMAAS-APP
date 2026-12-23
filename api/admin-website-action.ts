@@ -13,6 +13,9 @@ type AdminWebsiteAction =
   | 'delete'
   | 'retry_storage_cleanup'
   | 'list_storage_cleanups'
+  | 'list_erasure_jobs'
+  | 'get_erasure_diagnostics'
+  | 'reverify_erasure_job'
   | 'approve_payment'
   | 'reject_payment'
   | 'update_payment_gateway_config';
@@ -922,10 +925,326 @@ export async function discoverStorageBuckets(
   }
 }
 
+export interface FinalErasureVerificationGateResult {
+  fullyErased: boolean;
+  missingGates: string[];
+  gates: {
+    exclusiveDbRecordsDeleted: boolean;
+    exclusiveStorageObjectsDeleted: boolean;
+    zeroUnresolvedEligibleRefs: boolean;
+    retainedRecordsDocumented: boolean;
+    cleanupResultsRecorded: boolean;
+  };
+}
+
+export function evaluateFinalErasureVerification(params: {
+  dbDeletionCommitted: boolean;
+  storageCleanupStatus: string;
+  failedPathsCount: number;
+  manualReviewPathsCount: number;
+  unexpectedBucketsCount: number;
+  bucketDiscoveryOk: boolean;
+  recordingFailed: boolean;
+  staleLeaseRejected: boolean;
+  uninventoriedTableCount?: number;
+}): FinalErasureVerificationGateResult {
+  const uninventoriedCount = Number(params.uninventoriedTableCount || 0);
+  const exclusiveDbRecordsDeleted = params.dbDeletionCommitted && uninventoriedCount === 0;
+  const exclusiveStorageObjectsDeleted =
+    params.failedPathsCount === 0 &&
+    params.storageCleanupStatus !== 'partial_failed' &&
+    params.storageCleanupStatus !== 'pending';
+  const zeroUnresolvedEligibleRefs =
+    !params.staleLeaseRejected &&
+    params.manualReviewPathsCount === 0 &&
+    params.unexpectedBucketsCount === 0 &&
+    params.bucketDiscoveryOk &&
+    params.storageCleanupStatus !== 'manual_review_required';
+  const retainedRecordsDocumented = true;
+  const cleanupResultsRecorded = !params.recordingFailed;
+
+  const missingGates: string[] = [];
+  if (!exclusiveDbRecordsDeleted) {
+    missingGates.push(
+      uninventoriedCount > 0
+        ? `${uninventoriedCount} uninventoried schema table(s) detected`
+        : 'Exclusive database deletion incomplete'
+    );
+  }
+  if (!exclusiveStorageObjectsDeleted) {
+    missingGates.push('One or more Storage objects remain pending or failed');
+  }
+  if (!zeroUnresolvedEligibleRefs) {
+    missingGates.push('Unresolved Storage references, unexpected buckets, or manual-review items remain');
+  }
+  if (!cleanupResultsRecorded) {
+    missingGates.push('Cleanup completion result has not been recorded durably');
+  }
+
+  return {
+    fullyErased:
+      exclusiveDbRecordsDeleted &&
+      exclusiveStorageObjectsDeleted &&
+      zeroUnresolvedEligibleRefs &&
+      retainedRecordsDocumented &&
+      cleanupResultsRecorded,
+    missingGates,
+    gates: {
+      exclusiveDbRecordsDeleted,
+      exclusiveStorageObjectsDeleted,
+      zeroUnresolvedEligibleRefs,
+      retainedRecordsDocumented,
+      cleanupResultsRecorded,
+    },
+  };
+}
+
+export function normalizeSchemaAuditPayload(
+  rawSchemaAudit: unknown,
+  rawUninventoriedFallback?: unknown
+): {
+  uninventoriedTables: Array<{ table: string; reason: string }>;
+  uninventoriedCount: number;
+} {
+  const rawList =
+    rawSchemaAudit &&
+    typeof rawSchemaAudit === 'object' &&
+    !Array.isArray(rawSchemaAudit) &&
+    Array.isArray((rawSchemaAudit as { uninventoriedTables?: unknown }).uninventoriedTables)
+      ? ((rawSchemaAudit as { uninventoriedTables: unknown[] }).uninventoriedTables)
+      : Array.isArray(rawUninventoriedFallback)
+      ? rawUninventoriedFallback
+      : [];
+
+  const uninventoriedTables: Array<{ table: string; reason: string }> = [];
+  for (const item of rawList) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as {
+      table?: unknown;
+      tableName?: unknown;
+      reason?: unknown;
+      columns?: unknown;
+    };
+    const tableName = String(obj.table || obj.tableName || '').trim();
+    if (!tableName) continue;
+    const cols = Array.isArray(obj.columns)
+      ? obj.columns.map((c) => String(c || '').trim()).filter(Boolean)
+      : [];
+    const reason =
+      typeof obj.reason === 'string' && obj.reason.trim().length > 0
+        ? obj.reason.trim()
+        : cols.length > 0
+        ? `Uninventoried public table holds columns: ${cols.join(', ')}`
+        : 'Uninventoried table discovered outside erasure inventory.';
+    uninventoriedTables.push({ table: tableName, reason });
+  }
+  return {
+    uninventoriedTables,
+    uninventoriedCount: uninventoriedTables.length,
+  };
+}
+
+export function normalizeErasureObjectDiagnostic(raw: unknown) {
+  const obj =
+    raw && typeof raw === 'object' && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : {};
+  const rawState = String(obj.state || '').trim();
+  const mappedState:
+    | 'deleted'
+    | 'preserved_shared_reference'
+    | 'failed_retryable'
+    | 'queued_cleanup'
+    | 'manual_review_blocked' =
+    rawState === 'deleted' || rawState === 'post_delete_dangling'
+      ? 'deleted'
+      : rawState === 'preserved_shared_reference' ||
+        rawState === 'aborted_conflict' ||
+        rawState === 'retained_reference'
+      ? 'preserved_shared_reference'
+      : rawState === 'failed_retryable' || rawState === 'failed'
+      ? 'failed_retryable'
+      : rawState === 'queued_cleanup' || rawState === 'pending_retry'
+      ? 'queued_cleanup'
+      : 'manual_review_blocked';
+
+  const leaseExpiresAt =
+    typeof obj.leaseExpiresAt === 'string' && obj.leaseExpiresAt.trim().length > 0
+      ? obj.leaseExpiresAt.trim()
+      : null;
+  const leaseExpired = leaseExpiresAt
+    ? Number.isFinite(Date.parse(leaseExpiresAt))
+      ? Date.parse(leaseExpiresAt) <= Date.now()
+      : null
+    : null;
+  const blockingRefs = Array.isArray(obj.blockingReferences) ? obj.blockingReferences : [];
+
+  return {
+    objectPath: String(obj.objectPath || ''),
+    bucket: String(obj.bucket || 'website-assets'),
+    state: mappedState,
+    ownershipProven: Boolean(obj.ownershipProven),
+    canRequestReverify: Boolean(obj.canRequestReverify ?? obj.eligibleForFreshVerification),
+    reservationStatus:
+      typeof obj.reservationStatus === 'string' ? obj.reservationStatus : null,
+    reservationReason:
+      typeof obj.reservationReason === 'string' ? obj.reservationReason : null,
+    leaseExpired,
+    leaseExpiresAt,
+    referencedByTable:
+      typeof obj.referencedByTable === 'string'
+        ? obj.referencedByTable
+        : rawState === 'post_delete_dangling'
+        ? 'post_delete_dangling'
+        : null,
+    reason: String(obj.reason || ''),
+    remediation: String(obj.remediation || ''),
+    blockingReferences: blockingRefs,
+  };
+}
+
+export function normalizeErasureJobSummary(
+  raw: unknown,
+  params: {
+    schemaAudit: { uninventoriedTables: Array<{ table: string; reason: string }>; uninventoriedCount: number };
+    bucketDiscovery: StorageBucketDiscoveryResult;
+    objects?: Array<Record<string, unknown>>;
+  }
+) {
+  const row =
+    raw && typeof raw === 'object' && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : {};
+  const strArr = (v: unknown) =>
+    Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && x.length > 0) : [];
+
+  const cleanupStatusRaw = String(row.cleanupStatus || 'pending').trim().toLowerCase();
+  const cleanupStatus =
+    cleanupStatusRaw === 'completed' ||
+    cleanupStatusRaw === 'partial_failed' ||
+    cleanupStatusRaw === 'manual_review_required' ||
+    cleanupStatusRaw === 'skipped'
+      ? cleanupStatusRaw
+      : 'pending';
+
+  const deletedObjectPaths = strArr(row.deletedObjectPaths);
+  const failedObjectPaths = strArr(row.failedObjectPaths);
+  const manualReviewPaths = strArr(row.manualReviewPaths);
+  const preservedReferencePaths = strArr(row.preservedReferencePaths);
+  const abortedReferencePaths = strArr(row.abortedReferencePaths);
+  const cleanupObjectPaths = strArr(row.cleanupObjectPaths);
+
+  const rawStats =
+    row.fileStats && typeof row.fileStats === 'object' && !Array.isArray(row.fileStats)
+      ? (row.fileStats as Record<string, unknown>)
+      : null;
+
+  const retainedCount =
+    rawStats?.retainedFiles !== undefined
+      ? Number(rawStats.retainedFiles)
+      : new Set([...preservedReferencePaths, ...abortedReferencePaths]).size;
+  const failedCount =
+    rawStats?.failedFiles !== undefined
+      ? Number(rawStats.failedFiles)
+      : failedObjectPaths.length;
+  const manualCount =
+    rawStats?.manualReviewFiles !== undefined
+      ? Number(rawStats.manualReviewFiles)
+      : manualReviewPaths.length;
+  const unresolvedCount =
+    rawStats?.unresolvedFiles !== undefined
+      ? Number(rawStats.unresolvedFiles)
+      : new Set([...failedObjectPaths, ...manualReviewPaths]).size;
+  const deletedCount =
+    rawStats?.deletedFiles !== undefined
+      ? Number(rawStats.deletedFiles)
+      : deletedObjectPaths.length;
+  const totalCount =
+    rawStats?.totalFiles !== undefined
+      ? Number(rawStats.totalFiles)
+      : new Set([
+          ...deletedObjectPaths,
+          ...preservedReferencePaths,
+          ...abortedReferencePaths,
+          ...failedObjectPaths,
+          ...manualReviewPaths,
+          ...cleanupObjectPaths,
+        ]).size;
+
+  const gate = evaluateFinalErasureVerification({
+    dbDeletionCommitted: true,
+    storageCleanupStatus: cleanupStatus,
+    failedPathsCount: failedObjectPaths.length,
+    manualReviewPathsCount: manualReviewPaths.length,
+    unexpectedBucketsCount: params.bucketDiscovery.unexpectedBuckets.length,
+    bucketDiscoveryOk: params.bucketDiscovery.discoveryOk,
+    recordingFailed: false,
+    staleLeaseRejected: false,
+    uninventoriedTableCount: params.schemaAudit.uninventoriedCount,
+  });
+
+  const source =
+    row.source === 'audit_log_only' || row.auditOnlyRecord === true
+      ? ('audit_log_only' as const)
+      : ('cleanup_job' as const);
+
+  return {
+    id: String(row.id || ''),
+    websiteId: String(row.websiteId || row.website_id || ''),
+    auditLogId: typeof row.auditLogId === 'string' ? row.auditLogId : null,
+    ownerUserId: typeof row.ownerUserId === 'string' ? row.ownerUserId : '',
+    deletedStoreId: typeof row.deletedStoreId === 'string' ? row.deletedStoreId : null,
+    preservedStoreId: typeof row.preservedStoreId === 'string' ? row.preservedStoreId : null,
+    isSharedStore: Boolean(row.isSharedStore),
+    storePreserved: Boolean(row.storePreserved),
+    subdomain: String(row.subdomain || ''),
+    businessName: typeof row.businessName === 'string' ? row.businessName : null,
+    cleanupStatus,
+    deletedObjectsCount: Number(row.deletedObjectsCount ?? deletedObjectPaths.length),
+    attemptCount: Number(row.attemptCount || 0),
+    cleanupObjectPaths,
+    deletedObjectPaths,
+    failedObjectPaths,
+    manualReviewPaths,
+    manualReviewRequired: Boolean(row.manualReviewRequired) || manualReviewPaths.length > 0,
+    preservedReferencePaths,
+    abortedReferencePaths,
+    postDeleteReferencedPaths: Array.isArray(row.postDeleteReferencedPaths)
+      ? row.postDeleteReferencedPaths
+      : [],
+    hasPostDeleteDanglingReferences: Boolean(row.hasPostDeleteDanglingReferences),
+    lastError: typeof row.lastError === 'string' ? row.lastError : null,
+    lastAttemptAt: typeof row.lastAttemptAt === 'string' ? row.lastAttemptAt : null,
+    createdAt: String(row.createdAt || ''),
+    source,
+    fileStats: {
+      totalFiles: totalCount,
+      deletedFiles: deletedCount,
+      retainedFiles: retainedCount,
+      unresolvedFiles: unresolvedCount,
+      failedFiles: failedCount,
+      manualReviewFiles: manualCount,
+      queuedFiles: Math.max(0, totalCount - deletedCount - retainedCount - unresolvedCount),
+    },
+    reservationCounts:
+      row.reservationCounts && typeof row.reservationCounts === 'object'
+        ? row.reservationCounts
+        : undefined,
+    fullyErasedVerified:
+      source === 'audit_log_only'
+        ? gate.gates.exclusiveDbRecordsDeleted
+        : gate.fullyErased && cleanupStatus === 'completed',
+    erasureMetadata:
+      row.erasureMetadata && typeof row.erasureMetadata === 'object'
+        ? row.erasureMetadata
+        : {},
+  };
+}
+
 export function buildWebsiteErasureReport(params: {
   websiteId: string;
   subdomain?: string;
-  mode: 'delete' | 'retry_storage_cleanup';
+  mode: 'delete' | 'retry_storage_cleanup' | 'diagnostics' | 'reverify_erasure_job';
   storageCleanupStatus: string;
   deletedStorageObjects: number;
   failedPathsCount: number;
@@ -938,9 +1257,13 @@ export function buildWebsiteErasureReport(params: {
   isSharedStore: boolean;
   bucketDiscovery: StorageBucketDiscoveryResult;
   deletedStoreId?: string | null;
+  uninventoriedTables?: Array<{ table?: string; reason?: string }>;
 }) {
   const cleanSiteId = (params.websiteId || '').trim();
   const cleanStoreId = (params.deletedStoreId || '').trim();
+  const uninventoriedTables = Array.isArray(params.uninventoriedTables)
+    ? params.uninventoriedTables
+    : [];
   const clientLocalStoragePurgeKeys = Array.from(
     new Set([
       ...(cleanSiteId
@@ -961,12 +1284,16 @@ export function buildWebsiteErasureReport(params: {
 
   const hasUnexpectedBuckets = params.bucketDiscovery.unexpectedBuckets.length > 0;
   const hasBucketIssue = hasUnexpectedBuckets || !params.bucketDiscovery.discoveryOk;
+  const hasUninventoriedTables = uninventoriedTables.length > 0;
   const hasPartialFailure =
-    params.failedPathsCount > 0 || params.storageCleanupStatus === 'partial_failed';
+    params.failedPathsCount > 0 ||
+    params.storageCleanupStatus === 'partial_failed' ||
+    params.storageCleanupStatus === 'pending';
   const hasManualReview =
     params.staleLeaseRejected ||
     params.manualReviewPathsCount > 0 ||
     hasBucketIssue ||
+    hasUninventoriedTables ||
     params.storageCleanupStatus === 'manual_review_required';
   const hasRetainedStoreOrLegalRecords = true;
 
@@ -980,12 +1307,25 @@ export function buildWebsiteErasureReport(params: {
     ? 'completed_with_retention_notes'
     : 'completed';
 
+  const finalVerification = evaluateFinalErasureVerification({
+    dbDeletionCommitted: true,
+    storageCleanupStatus: params.storageCleanupStatus,
+    failedPathsCount: params.failedPathsCount,
+    manualReviewPathsCount: params.manualReviewPathsCount,
+    unexpectedBucketsCount: params.bucketDiscovery.unexpectedBuckets.length,
+    bucketDiscoveryOk: params.bucketDiscovery.discoveryOk,
+    recordingFailed: params.recordingFailed,
+    staleLeaseRejected: params.staleLeaseRejected,
+    uninventoriedTableCount: uninventoriedTables.length,
+  });
+
   return {
-    engineVersion: '2026.12.23-erasure-v1',
+    engineVersion: '2026.12.24-erasure-v2',
     websiteId: cleanSiteId,
     ...(params.subdomain ? { subdomain: params.subdomain } : {}),
     overallStatus,
     generatedAt: new Date().toISOString(),
+    finalVerification,
     workflowSteps: [
       {
         step: 1,
@@ -1450,6 +1790,61 @@ export async function verifyStoragePathsGloballyViaRpc(
   }
 }
 
+export async function checkStorageObjectAbsent(
+  supabaseUrl: string,
+  serviceHeaders: Record<string, string>,
+  objectPath: string,
+  timeoutMs = 8_000
+): Promise<{ confirmedAbsent: boolean }> {
+  const clean = String(objectPath || '').trim().replace(/^\/+/, '');
+  if (!clean || clean.includes('..') || clean.includes('\\') || clean.includes('\0')) {
+    return { confirmedAbsent: false };
+  }
+  const encodedPath = clean
+    .split('/')
+    .map((seg) => encodeURIComponent(seg))
+    .join('/');
+  const targetUrl = `${supabaseUrl}/storage/v1/object/authenticated/${WEBSITE_ASSETS_BUCKET}/${encodedPath}`;
+  const isNotFoundBody = (rawText: string) => {
+    const trimmed = rawText.trim();
+    if (!trimmed) return false;
+    return /"statusCode"\s*:\s*"?404\b|"error"\s*:\s*"?not_found|NoSuchKey|Object not found/i.test(
+      trimmed
+    );
+  };
+  try {
+    const headResp = await fetchWithTimeout(
+      targetUrl,
+      { method: 'HEAD', headers: serviceHeaders },
+      Math.min(timeoutMs, 8_000)
+    );
+    if (headResp.status === 404) {
+      return { confirmedAbsent: true };
+    }
+    if (headResp.status === 400) {
+      const headText = await headResp.text().catch(() => '');
+      if (isNotFoundBody(headText)) {
+        return { confirmedAbsent: true };
+      }
+      const getResp = await fetchWithTimeout(
+        targetUrl,
+        { method: 'GET', headers: serviceHeaders },
+        Math.min(timeoutMs, 8_000)
+      );
+      if (getResp.status === 404) {
+        return { confirmedAbsent: true };
+      }
+      if (getResp.status === 400) {
+        const getText = await getResp.text().catch(() => '');
+        return { confirmedAbsent: isNotFoundBody(getText) };
+      }
+    }
+    return { confirmedAbsent: false };
+  } catch {
+    return { confirmedAbsent: false };
+  }
+}
+
 export async function removeStorageObjectsBatch(
   supabaseUrl: string,
   serviceHeaders: Record<string, string>,
@@ -1610,9 +2005,25 @@ export async function removeStorageObjectsBatch(
             (sp) => !confirmedLower.has(sp.trim().toLowerCase())
           );
           if (unconfirmed.length > 0) {
-            failedPaths.push(...unconfirmed);
-            warning =
-              'Some storage files could not be confirmed deleted after database deletion and remain queued for retry.';
+            const stillUnconfirmed: string[] = [];
+            for (const candidatePath of unconfirmed) {
+              const absenceCheck = await checkStorageObjectAbsent(
+                supabaseUrl,
+                serviceHeaders,
+                candidatePath,
+                budget.timeoutMs
+              );
+              if (absenceCheck.confirmedAbsent) {
+                batchDeleted.push(candidatePath);
+              } else {
+                stillUnconfirmed.push(candidatePath);
+              }
+            }
+            if (stillUnconfirmed.length > 0) {
+              failedPaths.push(...stillUnconfirmed);
+              warning =
+                'Some storage files could not be confirmed deleted after database deletion and remain queued for retry.';
+            }
           }
         } else {
           unverifiedPaths.push(...safeChunk);
@@ -1745,7 +2156,7 @@ async function collectProtectedAssetPathsForOwner(
     const storeIdList = Array.from(survivingStoreIds);
     if (storeIdList.length > 0) {
       const inClause = storeIdList.join(',');
-      const [otherProdsResp, otherOrdersResp, storesLogoRes] = await Promise.all([
+      const [otherProdsResp, otherOrdersResp, storesLogoRes, storesBannerRes] = await Promise.all([
         fetchWithTimeout(
           `${supabaseUrl}/rest/v1/products?store_id=in.(${inClause})&select=id,image_url`,
           { method: 'GET', headers: serviceHeaders },
@@ -1758,6 +2169,10 @@ async function collectProtectedAssetPathsForOwner(
         ),
         fetchJsonAllowingMissingColumn(
           `${supabaseUrl}/rest/v1/stores?id=in.(${inClause})&select=id,logo_url`,
+          serviceHeaders
+        ),
+        fetchJsonAllowingMissingColumn(
+          `${supabaseUrl}/rest/v1/stores?id=in.(${inClause})&select=id,banner_url`,
           serviceHeaders
         ),
       ]);
@@ -1794,6 +2209,15 @@ async function collectProtectedAssetPathsForOwner(
       } else {
         for (const st of storesLogoRes.rows) {
           const p = extractWebsiteAssetPath(st?.logo_url);
+          if (p) protectedPaths.add(p);
+        }
+      }
+
+      if (!storesBannerRes.ok) {
+        hadError = true;
+      } else {
+        for (const st of storesBannerRes.rows) {
+          const p = extractWebsiteAssetPath(st?.banner_url);
           if (p) protectedPaths.add(p);
         }
       }
@@ -2457,8 +2881,10 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
     action === 'reactivate' ||
     action === 'renew' ||
     action === 'delete' ||
-    action === 'retry_storage_cleanup';
-  const isListCleanupsAction = action === 'list_storage_cleanups';
+    action === 'retry_storage_cleanup' ||
+    action === 'get_erasure_diagnostics' ||
+    action === 'reverify_erasure_job';
+  const isListCleanupsAction = action === 'list_storage_cleanups' || action === 'list_erasure_jobs';
   const isPaymentAction = action === 'approve_payment' || action === 'reject_payment';
   const isGatewayConfigAction = action === 'update_payment_gateway_config';
 
@@ -2471,7 +2897,7 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
     sendJson(res, 400, {
       code: 'INVALID_ACTION',
       error:
-        'Unsupported action. Expected suspend, reactivate, renew, delete, retry_storage_cleanup, list_storage_cleanups, approve_payment, reject_payment, or update_payment_gateway_config.',
+        'Unsupported action. Expected suspend, reactivate, renew, delete, retry_storage_cleanup, list_storage_cleanups, list_erasure_jobs, get_erasure_diagnostics, reverify_erasure_job, approve_payment, reject_payment, or update_payment_gateway_config.',
     });
     return;
   }
@@ -2872,7 +3298,215 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
       return;
     }
 
-    if (action === 'retry_storage_cleanup') {
+    if (action === 'list_erasure_jobs') {
+      const requestedLimit = Number(rawBody.limit);
+      const safeLimit = Number.isFinite(requestedLimit)
+        ? Math.min(Math.max(Math.trunc(requestedLimit), 1), 250)
+        : 100;
+      const rawStatusFilter = String(rawBody.statusFilter || 'all').trim().toLowerCase();
+      const allowedStatusFilters = new Set([
+        'all',
+        'manual_review',
+        'manual_review_required',
+        'failed',
+        'partial_failed',
+        'in_progress',
+        'pending',
+        'completed',
+      ]);
+      const safeStatusFilter = allowedStatusFilters.has(rawStatusFilter) ? rawStatusFilter : 'all';
+
+      const [rpcResp, bucketDiscovery] = await Promise.all([
+        fetchWithTimeout(
+          `${env.supabaseUrl}/rest/v1/rpc/admin_list_website_erasure_jobs`,
+          {
+            method: 'POST',
+            headers: serviceHeaders,
+            body: JSON.stringify({
+              p_admin_id: callerId,
+              p_status_filter: safeStatusFilter,
+              p_limit: safeLimit,
+            }),
+          },
+          STORAGE_RECORD_RPC_TIMEOUT_MS
+        ),
+        discoverStorageBuckets(env.supabaseUrl, serviceHeaders),
+      ]);
+
+      if (!rpcResp.ok) {
+        sendJson(res, 502, {
+          code: 'ERASURE_JOBS_LIST_FAILED',
+          error: 'Unable to load website erasure jobs from the server.',
+        });
+        return;
+      }
+
+      const rpcPayload = (await rpcResp.json().catch(() => null)) as {
+        success?: boolean;
+        jobs?: unknown[];
+        schemaAudit?: { uninventoriedTables?: Array<{ table?: string; reason?: string }>; uninventoriedCount?: number };
+      } | null;
+      if (!rpcPayload || rpcPayload.success !== true || !Array.isArray(rpcPayload.jobs)) {
+        sendJson(res, 502, {
+          code: 'ERASURE_JOBS_LIST_MALFORMED',
+          error: 'Website erasure job listing returned an invalid response.',
+        });
+        return;
+      }
+
+      const normalizedSchemaAudit = normalizeSchemaAuditPayload(rpcPayload.schemaAudit);
+      const normalizedJobs = rpcPayload.jobs.map((rawJob) =>
+        normalizeErasureJobSummary(rawJob, {
+          schemaAudit: normalizedSchemaAudit,
+          bucketDiscovery,
+        })
+      );
+
+      sendJson(res, 200, {
+        ok: true,
+        success: true,
+        code: 'OK',
+        jobs: normalizedJobs,
+        schemaAudit: normalizedSchemaAudit,
+        storageBuckets: bucketDiscovery,
+      });
+      return;
+    }
+
+    const loadWebsiteErasureDiagnostics = async (targetWebsiteId: string) => {
+      const [diagResp, bucketDiscovery] = await Promise.all([
+        fetchWithTimeout(
+          `${env.supabaseUrl}/rest/v1/rpc/admin_get_website_erasure_diagnostics`,
+          {
+            method: 'POST',
+            headers: serviceHeaders,
+            body: JSON.stringify({ p_admin_id: callerId, p_website_id: targetWebsiteId }),
+          },
+          STORAGE_RECORD_RPC_TIMEOUT_MS
+        ),
+        discoverStorageBuckets(env.supabaseUrl, serviceHeaders),
+      ]);
+
+      if (!diagResp.ok) {
+        return {
+          ok: false as const,
+          statusCode: 502,
+          code: 'ERASURE_DIAGNOSTICS_LOOKUP_FAILED',
+          error: 'Unable to load website erasure diagnostics from the database.',
+        };
+      }
+      const diagPayload = (await diagResp.json().catch(() => null)) as {
+        success?: boolean;
+        code?: string;
+        message?: string;
+        auditOnlyRecord?: boolean | Record<string, unknown> | null;
+        job?: Record<string, unknown> | null;
+        objects?: Array<Record<string, unknown>>;
+        blockingReferences?: Array<Record<string, unknown>>;
+        schemaAudit?: unknown;
+      } | null;
+
+      if (!diagPayload || diagPayload.success !== true) {
+        const failCode = String(diagPayload?.code || 'CLEANUP_JOB_NOT_FOUND');
+        return {
+          ok: false as const,
+          statusCode: failCode === 'CLEANUP_JOB_NOT_FOUND' || failCode === 'ERASE_JOB_NOT_FOUND' ? 404 : 400,
+          code: failCode,
+          error: diagPayload?.message || 'No website erasure record was found for this website ID.',
+        };
+      }
+
+      const rawJob = diagPayload.job || null;
+      const schemaAudit = normalizeSchemaAuditPayload(diagPayload.schemaAudit);
+      const normalizedObjects = Array.isArray(diagPayload.objects)
+        ? diagPayload.objects.map((o) => normalizeErasureObjectDiagnostic(o))
+        : [];
+      const normalizedJob = rawJob
+        ? normalizeErasureJobSummary(
+            {
+              ...rawJob,
+              ...(diagPayload.auditOnlyRecord === true ? { source: 'audit_log_only', auditOnlyRecord: true } : {}),
+            },
+            { schemaAudit, bucketDiscovery }
+          )
+        : null;
+
+      const auditOnlyInfo =
+        diagPayload.auditOnlyRecord === true && rawJob
+          ? {
+              auditLogId: String(rawJob.auditLogId || rawJob.id || ''),
+              websiteId: String(rawJob.websiteId || targetWebsiteId),
+              adminId: String(rawJob.adminId || callerId),
+              reason: typeof rawJob.businessName === 'string' ? rawJob.businessName : null,
+              createdAt: String(rawJob.createdAt || ''),
+              noCleanupJobReason:
+                'Deleted website had zero tracked Storage object paths and zero missing-owner anomalies; lifecycle erasure is recorded solely in website_lifecycle_audit_logs.',
+            }
+          : diagPayload.auditOnlyRecord && typeof diagPayload.auditOnlyRecord === 'object'
+          ? diagPayload.auditOnlyRecord
+          : null;
+
+      const erasureReport = buildWebsiteErasureReport({
+        websiteId: targetWebsiteId,
+        subdomain: normalizedJob?.subdomain || undefined,
+        mode: 'diagnostics',
+        storageCleanupStatus: normalizedJob?.cleanupStatus || 'skipped',
+        deletedStorageObjects: normalizedJob?.deletedObjectsCount || 0,
+        failedPathsCount: normalizedJob?.failedObjectPaths.length || 0,
+        manualReviewPathsCount: normalizedJob?.manualReviewPaths.length || 0,
+        preservedReferencedCount: normalizedJob?.preservedReferencePaths?.length || 0,
+        concurrentConflictsCount: normalizedJob?.abortedReferencePaths?.length || 0,
+        recordingFailed: false,
+        staleLeaseRejected: false,
+        storePreserved: normalizedJob ? normalizedJob.storePreserved || normalizedJob.deletedStoreId === null : true,
+        isSharedStore: Boolean(normalizedJob?.isSharedStore),
+        bucketDiscovery,
+        deletedStoreId: normalizedJob?.deletedStoreId || null,
+        uninventoriedTables: schemaAudit.uninventoriedTables,
+      });
+
+      return {
+        ok: true as const,
+        payload: {
+          job: normalizedJob,
+          auditOnlyRecord: auditOnlyInfo,
+          objects: normalizedObjects,
+          blockingReferences: Array.isArray(diagPayload.blockingReferences)
+            ? diagPayload.blockingReferences
+            : [],
+          schemaAudit,
+          storageBuckets: bucketDiscovery,
+          erasureReport,
+          finalVerification: erasureReport.finalVerification,
+        },
+      };
+    };
+
+    if (action === 'get_erasure_diagnostics') {
+      const diagRes = await loadWebsiteErasureDiagnostics(websiteId);
+      if (!diagRes.ok) {
+        sendJson(res, diagRes.statusCode, {
+          code: diagRes.code,
+          error: diagRes.error,
+        });
+        return;
+      }
+      sendJson(res, 200, {
+        ok: true,
+        success: true,
+        code: 'OK',
+        websiteId,
+        ...diagRes.payload,
+      });
+      return;
+    }
+
+    const executeVerifiedStorageCleanupRetry = async (
+      targetWebsiteId: string
+    ): Promise<
+      | { ok: false; statusCode: number; payload: Record<string, unknown> }
+      | { ok: true; statusCode: 200; payload: Record<string, unknown> }
+    > => {
       interface StorageCleanupJobRow {
         websiteId?: string;
         subdomain?: string | null;
@@ -2899,7 +3533,7 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
         {
           method: 'POST',
           headers: serviceHeaders,
-          body: JSON.stringify({ p_admin_id: callerId, p_website_id: websiteId }),
+          body: JSON.stringify({ p_admin_id: callerId, p_website_id: targetWebsiteId }),
         },
         STORAGE_RECORD_RPC_TIMEOUT_MS
       );
@@ -2929,11 +3563,14 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
           STORAGE_RECORD_RPC_TIMEOUT_MS
         );
         if (!pendingResp.ok) {
-          sendJson(res, 502, {
-            code: 'STORAGE_CLEANUP_RETRY_LOOKUP_FAILED',
-            error: 'Unable to look up storage cleanup job status.',
-          });
-          return;
+          return {
+            ok: false,
+            statusCode: 502,
+            payload: {
+              code: 'STORAGE_CLEANUP_RETRY_LOOKUP_FAILED',
+              error: 'Unable to look up storage cleanup job status.',
+            },
+          };
         }
         const pendingPayload = (await pendingResp.json().catch(() => null)) as {
           success?: boolean;
@@ -2941,17 +3578,20 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
         } | null;
         targetJob = Array.isArray(pendingPayload?.jobs)
           ? pendingPayload.jobs.find(
-              (j) => String(j?.websiteId || '').trim().toLowerCase() === websiteId.toLowerCase()
+              (j) => String(j?.websiteId || '').trim().toLowerCase() === targetWebsiteId.toLowerCase()
             )
           : undefined;
       }
 
       if (!targetJob) {
-        sendJson(res, 404, {
-          code: 'CLEANUP_JOB_NOT_FOUND',
-          error: 'No storage cleanup job was found for this website ID.',
-        });
-        return;
+        return {
+          ok: false,
+          statusCode: 404,
+          payload: {
+            code: 'CLEANUP_JOB_NOT_FOUND',
+            error: 'No storage cleanup job was found for this website ID.',
+          },
+        };
       }
 
       const existingManualPaths = Array.isArray(targetJob.manualReviewPaths)
@@ -2970,21 +3610,24 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
         targetJob.manualReviewRequired !== true &&
         existingManualPaths.length === 0
       ) {
-        sendJson(res, 200, {
+        return {
           ok: true,
-          success: true,
-          idempotent: true,
-          code: 'STORAGE_CLEANUP_ALREADY_COMPLETED',
-          message: 'Storage cleanup was already completed; no duplicate deletions performed.',
-          websiteId,
-          cleanupStatus: 'completed',
-          deletedStorageObjects: 0,
-          failedStoragePaths: [],
-          manualReviewRequired: false,
-          manualReviewAssetPaths: [],
-          preservedReferencedAssetPaths: existingPreservedRefPaths,
-        });
-        return;
+          statusCode: 200,
+          payload: {
+            ok: true,
+            success: true,
+            idempotent: true,
+            code: 'STORAGE_CLEANUP_ALREADY_COMPLETED',
+            message: 'Storage cleanup was already completed; no duplicate deletions performed.',
+            websiteId: targetWebsiteId,
+            cleanupStatus: 'completed',
+            deletedStorageObjects: 0,
+            failedStoragePaths: [],
+            manualReviewRequired: false,
+            manualReviewAssetPaths: [],
+            preservedReferencedAssetPaths: existingPreservedRefPaths,
+          },
+        };
       }
 
       const jobOwnerId = String(targetJob.ownerUserId || '').trim();
@@ -3006,30 +3649,36 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
           (Array.isArray(targetJob.cleanupObjectPaths) && targetJob.cleanupObjectPaths.length > 0) ||
           (Array.isArray(targetJob.failedObjectPaths) && targetJob.failedObjectPaths.length > 0);
         if (!hasPendingObjects && existingManualPaths.length > 0) {
-          sendJson(res, 200, {
+          return {
             ok: true,
-            success: true,
-            idempotent: false,
-            code: 'STORAGE_CLEANUP_MANUAL_REVIEW_REQUIRED',
-            message:
-              'Deleted website had no registered owner; unverified storage assets were preserved for manual review.',
-            websiteId,
-            cleanupStatus: 'manual_review_required',
-            deletedStorageObjects: 0,
-            failedStoragePaths: [],
-            manualReviewRequired: true,
-            manualReviewAssetPaths: existingManualPaths,
-            preservedReferencedAssetPaths: existingPreservedRefPaths,
-            storageCleanupWarning:
-              'Owner ID is absent for this legacy record; referenced storage paths require manual inspection before any removal.',
-          });
-          return;
+            statusCode: 200,
+            payload: {
+              ok: true,
+              success: true,
+              idempotent: false,
+              code: 'STORAGE_CLEANUP_MANUAL_REVIEW_REQUIRED',
+              message:
+                'Deleted website had no registered owner; unverified storage assets were preserved for manual review.',
+              websiteId: targetWebsiteId,
+              cleanupStatus: 'manual_review_required',
+              deletedStorageObjects: 0,
+              failedStoragePaths: [],
+              manualReviewRequired: true,
+              manualReviewAssetPaths: existingManualPaths,
+              preservedReferencedAssetPaths: existingPreservedRefPaths,
+              storageCleanupWarning:
+                'Owner ID is absent for this legacy record; referenced storage paths require manual inspection before any removal.',
+            },
+          };
         }
-        sendJson(res, 409, {
-          code: 'AMBIGUOUS_CLEANUP_SCOPE',
-          error: 'Storage cleanup job owner metadata is missing or ambiguous; refusing to delete objects.',
-        });
-        return;
+        return {
+          ok: false,
+          statusCode: 409,
+          payload: {
+            code: 'AMBIGUOUS_CLEANUP_SCOPE',
+            error: 'Storage cleanup job owner metadata is missing or ambiguous; refusing to delete objects.',
+          },
+        };
       }
 
       if (
@@ -3037,11 +3686,14 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
         (jobIsSharedStore && jobDeletedStoreId !== null) ||
         (targetJob.storePreserved === true && jobDeletedStoreId !== null)
       ) {
-        sendJson(res, 409, {
-          code: 'AMBIGUOUS_CLEANUP_SCOPE',
-          error: 'Storage cleanup job metadata is invalid or ambiguous; refusing to delete objects.',
-        });
-        return;
+        return {
+          ok: false,
+          statusCode: 409,
+          payload: {
+            code: 'AMBIGUOUS_CLEANUP_SCOPE',
+            error: 'Storage cleanup job metadata is invalid or ambiguous; refusing to delete objects.',
+          },
+        };
       }
 
       const jobDeletedProdSet = new Set<string>(
@@ -3056,7 +3708,7 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
         env.supabaseUrl,
         serviceHeaders,
         jobOwnerId,
-        websiteId,
+        targetWebsiteId,
         jobDeletedProdSet,
         jobDeletedStoreId || '',
         jobPreservedStoreId
@@ -3091,7 +3743,7 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
         ) {
           return;
         }
-        const inSite = isSafeOwnedScopePath(clean, jobOwnerId, websiteId);
+        const inSite = isSafeOwnedScopePath(clean, jobOwnerId, targetWebsiteId);
         const inDeletedStore =
           !jobIsSharedStore &&
           !jobStorePreserved &&
@@ -3142,7 +3794,7 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
       const siteListRes = await listStorageObjectsRecursively(
         env.supabaseUrl,
         serviceHeaders,
-        `${jobOwnerId}/${websiteId}`,
+        `${jobOwnerId}/${targetWebsiteId}`,
         listedSitePaths
       );
       if (siteListRes.hadError) listHadError = true;
@@ -3173,7 +3825,7 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
           env.supabaseUrl,
           serviceHeaders,
           {
-            websiteId,
+            websiteId: targetWebsiteId,
             adminId: callerId,
             status: 'manual_review_required',
             deletedCount: 0,
@@ -3184,25 +3836,28 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
               'Failed to verify surviving sibling website/store/order references during cleanup retry; assets preserved for manual review.',
           }
         );
-        sendJson(res, 502, {
-          code: 'STORAGE_PROTECTION_CHECK_FAILED',
-          error:
-            'Unable to verify surviving merchant and order assets before retrying storage cleanup; assets preserved for manual review.',
-          manualReviewRequired: manualArr.length > 0,
-          manualReviewAssetPaths: manualArr,
-          ...(abortRecordRes.recorded
-            ? {}
-            : {
-                storageCleanupRecordingFailed: true,
-                ...(abortRecordRes.failureCode
-                  ? { storageCleanupRecordingErrorCode: abortRecordRes.failureCode }
-                  : {}),
-                storageCleanupWarning: `Surviving reference verification failed and persisting manual_review_required status also failed${
-                  abortRecordRes.failureCode ? ` (${abortRecordRes.failureCode})` : ''
-                }. Manual database and Storage inspection is required.`,
-              }),
-        });
-        return;
+        return {
+          ok: false,
+          statusCode: 502,
+          payload: {
+            code: 'STORAGE_PROTECTION_CHECK_FAILED',
+            error:
+              'Unable to verify surviving merchant and order assets before retrying storage cleanup; assets preserved for manual review.',
+            manualReviewRequired: manualArr.length > 0,
+            manualReviewAssetPaths: manualArr,
+            ...(abortRecordRes.recorded
+              ? {}
+              : {
+                  storageCleanupRecordingFailed: true,
+                  ...(abortRecordRes.failureCode
+                    ? { storageCleanupRecordingErrorCode: abortRecordRes.failureCode }
+                    : {}),
+                  storageCleanupWarning: `Surviving reference verification failed and persisting manual_review_required status also failed${
+                    abortRecordRes.failureCode ? ` (${abortRecordRes.failureCode})` : ''
+                  }. Manual database and Storage inspection is required.`,
+                }),
+          },
+        };
       }
 
       const preVerifyCandidates = Array.from(retryPaths).filter(
@@ -3234,7 +3889,7 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
           {
             adminId: callerId,
             candidatePaths: preVerifyCandidates,
-            excludeWebsiteId: websiteId,
+            excludeWebsiteId: targetWebsiteId,
           }
         );
         if (!globalVerifyRes.verified) {
@@ -3283,7 +3938,7 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
               verifyStoragePathsGloballyViaRpc(env.supabaseUrl, serviceHeaders, {
                 adminId: callerId,
                 candidatePaths: batchPaths,
-                excludeWebsiteId: websiteId,
+                excludeWebsiteId: targetWebsiteId,
                 verificationToken,
               }),
           });
@@ -3318,7 +3973,7 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
           : undefined);
 
       const recordRes = await recordStorageCleanupResultBestEffort(env.supabaseUrl, serviceHeaders, {
-        websiteId,
+        websiteId: targetWebsiteId,
         adminId: callerId,
         status: finalStatus,
         deletedCount: retryResult.deletedCount,
@@ -3335,7 +3990,7 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
       const finalPreservedArr = Array.from(preservedRefSet);
 
       const retryPayload = buildStorageCleanupRetryResponse({
-        websiteId,
+        websiteId: targetWebsiteId,
         finalStatus,
         recordRes,
         deletedCount: retryResult.deletedCount,
@@ -3348,7 +4003,7 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
       });
 
       const erasureReport = buildWebsiteErasureReport({
-        websiteId,
+        websiteId: targetWebsiteId,
         subdomain: targetJob.subdomain || undefined,
         mode: 'retry_storage_cleanup',
         storageCleanupStatus: retryPayload.cleanupStatus,
@@ -3365,7 +4020,139 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
         deletedStoreId: jobDeletedStoreId,
       });
 
-      sendJson(res, 200, { ...retryPayload, erasureReport });
+      return {
+        ok: true,
+        statusCode: 200,
+        payload: {
+          ...retryPayload,
+          erasureReport,
+          finalVerification: erasureReport.finalVerification,
+        },
+      };
+    };
+
+    if (action === 'retry_storage_cleanup') {
+      const retryOut = await executeVerifiedStorageCleanupRetry(websiteId);
+      sendJson(res, retryOut.statusCode, retryOut.payload);
+      return;
+    }
+
+    if (action === 'reverify_erasure_job') {
+      const requestedPaths = Array.isArray(rawBody.objectPaths)
+        ? rawBody.objectPaths
+            .filter((p): p is string => typeof p === 'string')
+            .map((p) => p.trim())
+            .filter((p) => p.length > 0 && p.length <= 500)
+            .slice(0, 500)
+        : null;
+      const reverifyReason =
+        reason || 'Admin requested fresh ownership & reference verification from Website Erasure Center.';
+      const autoRetryCleanup = rawBody.autoRetryCleanup !== false;
+
+      const reverifyResp = await fetchWithTimeout(
+        `${env.supabaseUrl}/rest/v1/rpc/admin_reverify_website_erasure_paths`,
+        {
+          method: 'POST',
+          headers: serviceHeaders,
+          body: JSON.stringify({
+            p_admin_id: callerId,
+            p_website_id: websiteId,
+            p_object_paths: requestedPaths && requestedPaths.length > 0 ? requestedPaths : null,
+            p_reason: reverifyReason,
+          }),
+        },
+        STORAGE_VERIFY_RPC_TIMEOUT_MS
+      );
+
+      if (!reverifyResp.ok) {
+        sendJson(res, 502, {
+          code: 'REVERIFY_RPC_FAILED',
+          error: 'Unable to re-verify website erasure objects against the database.',
+        });
+        return;
+      }
+
+      const reverifyPayload = (await reverifyResp.json().catch(() => null)) as {
+        success?: boolean;
+        code?: string;
+        message?: string;
+        reverifiedPaths?: unknown[];
+        stillBlocked?: unknown[];
+        schemaAudit?: { uninventoriedTables?: Array<{ table?: string; reason?: string }>; uninventoriedCount?: number };
+      } | null;
+
+      if (!reverifyPayload || reverifyPayload.success !== true) {
+        const failCode = String(reverifyPayload?.code || 'REVERIFY_REJECTED');
+        const statusOut =
+          failCode === 'ERASE_JOB_NOT_FOUND' || failCode === 'CLEANUP_JOB_NOT_FOUND'
+            ? 404
+            : failCode === 'ACTIVE_CLEANUP_LEASE_IN_PROGRESS'
+            ? 409
+            : failCode === 'FORBIDDEN_ADMIN_REQUIRED'
+            ? 403
+            : 400;
+        sendJson(res, statusOut, {
+          code: failCode,
+          error: reverifyPayload?.message || 'Fresh verification could not proceed for this erasure job.',
+        });
+        return;
+      }
+
+      const reverifiedPaths = Array.isArray(reverifyPayload.reverifiedPaths)
+        ? reverifyPayload.reverifiedPaths.filter((p): p is string => typeof p === 'string' && p.length > 0)
+        : [];
+      const stillBlocked = Array.isArray(reverifyPayload.stillBlocked)
+        ? reverifyPayload.stillBlocked
+        : [];
+
+      let cleanupOutcome: Record<string, unknown> | null = null;
+      if (autoRetryCleanup && reverifiedPaths.length > 0) {
+        const retryOut = await executeVerifiedStorageCleanupRetry(websiteId);
+        if (!retryOut.ok) {
+          sendJson(res, retryOut.statusCode, {
+            ...retryOut.payload,
+            reverifiedPaths,
+            stillBlocked,
+            schemaAudit: reverifyPayload.schemaAudit || { uninventoriedTables: [], uninventoriedCount: 0 },
+          });
+          return;
+        }
+        cleanupOutcome = retryOut.payload;
+      }
+
+      const diagAfter = await loadWebsiteErasureDiagnostics(websiteId);
+      const basePayload = cleanupOutcome ? cleanupOutcome : {};
+      const diagData = diagAfter.ok ? diagAfter.payload : null;
+
+      sendJson(res, 200, {
+        ...basePayload,
+        ok: true,
+        success: true,
+        code:
+          (cleanupOutcome && typeof cleanupOutcome.code === 'string' ? cleanupOutcome.code : undefined) ||
+          reverifyPayload.code ||
+          'REVERIFIED',
+        message:
+          (cleanupOutcome && typeof cleanupOutcome.message === 'string' ? cleanupOutcome.message : undefined) ||
+          reverifyPayload.message ||
+          'Fresh verification completed.',
+        websiteId,
+        reverifiedPaths,
+        stillBlocked,
+        schemaAudit:
+          diagData?.schemaAudit ||
+          normalizeSchemaAuditPayload(reverifyPayload.schemaAudit),
+        ...(diagData
+          ? {
+              job: diagData.job,
+              objects: diagData.objects,
+              blockingReferences: diagData.blockingReferences,
+              storageBuckets: diagData.storageBuckets,
+              erasureReport: diagData.erasureReport,
+              finalVerification: diagData.finalVerification,
+            }
+          : {}),
+      });
       return;
     }
 
@@ -3835,7 +4622,7 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
     const targetStoreLogos: string[] = [];
 
     if (UUID_REGEX.test(targetStoreId) && UUID_REGEX.test(ownerUserId)) {
-      const [targetProdsResp, targetOrdersResp, targetStoreRes] = await Promise.all([
+      const [targetProdsResp, targetOrdersResp, targetStoreRes, targetStoreBannerRes] = await Promise.all([
         fetchWithTimeout(
           `${env.supabaseUrl}/rest/v1/products?store_id=eq.${encodeURIComponent(
             targetStoreId
@@ -3854,6 +4641,12 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
           `${env.supabaseUrl}/rest/v1/stores?id=eq.${encodeURIComponent(
             targetStoreId
           )}&select=id,logo_url&limit=1`,
+          serviceHeaders
+        ),
+        fetchJsonAllowingMissingColumn(
+          `${env.supabaseUrl}/rest/v1/stores?id=eq.${encodeURIComponent(
+            targetStoreId
+          )}&select=id,banner_url&limit=1`,
           serviceHeaders
         ),
       ]);
@@ -3889,9 +4682,16 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
         const lp = extractWebsiteAssetPath(targetStoreRes.rows[0].logo_url);
         if (lp) targetStoreLogos.push(lp);
       }
+
+      if (!targetStoreBannerRes.ok) {
+        siblingLookupFailed = true;
+      } else if (targetStoreBannerRes.rows[0]) {
+        const bp = extractWebsiteAssetPath(targetStoreBannerRes.rows[0].banner_url);
+        if (bp) targetStoreLogos.push(bp);
+      }
     }
 
-    // Protect any asset paths still referenced by products, order snapshots, or store logos in other surviving stores
+    // Protect any asset paths still referenced by products, order snapshots, or store logos/banners in other surviving stores
     const otherStoreIds = Array.from(
       new Set(
         otherSites
@@ -3901,7 +4701,7 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
     );
     if (otherStoreIds.length > 0) {
       const otherIn = otherStoreIds.join(',');
-      const [otherProdsResp, otherOrdersResp, otherStoresLogoRes] = await Promise.all([
+      const [otherProdsResp, otherOrdersResp, otherStoresLogoRes, otherStoresBannerRes] = await Promise.all([
         fetchWithTimeout(
           `${env.supabaseUrl}/rest/v1/products?store_id=in.(${otherIn})&select=id,image_url`,
           { method: 'GET', headers: serviceHeaders },
@@ -3914,6 +4714,10 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
         ),
         fetchJsonAllowingMissingColumn(
           `${env.supabaseUrl}/rest/v1/stores?id=in.(${otherIn})&select=id,logo_url`,
+          serviceHeaders
+        ),
+        fetchJsonAllowingMissingColumn(
+          `${env.supabaseUrl}/rest/v1/stores?id=in.(${otherIn})&select=id,banner_url`,
           serviceHeaders
         ),
       ]);
@@ -3947,6 +4751,15 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
       } else {
         for (const st of otherStoresLogoRes.rows) {
           const p = extractWebsiteAssetPath(st?.logo_url);
+          if (p) protectedAssetPaths.add(p);
+        }
+      }
+
+      if (!otherStoresBannerRes.ok) {
+        siblingLookupFailed = true;
+      } else {
+        for (const st of otherStoresBannerRes.rows) {
+          const p = extractWebsiteAssetPath(st?.banner_url);
           if (p) protectedAssetPaths.add(p);
         }
       }
@@ -4094,6 +4907,11 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
       storageCleanupJobId?: unknown;
       deletedCounts?: Record<string, number>;
       auditLogId?: unknown;
+      uninventoriedTables?: Array<{ table?: string; tableName?: string; columns?: string[]; reason?: string }>;
+      schemaAudit?: {
+        uninventoriedTables?: Array<{ table?: string; tableName?: string; columns?: string[]; reason?: string }>;
+        uninventoriedCount?: number;
+      };
     } | null;
 
     if (
@@ -4578,6 +5396,11 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
       });
     }
 
+    const schemaAudit = normalizeSchemaAuditPayload(
+      rpcResult.schemaAudit,
+      rpcResult.uninventoriedTables
+    );
+    const uninventoriedTables = schemaAudit.uninventoriedTables;
     const preservedReferencedAssetPaths = Array.from(protectedAssetPaths);
     const effectiveManualPaths = Array.from(manualReviewPaths);
     const erasureReport = buildWebsiteErasureReport({
@@ -4596,6 +5419,7 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
       isSharedStore: typeof rpcResult.isSharedStore === 'boolean' ? rpcResult.isSharedStore : false,
       bucketDiscovery,
       deletedStoreId: hasValidDeletedStoreId ? normalizedDeletedStoreId : null,
+      uninventoriedTables,
     });
 
     sendJson(res, 200, {
@@ -4618,7 +5442,8 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
       deletedCounts: rpcResult.deletedCounts || {},
       deletedStorageObjects: storageCleanup.deletedCount,
       storageCleanupStatus: deleteRecordingOutcome.storageCleanupStatus,
-      manualReviewRequired: deleteRecordingOutcome.manualReviewRequired || hasBucketIssue,
+      manualReviewRequired:
+        deleteRecordingOutcome.manualReviewRequired || hasBucketIssue || uninventoriedTables.length > 0,
       manualReviewAssetPaths: effectiveManualPaths,
       preservedReferencedAssetPaths,
       ...(deleteRecordingOutcome.storageCleanupRecordingFailed
@@ -4649,7 +5474,9 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
         lifecycleAuditLogs: true,
         globalAuthUsersProtected: true,
       },
+      schemaAudit,
       erasureReport,
+      finalVerification: erasureReport.finalVerification,
     });
   } catch (err: unknown) {
     const classified = classifyDeleteRpcFailure({

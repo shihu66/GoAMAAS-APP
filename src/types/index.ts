@@ -988,7 +988,9 @@ export interface AdminWebsiteDeleteResult {
   staleLeaseRejected?: boolean;
   rejectedReservationPaths?: string[];
   auditLogId?: string;
+  schemaAudit?: ErasureSchemaAudit;
   erasureReport?: import('../lib/websiteErasure').WebsiteErasureReport;
+  finalVerification?: import('../lib/websiteErasure').FinalErasureVerificationGate;
 }
 
 export interface AdminStorageCleanupRetryResult {
@@ -1010,6 +1012,7 @@ export interface AdminStorageCleanupRetryResult {
   staleLeaseRejected?: boolean;
   rejectedReservationPaths?: string[];
   erasureReport?: import('../lib/websiteErasure').WebsiteErasureReport;
+  finalVerification?: import('../lib/websiteErasure').FinalErasureVerificationGate;
 }
 
 export interface PostDeleteDanglingReference {
@@ -1017,6 +1020,133 @@ export interface PostDeleteDanglingReference {
   referencedByTable?: string | null;
   reason?: string | null;
   detectedAt?: string | null;
+}
+
+export interface ErasureBlockingReference {
+  objectPath: string;
+  table: string;
+  recordId?: string | null;
+  column?: string | null;
+  websiteId?: string | null;
+  subdomain?: string | null;
+  businessName?: string | null;
+  storeId?: string | null;
+  ownerId?: string | null;
+  detail?: string | null;
+}
+
+export interface ErasureObjectDiagnostic {
+  objectPath: string;
+  bucket: string;
+  state: 'deleted' | 'preserved_shared_reference' | 'failed_retryable' | 'queued_cleanup' | 'manual_review_blocked';
+  ownershipProven: boolean;
+  canRequestReverify: boolean;
+  reservationStatus?: string | null;
+  reservationReason?: string | null;
+  leaseExpired?: boolean | null;
+  leaseExpiresAt?: string | null;
+  referencedByTable?: string | null;
+  reason: string;
+  remediation: string;
+  blockingReferences: ErasureBlockingReference[];
+}
+
+export interface ErasureJobFileStats {
+  totalFiles: number;
+  deletedFiles: number;
+  retainedFiles: number;
+  unresolvedFiles: number;
+  failedFiles?: number;
+  manualReviewFiles?: number;
+  queuedFiles?: number;
+}
+
+export interface ErasureReservationCounts {
+  reserved: number;
+  failed: number;
+  manual_review: number;
+  referenced_aborted: number;
+  deleted: number;
+  released: number;
+}
+
+export interface ErasureSchemaAudit {
+  uninventoriedTables: Array<{ table: string; reason: string }>;
+  uninventoriedCount: number;
+}
+
+export interface ErasureJobSummary {
+  id: string;
+  websiteId: string;
+  auditLogId?: string | null;
+  ownerUserId: string;
+  deletedStoreId?: string | null;
+  preservedStoreId?: string | null;
+  isSharedStore: boolean;
+  storePreserved: boolean;
+  subdomain: string;
+  businessName?: string | null;
+  cleanupStatus: 'pending' | 'partial_failed' | 'manual_review_required' | 'completed' | 'skipped';
+  deletedObjectsCount: number;
+  attemptCount: number;
+  cleanupObjectPaths?: string[];
+  deletedObjectPaths?: string[];
+  failedObjectPaths: string[];
+  manualReviewPaths: string[];
+  manualReviewRequired: boolean;
+  preservedReferencePaths?: string[];
+  abortedReferencePaths?: string[];
+  postDeleteReferencedPaths?: PostDeleteDanglingReference[];
+  hasPostDeleteDanglingReferences?: boolean;
+  lastError?: string | null;
+  lastAttemptAt?: string | null;
+  createdAt: string;
+  source?: 'cleanup_job' | 'audit_log_only';
+  fileStats: ErasureJobFileStats;
+  reservationCounts?: ErasureReservationCounts;
+  fullyErasedVerified: boolean;
+  erasureMetadata?: Record<string, unknown>;
+}
+
+export interface ErasureJobDiagnosticsResult {
+  success: boolean;
+  code?: string;
+  message: string;
+  websiteId: string;
+  job: ErasureJobSummary | null;
+  auditOnlyRecord?: {
+    auditLogId: string;
+    websiteId: string;
+    adminId: string;
+    reason?: string | null;
+    createdAt: string;
+    noCleanupJobReason?: string;
+  } | null;
+  objects: ErasureObjectDiagnostic[];
+  blockingReferences: ErasureBlockingReference[];
+  schemaAudit: ErasureSchemaAudit;
+  storageBuckets?: {
+    scannedBuckets: string[];
+    unexpectedBuckets: string[];
+    discoveryOk: boolean;
+    discoveryWarning?: string;
+  };
+  erasureReport?: import('../lib/websiteErasure').WebsiteErasureReport;
+  finalVerification?: import('../lib/websiteErasure').FinalErasureVerificationGate;
+}
+
+export interface AdminErasureReverifyResult extends AdminStorageCleanupRetryResult {
+  reverifiedPaths: string[];
+  stillBlocked: Array<{
+    objectPath: string;
+    code: string;
+    reason: string;
+    references?: ErasureBlockingReference[];
+  }>;
+  schemaAudit?: ErasureSchemaAudit;
+  job?: ErasureJobSummary | null;
+  objects?: ErasureObjectDiagnostic[];
+  blockingReferences?: ErasureBlockingReference[];
 }
 
 export interface WebsiteStorageCleanupJob {
@@ -1042,6 +1172,8 @@ export interface WebsiteStorageCleanupJob {
   lastError?: string | null;
   lastAttemptAt?: string | null;
   createdAt: string;
+  fileStats?: ErasureJobFileStats;
+  fullyErasedVerified?: boolean;
 }
 
 export interface ApproveAndPublishResult {
