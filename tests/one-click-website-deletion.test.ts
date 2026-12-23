@@ -142,10 +142,14 @@ describe('One-Click Permanent Website Deletion Workflow', () => {
         return new Response(JSON.stringify([siteRow]), { status: 200 });
       }
       if (u.includes('/rest/v1/website_blog_posts')) {
+        if (!u.includes(`website_id=eq.${WEBSITE_ID}`)) {
+          return new Response(JSON.stringify([]), { status: 200 });
+        }
         return new Response(
           JSON.stringify([
             {
               id: 'bp-1',
+              website_id: WEBSITE_ID,
               cover_image_url: `https://rqmgnewipgqgmvzpbrfn.supabase.co/storage/v1/object/public/website-assets/${blogPath}`,
               content: '',
               excerpt: '',

@@ -784,7 +784,7 @@ function isSupabaseStorageUrlOrPath(rawUrl: unknown): boolean {
   return lower.includes('/storage/v1/object/') || lower.startsWith(`${WEBSITE_ASSETS_BUCKET}/`);
 }
 
-function collectJsonbAssetPaths(
+export function collectJsonbAssetPaths(
   node: unknown,
   targetSet: Set<string>,
   uncertainSet?: Set<string>,
@@ -795,11 +795,18 @@ function collectJsonbAssetPaths(
   budget.visited += 1;
 
   if (typeof node === 'string') {
-    const p = extractWebsiteAssetPath(node);
+    const trimmed = node.trim();
+    if (!trimmed) return;
+    const looksLikeEmbeddedText = /[\s"'<>]/.test(trimmed);
+    if (looksLikeEmbeddedText) {
+      collectTextEmbeddedAssetPaths(trimmed, targetSet, uncertainSet);
+      return;
+    }
+    const p = extractWebsiteAssetPath(trimmed);
     if (p) {
       targetSet.add(p);
-    } else if (uncertainSet && isSupabaseStorageUrlOrPath(node)) {
-      uncertainSet.add(node.trim());
+    } else if (uncertainSet && isSupabaseStorageUrlOrPath(trimmed)) {
+      uncertainSet.add(trimmed);
     }
     return;
   }
@@ -818,6 +825,19 @@ function collectJsonbAssetPaths(
       if (budget.visited > 10000) break;
     }
   }
+}
+
+function buildSurvivingBlogPostsQueryUrl(
+  supabaseUrl: string,
+  survivingWebsiteIds: string[]
+): string {
+  const selectFields = 'select=id,website_id,cover_image_url,content,excerpt';
+  if (survivingWebsiteIds.length > 0) {
+    return `${supabaseUrl}/rest/v1/website_blog_posts?or=(website_id.in.(${survivingWebsiteIds.join(
+      ','
+    )}),website_id.is.null)&${selectFields}`;
+  }
+  return `${supabaseUrl}/rest/v1/website_blog_posts?website_id=is.null&${selectFields}`;
 }
 
 export function collectTextEmbeddedAssetPaths(
@@ -2287,14 +2307,10 @@ async function collectProtectedAssetPathsForOwner(
       .map((s) => String(s.id || '').trim())
       .filter((id) => UUID_REGEX.test(id));
     const [blogRefsRes, catRefsRes, bmrRefsRes] = await Promise.all([
-      survivingWebsiteIds.length > 0
-        ? fetchJsonAllowingMissingTable(
-            `${supabaseUrl}/rest/v1/website_blog_posts?website_id=in.(${survivingWebsiteIds.join(
-              ','
-            )})&select=id,cover_image_url,content,excerpt`,
-            serviceHeaders
-          )
-        : Promise.resolve({ ok: true, missingTable: false, rows: [] }),
+      fetchJsonAllowingMissingTable(
+        buildSurvivingBlogPostsQueryUrl(supabaseUrl, survivingWebsiteIds),
+        serviceHeaders
+      ),
       storeIdList.length > 0
         ? fetchJsonAllowingMissingTable(
             `${supabaseUrl}/rest/v1/product_categories?store_id=in.(${storeIdList.join(
@@ -2317,6 +2333,9 @@ async function collectProtectedAssetPathsForOwner(
       hadError = true;
     } else {
       for (const bp of blogRefsRes.rows) {
+        if (String(bp?.website_id || '').toLowerCase() === excludeWebsiteId.toLowerCase()) {
+          continue;
+        }
         const cp = extractWebsiteAssetPath(bp?.cover_image_url);
         if (cp) protectedPaths.add(cp);
         collectTextEmbeddedAssetPaths(bp?.content, protectedPaths);
@@ -4915,14 +4934,10 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
       ])
     );
     const [survivingBlogsRes, survivingCatsRes, survivingBmrRes] = await Promise.all([
-      survivingSiteIds.length > 0
-        ? fetchJsonAllowingMissingTable(
-            `${env.supabaseUrl}/rest/v1/website_blog_posts?website_id=in.(${survivingSiteIds.join(
-              ','
-            )})&select=id,cover_image_url,content,excerpt`,
-            serviceHeaders
-          )
-        : Promise.resolve({ ok: true, missingTable: false, rows: [] }),
+      fetchJsonAllowingMissingTable(
+        buildSurvivingBlogPostsQueryUrl(env.supabaseUrl, survivingSiteIds),
+        serviceHeaders
+      ),
       allSurvivingStoreIds.length > 0
         ? fetchJsonAllowingMissingTable(
             `${env.supabaseUrl}/rest/v1/product_categories?store_id=in.(${allSurvivingStoreIds.join(
@@ -4945,6 +4960,9 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
       siblingLookupFailed = true;
     } else {
       for (const bp of survivingBlogsRes.rows) {
+        if (String(bp?.website_id || '').toLowerCase() === websiteId.toLowerCase()) {
+          continue;
+        }
         const cp = extractWebsiteAssetPath(bp?.cover_image_url);
         if (cp) protectedAssetPaths.add(cp);
         collectTextEmbeddedAssetPaths(bp?.content, protectedAssetPaths);
@@ -5326,12 +5344,16 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
       if (Array.isArray(rpcResult.cleanupObjectPaths)) {
         for (const p of rpcResult.cleanupObjectPaths) {
           if (typeof p === 'string') {
-            if (
-              isSafeOwnedScopePath(p, ownerUserId, websiteId) ||
-              (!hasOwnershipMismatch &&
-                UUID_REGEX.test(targetStoreId) &&
-                isSafeOwnedScopePath(p, ownerUserId, targetStoreId))
-            ) {
+            const inSiteOrGeneral = isSafeOwnedScopePath(p, ownerUserId, websiteId);
+            const inDeletedStoreScope =
+              deletedStoreExclusive &&
+              isSafeOwnedScopePath(p, ownerUserId, normalizedDeletedStoreId!);
+            const inPreservedStoreProducts =
+              !hasOwnershipMismatch &&
+              UUID_REGEX.test(targetStoreId) &&
+              isSafeOwnedScopePath(p, ownerUserId, targetStoreId) &&
+              p.trim().toLowerCase().startsWith(`${ownerUserId.toLowerCase()}/${targetStoreId.toLowerCase()}/products/`);
+            if (inSiteOrGeneral || inDeletedStoreScope || inPreservedStoreProducts) {
               addCandidatePath(p);
             } else {
               recordManualReviewIfNotProtected(p);
@@ -5663,6 +5685,7 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
       rpcResult.uninventoriedTables
     );
     const uninventoriedTables = schemaAudit.uninventoriedTables;
+    let manualReviewDiagnostics: Array<{ objectPath: string; code: string; reason: string }> = [];
 
     // One-click auto-reverify & reconcile pass:
     // If initial recording succeeded cleanly for an owner-verified site, no bucket/schema/lease/concurrent-conflict
@@ -5697,8 +5720,25 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
           failedStoragePaths?: unknown;
           preservedReferencedAssetPaths?: unknown;
           storageCleanupWarning?: unknown;
+          stillBlocked?: unknown[];
           job?: { cleanupStatus?: string; deletedObjectsCount?: number; manualReviewPaths?: string[] } | null;
         };
+        if (Array.isArray(rv.stillBlocked)) {
+          manualReviewDiagnostics = rv.stillBlocked
+            .filter(
+              (item): item is { objectPath?: unknown; code?: unknown; reason?: unknown } =>
+                Boolean(item) && typeof item === 'object'
+            )
+            .map((item) => ({
+              objectPath: typeof item.objectPath === 'string' ? item.objectPath : '',
+              code: typeof item.code === 'string' ? item.code : 'MANUAL_REVIEW_REQUIRED',
+              reason:
+                typeof item.reason === 'string' && item.reason.trim()
+                  ? item.reason.trim()
+                  : 'Ownership could not be conclusively proven exclusive to this deleted website.',
+            }))
+            .filter((item) => item.objectPath.length > 0);
+        }
         const resolvedStatusRaw = String(
           rv.cleanupStatus || rv.job?.cleanupStatus || deleteRecordingOutcome.storageCleanupStatus
         )
@@ -5757,6 +5797,9 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
           storageCleanup.warning = undefined;
         } else if (typeof rv.storageCleanupWarning === 'string' && rv.storageCleanupWarning) {
           deleteRecordingOutcome.storageCleanupWarning = rv.storageCleanupWarning;
+        } else if (manualReviewDiagnostics.length > 0) {
+          const primaryDiag = manualReviewDiagnostics[0];
+          deleteRecordingOutcome.storageCleanupWarning = `${primaryDiag.reason} (${primaryDiag.code})`;
         }
       }
     }
@@ -5815,6 +5858,7 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
       manualReviewRequired:
         deleteRecordingOutcome.manualReviewRequired || hasBucketIssue || uninventoriedTables.length > 0,
       manualReviewAssetPaths: effectiveManualPaths,
+      ...(manualReviewDiagnostics.length > 0 ? { manualReviewDiagnostics } : {}),
       preservedReferencedAssetPaths,
       ...(deleteRecordingOutcome.storageCleanupRecordingFailed
         ? { storageCleanupRecordingFailed: true }
