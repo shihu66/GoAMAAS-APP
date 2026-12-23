@@ -1313,6 +1313,30 @@ export const WebsiteErasureCenter: React.FC<{ isOnline: boolean }> = ({ isOnline
                                     </span>
                                   </>
                                 )}
+                                {obj.ownerMismatch === true && (
+                                  <>
+                                    <span aria-hidden="true">·</span>
+                                    <span className="text-red-700 dark:text-red-400 font-medium">
+                                      Cross-owner mismatch
+                                    </span>
+                                  </>
+                                )}
+                                {obj.legacyUnreserved === true && (
+                                  <>
+                                    <span aria-hidden="true">·</span>
+                                    <span className="text-amber-700 dark:text-amber-400 font-medium">
+                                      Legacy unreserved — no reservation row
+                                    </span>
+                                  </>
+                                )}
+                                {obj.provenanceStatus && (
+                                  <>
+                                    <span aria-hidden="true">·</span>
+                                    <span className="font-mono">
+                                      provenance={obj.provenanceStatus}
+                                    </span>
+                                  </>
+                                )}
                               </div>
                             </div>
                           </div>

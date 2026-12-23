@@ -1053,6 +1053,12 @@ export interface ErasureObjectDiagnostic {
   reason: string;
   remediation: string;
   blockingReferences: ErasureBlockingReference[];
+  hasReservation?: boolean;
+  legacyUnreserved?: boolean;
+  pathOwnerId?: string | null;
+  pathScopeId?: string | null;
+  ownerMismatch?: boolean;
+  provenanceStatus?: string | null;
 }
 
 export interface ErasureJobFileStats {

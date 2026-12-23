@@ -1166,6 +1166,15 @@ export function normalizeErasureObjectDiagnostic(raw: unknown) {
     reason: String(obj.reason || ''),
     remediation: String(obj.remediation || ''),
     blockingReferences: blockingRefs,
+    ...(typeof obj.hasReservation === 'boolean' ? { hasReservation: obj.hasReservation } : {}),
+    ...(typeof obj.legacyUnreserved === 'boolean' ? { legacyUnreserved: obj.legacyUnreserved } : {}),
+    pathOwnerId: typeof obj.pathOwnerId === 'string' && obj.pathOwnerId.trim().length > 0 ? obj.pathOwnerId.trim() : null,
+    pathScopeId: typeof obj.pathScopeId === 'string' && obj.pathScopeId.trim().length > 0 ? obj.pathScopeId.trim() : null,
+    ownerMismatch: Boolean(obj.ownerMismatch),
+    provenanceStatus:
+      typeof obj.provenanceStatus === 'string' && obj.provenanceStatus.trim().length > 0
+        ? obj.provenanceStatus.trim()
+        : null,
   };
 }
 
