@@ -11,17 +11,27 @@ import {
 } from 'lucide-react';
 import { ASSETS } from '../../assets/images';
 import { useLanguage, usePageSeo } from '../../context/LanguageContext';
+import { CORE_MARKETING_SEO, SITE_ORIGIN, localizedPath } from '../../seo/seoConfig';
+import { buildBreadcrumbSchema, buildPageJsonLdGraph } from '../../seo/schemaBuilders';
 import { Reveal, StaggerGroup, StaggerItem } from '../../components/ui/MotionPrimitives';
 
 const INDUSTRY_ICONS = [Shirt, Smartphone, Apple, TrendingUp, Building2];
 
 export const SolutionsPage: React.FC = () => {
-  const { t } = useLanguage();
+  const { t, lang } = useLanguage();
   const sp = t.solutionsPage;
+  const meta = CORE_MARKETING_SEO['/solutions'][lang];
+  const jsonLd = buildPageJsonLdGraph([
+    buildBreadcrumbSchema([
+      { name: lang === 'bn' ? 'হোম' : 'Home', url: `${SITE_ORIGIN}${localizedPath('/', lang)}` },
+      { name: lang === 'bn' ? 'সলিউশন' : 'Solutions', url: `${SITE_ORIGIN}${localizedPath('/solutions', lang)}` },
+    ]),
+  ]);
 
   usePageSeo({
-    title: sp.seoTitle,
-    description: sp.seoDescription,
+    title: meta.title,
+    description: meta.description,
+    jsonLd,
   });
 
   return (
@@ -136,6 +146,10 @@ export const SolutionsPage: React.FC = () => {
                 <img
                   src={ASSETS.storePreview}
                   alt="GoAMAAS custom website engineering showcase"
+                  width={960}
+                  height={536}
+                  loading="lazy"
+                  decoding="async"
                   referrerPolicy="no-referrer"
                   className="w-full h-full object-cover"
                 />

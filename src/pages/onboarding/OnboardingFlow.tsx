@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useApp } from '../../context/AppContext';
-import { useLanguage } from '../../context/LanguageContext';
+import { useLanguage, usePageSeo } from '../../context/LanguageContext';
 import { UUID_REGEX } from '../../lib/supabase';
 import { GuidedWebsiteWizard } from '../../components/onboarding/GuidedWebsiteWizard';
 import { LanguageSwitcher } from '../../components/ui/LanguageSwitcher';
@@ -11,6 +11,11 @@ import { Sparkles, ArrowRight, CheckCircle2 } from 'lucide-react';
 export const OnboardingFlow: React.FC = () => {
   const { completeOnboarding, activeStore, stores, onboarding, updateOnboarding, subscribedWebsites } = useApp();
   const { t } = useLanguage();
+  usePageSeo({
+    title: 'Onboarding — GoAMAAS',
+    robots: 'noindex, nofollow, noarchive',
+    skipHreflang: true,
+  });
   const ob = t.workspace.onboarding;
   const navigate = useNavigate();
 

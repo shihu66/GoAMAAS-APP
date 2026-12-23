@@ -2,6 +2,8 @@ import React from 'react';
 import { Link } from 'react-router-dom';
 import { Shield, Zap, Award, ArrowRight, MapPin, ExternalLink } from 'lucide-react';
 import { useLanguage, usePageSeo } from '../../context/LanguageContext';
+import { CORE_MARKETING_SEO, SITE_ORIGIN, localizedPath } from '../../seo/seoConfig';
+import { buildBreadcrumbSchema, buildPageJsonLdGraph } from '../../seo/schemaBuilders';
 import { Reveal, StaggerGroup, StaggerItem } from '../../components/ui/MotionPrimitives';
 
 const VALUE_ICONS = [Zap, Shield, Award];
@@ -9,12 +11,20 @@ const OFFICIAL_MAPS_URL =
   'https://www.google.com/maps/dir/?api=1&destination=Fulbarigate,+KUET-9203,+Khulna,+Bangladesh';
 
 export const AboutPage: React.FC = () => {
-  const { t } = useLanguage();
+  const { t, lang } = useLanguage();
   const ap = t.aboutPage;
+  const meta = CORE_MARKETING_SEO['/about'][lang];
+  const jsonLd = buildPageJsonLdGraph([
+    buildBreadcrumbSchema([
+      { name: lang === 'bn' ? 'হোম' : 'Home', url: `${SITE_ORIGIN}${localizedPath('/', lang)}` },
+      { name: lang === 'bn' ? 'আমাদের সম্পর্কে' : 'About', url: `${SITE_ORIGIN}${localizedPath('/about', lang)}` },
+    ]),
+  ]);
 
   usePageSeo({
-    title: ap.seoTitle,
-    description: ap.seoDescription,
+    title: meta.title,
+    description: meta.description,
+    jsonLd,
   });
 
   return (

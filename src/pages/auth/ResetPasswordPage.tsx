@@ -26,7 +26,7 @@ export const ResetPasswordPage: React.FC = () => {
   const a = t.auth;
   const rs = t.auth.reset;
 
-  usePageSeo({ title: rs.seoTitle });
+  usePageSeo({ title: rs.seoTitle, robots: 'noindex, nofollow, noarchive', skipHreflang: true });
 
   const navigate = useNavigate();
 

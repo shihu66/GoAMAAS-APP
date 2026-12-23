@@ -23,7 +23,7 @@ const RECONCILE_MIGRATION_PATH = path.resolve(
   'proposed_migrations/20261222_reconcile_prod_6state_website_deletion_safety.sql'
 );
 const PROD_BASELINE_CSV_PATH = path.resolve(
-  'public/assets/aistudio/Supabase_Snippet_Untitled_query__8__7c63b3ba.csv'
+  'tests/fixtures/aistudio/Supabase_Snippet_Untitled_query__8__7c63b3ba.csv'
 );
 
 interface CsvBaselineRow {

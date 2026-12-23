@@ -11,17 +11,27 @@ import {
   ArrowRight,
 } from 'lucide-react';
 import { useLanguage, usePageSeo } from '../../context/LanguageContext';
+import { CORE_MARKETING_SEO, SITE_ORIGIN, localizedPath } from '../../seo/seoConfig';
+import { buildBreadcrumbSchema, buildPageJsonLdGraph } from '../../seo/schemaBuilders';
 import { Reveal, StaggerGroup, StaggerItem } from '../../components/ui/MotionPrimitives';
 
 const FEATURE_ICONS = [ShoppingCart, Boxes, Layers, Bot, BarChart3, Globe2];
 
 export const FeaturesPage: React.FC = () => {
-  const { t } = useLanguage();
+  const { t, lang } = useLanguage();
   const fp = t.featuresPage;
+  const meta = CORE_MARKETING_SEO['/features'][lang];
+  const jsonLd = buildPageJsonLdGraph([
+    buildBreadcrumbSchema([
+      { name: lang === 'bn' ? 'হোম' : 'Home', url: `${SITE_ORIGIN}${localizedPath('/', lang)}` },
+      { name: lang === 'bn' ? 'ফিচারসমূহ' : 'Features', url: `${SITE_ORIGIN}${localizedPath('/features', lang)}` },
+    ]),
+  ]);
 
   usePageSeo({
-    title: fp.seoTitle,
-    description: fp.seoDescription,
+    title: meta.title,
+    description: meta.description,
+    jsonLd,
   });
 
   return (

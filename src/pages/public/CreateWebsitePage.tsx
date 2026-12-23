@@ -2,6 +2,8 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useApp } from '../../context/AppContext';
 import { useLanguage, usePageSeo } from '../../context/LanguageContext';
+import { CORE_MARKETING_SEO, SITE_ORIGIN, localizedPath } from '../../seo/seoConfig';
+import { buildBreadcrumbSchema, buildPageJsonLdGraph } from '../../seo/schemaBuilders';
 import {
   AIRecommendedBusinessConfig,
   BusinessAddonId,
@@ -83,12 +85,20 @@ export const CreateWebsitePage: React.FC = () => {
     showToast,
   } = useApp();
 
-  const { t } = useLanguage();
+  const { t, lang } = useLanguage();
   const cw = t.createWebsitePage;
+  const meta = CORE_MARKETING_SEO['/create-website'][lang];
+  const jsonLd = buildPageJsonLdGraph([
+    buildBreadcrumbSchema([
+      { name: lang === 'bn' ? 'হোম' : 'Home', url: `${SITE_ORIGIN}${localizedPath('/', lang)}` },
+      { name: lang === 'bn' ? 'ওয়েবসাইট তৈরি' : 'Create Website', url: `${SITE_ORIGIN}${localizedPath('/create-website', lang)}` },
+    ]),
+  ]);
 
   usePageSeo({
-    title: cw.seoTitle,
-    description: cw.seoDescription,
+    title: meta.title,
+    description: meta.description,
+    jsonLd,
   });
 
   // Wizard Step

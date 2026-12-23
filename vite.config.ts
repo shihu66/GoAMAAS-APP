@@ -337,6 +337,18 @@ export default defineConfig(({ mode }) => {
         } else if (pathname === '/admin-manifest.webmanifest') {
           res.setHeader('Content-Type', 'application/manifest+json');
           res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+        } else if (
+          pathname === '/dashboard' ||
+          pathname.startsWith('/dashboard/') ||
+          pathname === '/onboarding' ||
+          pathname.startsWith('/onboarding/') ||
+          pathname === '/login' ||
+          pathname === '/register' ||
+          pathname === '/forgot-password' ||
+          pathname === '/reset-password' ||
+          pathname.startsWith('/auth/')
+        ) {
+          res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
         }
         return next();
       });
@@ -367,6 +379,25 @@ export default defineConfig(({ mode }) => {
     },
     build: {
       sourcemap: false,
+      rollupOptions: {
+        output: {
+          manualChunks(id: string) {
+            if (!id.includes('node_modules')) return undefined;
+            if (id.includes('recharts') || id.includes('d3-')) return 'vendor-charts';
+            if (id.includes('@supabase/')) return 'vendor-supabase';
+            if (id.includes('/motion/') || id.includes('framer-motion')) return 'vendor-motion';
+            if (id.includes('lucide-react')) return 'vendor-icons';
+            if (
+              id.includes('/react/') ||
+              id.includes('/react-dom/') ||
+              id.includes('react-router')
+            ) {
+              return 'vendor-react';
+            }
+            return undefined;
+          },
+        },
+      },
     },
     resolve: {
       alias: {

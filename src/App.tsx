@@ -1,13 +1,14 @@
-import React, { Suspense, lazy } from 'react';
-import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
+import React, { Suspense, lazy, useEffect } from 'react';
+import { BrowserRouter, Routes, Route, Navigate, useLocation, useParams } from 'react-router-dom';
 import { AppProvider } from './context/AppContext';
-import { LanguageProvider } from './context/LanguageContext';
+import { LanguageProvider, useLanguage } from './context/LanguageContext';
 import {
   validateSubdomainFormat,
   consumeRootOAuthBridgeRedirect,
   isCustomDomainHost,
 } from './lib/supabase';
 import { StagingBanner } from './components/common/StagingBanner';
+import { isPrivatePath, isTenantPath, stripLanguagePrefix } from './seo/seoConfig';
 
 // Layouts
 import { PublicLayout } from './components/layout/PublicLayout';
@@ -19,7 +20,7 @@ import { ProtectedRoute } from './components/auth/ProtectedRoute';
 import { AdminProtectedRoute } from './components/auth/AdminProtectedRoute';
 import { AuthCallbackPage } from './pages/auth/AuthCallbackPage';
 
-// Public Pages (HomePage kept eager for instant initial landing render; heavy builders & subpages lazy-loaded)
+// Public Pages (HomePage kept eager for instant initial landing render; subpages lazy-loaded)
 import { HomePage } from './pages/public/HomePage';
 const FeaturesPage = lazy(() => import('./pages/public/FeaturesPage').then((m) => ({ default: m.FeaturesPage })));
 const SolutionsPage = lazy(() => import('./pages/public/SolutionsPage').then((m) => ({ default: m.SolutionsPage })));
@@ -28,6 +29,13 @@ const AboutPage = lazy(() => import('./pages/public/AboutPage').then((m) => ({ d
 const ContactPage = lazy(() => import('./pages/public/ContactPage').then((m) => ({ default: m.ContactPage })));
 const CreateWebsitePage = lazy(() => import('./pages/public/CreateWebsitePage').then((m) => ({ default: m.CreateWebsitePage })));
 const PublicTenantWebsitePage = lazy(() => import('./pages/public/PublicTenantWebsitePage').then((m) => ({ default: m.PublicTenantWebsitePage })));
+
+// SEO SaaS Landing Pages, Legal Pages, Marketing Blog & 404
+const SaasLandingPage = lazy(() => import('./pages/public/SaasLandingPage').then((m) => ({ default: m.SaasLandingPage })));
+const LegalPage = lazy(() => import('./pages/public/LegalPage').then((m) => ({ default: m.LegalPage })));
+const MarketingBlogIndexPage = lazy(() => import('./pages/public/MarketingBlogIndexPage').then((m) => ({ default: m.MarketingBlogIndexPage })));
+const MarketingBlogArticlePage = lazy(() => import('./pages/public/MarketingBlogArticlePage').then((m) => ({ default: m.MarketingBlogArticlePage })));
+const NotFoundPage = lazy(() => import('./pages/public/NotFoundPage').then((m) => ({ default: m.NotFoundPage })));
 
 // Auth Pages
 const LoginPage = lazy(() => import('./pages/auth/LoginPage').then((m) => ({ default: m.LoginPage })));
@@ -73,6 +81,41 @@ function RouteLoadingFallback() {
 }
 
 /**
+ * Synchronizes URL language prefix (/bn vs /) on public marketing routes
+ * so direct navigation and browser history stay aligned with document.lang.
+ */
+function LanguageRouteSync() {
+  const location = useLocation();
+  const { lang, setLang } = useLanguage();
+
+  useEffect(() => {
+    const p = location.pathname;
+    if (isPrivatePath(p) || isTenantPath(p)) return;
+    const { lang: pathLang } = stripLanguagePrefix(p);
+    if (p === '/bn' || p.startsWith('/bn/')) {
+      if (lang !== 'bn') setLang('bn');
+    } else if (pathLang === 'en' && lang === 'bn' && typeof window !== 'undefined') {
+      // Keep explicit EN URLs displaying English content so EN and /bn/ stay canonical
+      setLang('en');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [location.pathname]);
+
+  return null;
+}
+
+function LegacyTenantRedirect({ mode }: { mode: 'root' | 'category' | 'blog' | 'blogPost' }) {
+  const { subdomain, categorySlug, slug } = useParams();
+  const location = useLocation();
+  const cleanSub = encodeURIComponent(subdomain || '');
+  let target = `/s/${cleanSub}`;
+  if (mode === 'category' && categorySlug) target = `/s/${cleanSub}/category/${encodeURIComponent(categorySlug)}`;
+  if (mode === 'blog') target = `/s/${cleanSub}/blog`;
+  if (mode === 'blogPost' && slug) target = `/s/${cleanSub}/blog/${encodeURIComponent(slug)}`;
+  return <Navigate to={`${target}${location.search}${location.hash}`} replace />;
+}
+
+/**
  * Bridges OAuth redirects that land on the root Site URL (e.g. /?code=... or /#access_token=... or /#error=...)
  * when Supabase GoTrue falls back to Site URL, ensuring callback parameters are processed by /auth/callback.
  */
@@ -102,6 +145,35 @@ function OAuthCallbackRedirectBridge({ children }: { children: React.ReactNode }
   return <>{children}</>;
 }
 
+const PUBLIC_ROUTE_ELEMENTS = (
+  <>
+    <Route index element={<HomePage />} />
+    <Route path="features" element={<FeaturesPage />} />
+    <Route path="solutions" element={<SolutionsPage />} />
+    <Route path="pricing" element={<PricingPage />} />
+    <Route path="about" element={<AboutPage />} />
+    <Route path="contact" element={<ContactPage />} />
+    <Route path="create-website" element={<CreateWebsitePage />} />
+
+    {/* Dedicated SaaS SEO Landing Pages */}
+    <Route path="website-builder" element={<SaasLandingPage slug="/website-builder" />} />
+    <Route path="ecommerce-website-builder" element={<SaasLandingPage slug="/ecommerce-website-builder" />} />
+    <Route path="ai-automation" element={<SaasLandingPage slug="/ai-automation" />} />
+    <Route path="business-management-platform" element={<SaasLandingPage slug="/business-management-platform" />} />
+    <Route path="landing-page-builder" element={<SaasLandingPage slug="/landing-page-builder" />} />
+    <Route path="custom-website-development" element={<SaasLandingPage slug="/custom-website-development" />} />
+
+    {/* GoAMAAS Editorial Marketing Blog (distinct from merchant storefront blogs) */}
+    <Route path="blog" element={<MarketingBlogIndexPage />} />
+    <Route path="blog/:slug" element={<MarketingBlogArticlePage />} />
+
+    {/* Trust & Legal Pages */}
+    <Route path="privacy" element={<LegalPage slug="/privacy" />} />
+    <Route path="terms" element={<LegalPage slug="/terms" />} />
+    <Route path="refund-policy" element={<LegalPage slug="/refund-policy" />} />
+  </>
+);
+
 export default function App() {
   // Check if current request is dispatched to a tenant subdomain or verified custom domain
   const isTenantSubdomain = (() => {
@@ -123,6 +195,7 @@ export default function App() {
     <LanguageProvider>
       <AppProvider>
         <BrowserRouter>
+          <LanguageRouteSync />
           <StagingBanner />
           <Suspense fallback={<RouteLoadingFallback />}>
           {isTenantSubdomain && (
@@ -136,30 +209,29 @@ export default function App() {
         {!isTenantSubdomain && (
         <OAuthCallbackRedirectBridge>
         <Routes>
-          {/* Public Website Routes */}
-          <Route element={<PublicLayout />}>
-            <Route path="/" element={<HomePage />} />
-            <Route path="/features" element={<FeaturesPage />} />
-            <Route path="/solutions" element={<SolutionsPage />} />
-            <Route path="/pricing" element={<PricingPage />} />
-            <Route path="/about" element={<AboutPage />} />
-            <Route path="/contact" element={<ContactPage />} />
-            <Route path="/create-website" element={<CreateWebsitePage />} />
+          {/* Public English Marketing Routes */}
+          <Route path="/" element={<PublicLayout />}>
+            {PUBLIC_ROUTE_ELEMENTS}
           </Route>
 
-          {/* Multi-Tenant Public Website Routes */}
+          {/* Public Bangla (/bn/) Marketing Routes */}
+          <Route path="/bn" element={<PublicLayout />}>
+            {PUBLIC_ROUTE_ELEMENTS}
+          </Route>
+
+          {/* Multi-Tenant Public Website Routes (Canonical /s/:subdomain; legacy /sites/ & /site/ redirect) */}
           <Route path="/s/:subdomain" element={<PublicTenantWebsitePage />} />
           <Route path="/s/:subdomain/category/:categorySlug" element={<PublicTenantWebsitePage />} />
           <Route path="/s/:subdomain/blog" element={<PublicTenantWebsitePage />} />
           <Route path="/s/:subdomain/blog/:slug" element={<PublicTenantWebsitePage />} />
-          <Route path="/sites/:subdomain" element={<PublicTenantWebsitePage />} />
-          <Route path="/sites/:subdomain/category/:categorySlug" element={<PublicTenantWebsitePage />} />
-          <Route path="/sites/:subdomain/blog" element={<PublicTenantWebsitePage />} />
-          <Route path="/sites/:subdomain/blog/:slug" element={<PublicTenantWebsitePage />} />
-          <Route path="/site/:subdomain" element={<PublicTenantWebsitePage />} />
-          <Route path="/site/:subdomain/category/:categorySlug" element={<PublicTenantWebsitePage />} />
-          <Route path="/site/:subdomain/blog" element={<PublicTenantWebsitePage />} />
-          <Route path="/site/:subdomain/blog/:slug" element={<PublicTenantWebsitePage />} />
+          <Route path="/sites/:subdomain" element={<LegacyTenantRedirect mode="root" />} />
+          <Route path="/sites/:subdomain/category/:categorySlug" element={<LegacyTenantRedirect mode="category" />} />
+          <Route path="/sites/:subdomain/blog" element={<LegacyTenantRedirect mode="blog" />} />
+          <Route path="/sites/:subdomain/blog/:slug" element={<LegacyTenantRedirect mode="blogPost" />} />
+          <Route path="/site/:subdomain" element={<LegacyTenantRedirect mode="root" />} />
+          <Route path="/site/:subdomain/category/:categorySlug" element={<LegacyTenantRedirect mode="category" />} />
+          <Route path="/site/:subdomain/blog" element={<LegacyTenantRedirect mode="blog" />} />
+          <Route path="/site/:subdomain/blog/:slug" element={<LegacyTenantRedirect mode="blogPost" />} />
 
           {/* Authentication & OAuth Callback Routes */}
           <Route path="/login" element={<LoginPage />} />
@@ -234,8 +306,10 @@ export default function App() {
             <Route path="*" element={<Navigate to="/admin" replace />} />
           </Route>
 
-          {/* Catch-all redirect */}
-          <Route path="*" element={<Navigate to="/" replace />} />
+          {/* Proper 404 Page (noindex, follow) instead of soft-404 redirect to homepage */}
+          <Route element={<PublicLayout />}>
+            <Route path="*" element={<NotFoundPage />} />
+          </Route>
         </Routes>
         </OAuthCallbackRedirectBridge>
         )}

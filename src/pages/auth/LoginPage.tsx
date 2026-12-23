@@ -24,7 +24,7 @@ export const LoginPage: React.FC = () => {
   const a = t.auth;
   const lg = t.auth.login;
 
-  usePageSeo({ title: lg.seoTitle });
+  usePageSeo({ title: lg.seoTitle, robots: 'noindex, nofollow, noarchive', skipHreflang: true });
 
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();

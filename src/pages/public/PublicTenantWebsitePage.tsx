@@ -18,6 +18,7 @@ import {
 import { WebsitePreviewRenderer } from '../../components/website/WebsitePreviewRenderer';
 import { CustomerPortalTab } from '../../components/website/CustomerPortalModal';
 import { ToastContainer } from '../../components/ui/Toast';
+import { getTenantCanonicalUrl } from '../../seo/seoConfig';
 import { Globe, ArrowLeft, Loader2, Sparkles } from 'lucide-react';
 
 export const PublicTenantWebsitePage: React.FC = () => {
@@ -213,27 +214,87 @@ export const PublicTenantWebsitePage: React.FC = () => {
 
   useEffect(() => {
     if (typeof document === 'undefined' || loading) return;
+
+    const setMeta = (selector: string, attrs: Record<string, string>, content: string) => {
+      let el = document.querySelector(selector);
+      if (!el) {
+        el = document.createElement('meta');
+        for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+        document.head.appendChild(el);
+      }
+      el.setAttribute('content', content);
+    };
+
+    const setCanonical = (href: string) => {
+      let link = document.querySelector('link[rel="canonical"]:not([hreflang])');
+      if (!link) {
+        link = document.createElement('link');
+        link.setAttribute('rel', 'canonical');
+        document.head.appendChild(link);
+      }
+      link.setAttribute('href', href);
+    };
+
+    // Strip GoAMAAS marketing hreflang and platform JSON-LD on merchant tenant storefronts
+    document.querySelectorAll('link[rel="alternate"][hreflang]').forEach((n) => n.remove());
+    const platformJsonLd = document.getElementById('goamaas-jsonld');
+    if (platformJsonLd && platformJsonLd.parentNode) platformJsonLd.parentNode.removeChild(platformJsonLd);
+
     if (!site?.businessName) {
       document.title = 'Storefront Unavailable — GoAMAAS';
-    } else if (categorySlug && site.productCategories) {
+      setMeta('meta[name="robots"]', { name: 'robots' }, 'noindex, nofollow, noarchive');
+      setMeta('meta[name="description"]', { name: 'description' }, 'This storefront is currently unavailable.');
+      return;
+    }
+
+    let pageTitle = `${site.businessName} — Official Storefront`;
+    let subPath = '/';
+    let pageDesc =
+      site.bannerSubtitle?.trim() ||
+      `Explore products and place orders directly with ${site.businessName}.`;
+
+    if (categorySlug && site.productCategories) {
       const matchedCat = (site.productCategories || []).find(
         (c) => c && c.slug.toLowerCase() === categorySlug
       );
-      document.title = matchedCat
+      pageTitle = matchedCat
         ? `${matchedCat.name} — ${site.businessName}`
         : `Category — ${site.businessName}`;
+      subPath = `/category/${encodeURIComponent(categorySlug)}`;
     } else if (blogViewMode === 'listing') {
-      document.title = `${site.blogConfig?.title || 'Blog'} — ${site.businessName}`;
+      pageTitle = `${site.blogConfig?.title || 'Blog'} — ${site.businessName}`;
+      pageDesc = site.blogConfig?.description?.trim() || pageDesc;
+      subPath = '/blog';
     } else if (blogViewMode === 'post' && blogPostSlug) {
       const matchedPub = (site.blogPosts || []).find(
         (p) => p.status === 'published' && p.slug.toLowerCase() === blogPostSlug.toLowerCase()
       );
-      document.title = matchedPub
-        ? `${matchedPub.title} — ${site.businessName}`
-        : `Article Not Found — ${site.businessName}`;
-    } else {
-      document.title = `${site.businessName} — Official Storefront`;
+      if (!matchedPub) {
+        document.title = `Article Not Found — ${site.businessName}`;
+        setMeta('meta[name="robots"]', { name: 'robots' }, 'noindex, nofollow');
+        return;
+      }
+      pageTitle = `${matchedPub.title} — ${site.businessName}`;
+      pageDesc = matchedPub.excerpt?.trim() || pageDesc;
+      subPath = `/blog/${encodeURIComponent(matchedPub.slug)}`;
     }
+
+    const canonicalUrl = getTenantCanonicalUrl({
+      subdomain: site.subdomain,
+      customDomain: site.customDomain,
+      subPath,
+    });
+
+    document.title = pageTitle;
+    setMeta('meta[name="robots"]', { name: 'robots' }, 'index, follow');
+    setMeta('meta[name="description"]', { name: 'description' }, pageDesc);
+    setMeta('meta[property="og:title"]', { property: 'og:title' }, pageTitle);
+    setMeta('meta[property="og:description"]', { property: 'og:description' }, pageDesc);
+    setMeta('meta[property="og:url"]', { property: 'og:url' }, canonicalUrl);
+    setMeta('meta[property="og:type"]', { property: 'og:type' }, blogViewMode === 'post' ? 'article' : 'website');
+    setMeta('meta[name="twitter:title"]', { name: 'twitter:title' }, pageTitle);
+    setMeta('meta[name="twitter:description"]', { name: 'twitter:description' }, pageDesc);
+    setCanonical(canonicalUrl);
   }, [loading, site, blogViewMode, blogPostSlug, categorySlug]);
 
   const handleCustomerGoogleSignIn = async (tab?: CustomerPortalTab | 'cart') => {

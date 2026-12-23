@@ -27,7 +27,7 @@ export const RegisterPage: React.FC = () => {
   const a = t.auth;
   const rg = t.auth.register;
 
-  usePageSeo({ title: rg.seoTitle });
+  usePageSeo({ title: rg.seoTitle, robots: 'noindex, nofollow, noarchive', skipHreflang: true });
 
   const navigate = useNavigate();
 

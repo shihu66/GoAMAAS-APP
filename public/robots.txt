@@ -4,7 +4,14 @@ Disallow: /admin
 Disallow: /admin/
 Disallow: /admin-offline.html
 Disallow: /admin-manifest.webmanifest
+Disallow: /dashboard
 Disallow: /dashboard/
 Disallow: /onboarding
+Disallow: /onboarding/
+Disallow: /auth/
+Disallow: /api/
+Disallow: /assets/aistudio/
+Disallow: /sites/
+Disallow: /site/
 
-Sitemap: https://amaas.xyz/sitemap.xml
+Sitemap: https://www.amaas.xyz/sitemap.xml

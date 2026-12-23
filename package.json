@@ -6,8 +6,9 @@
   "scripts": {
     "dev": "vite",
     "dev:staging": "vite --mode staging",
-    "build": "vite build",
-    "build:staging": "vite build --mode staging",
+    "build": "vite build && tsx scripts/prerender-seo.ts",
+    "build:staging": "vite build --mode staging && tsx scripts/prerender-seo.ts",
+    "seo:prerender": "tsx scripts/prerender-seo.ts",
     "preview": "vite preview",
     "preview:staging": "vite preview --mode staging",
     "clean": "rm -rf dist server.js",

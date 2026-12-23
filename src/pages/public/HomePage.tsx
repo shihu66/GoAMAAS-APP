@@ -1,9 +1,11 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { useApp } from '../../context/AppContext';
 import { useLanguage, usePageSeo } from '../../context/LanguageContext';
 import { FREE_MERCHANT_DASHBOARD_PLAN } from '../../data/pricingConfig';
+import { CORE_MARKETING_SEO } from '../../seo/seoConfig';
+import { buildFaqPageSchema, buildPageJsonLdGraph } from '../../seo/schemaBuilders';
 import { Reveal, StaggerGroup, StaggerItem } from '../../components/ui/MotionPrimitives';
 import {
   ArrowRight,
@@ -25,13 +27,20 @@ import {
 
 export const HomePage: React.FC = () => {
   const { websiteSubscriptionPlan, isAuthenticated } = useApp();
-  const { t } = useLanguage();
+  const { t, lang } = useLanguage();
   const h = t.home;
   const prefersReducedMotion = useReducedMotion();
 
+  const homeSeoMeta = CORE_MARKETING_SEO['/'][lang];
+  const homeJsonLd = useMemo(
+    () => buildPageJsonLdGraph(h.faq.items.length > 0 ? [buildFaqPageSchema(h.faq.items)] : []),
+    [h.faq.items]
+  );
+
   usePageSeo({
-    title: h.seoTitle,
-    description: h.seoDescription,
+    title: homeSeoMeta.title,
+    description: homeSeoMeta.description,
+    jsonLd: homeJsonLd,
   });
 
   // Hero interactive surface switcher

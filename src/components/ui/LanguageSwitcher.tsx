@@ -1,5 +1,7 @@
 import React from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { useLanguage } from '../../context/LanguageContext';
+import { isPrivatePath, isTenantPath, localizedPath, stripLanguagePrefix } from '../../seo/seoConfig';
 
 interface LanguageSwitcherProps {
   size?: 'xs' | 'sm' | 'md';
@@ -13,6 +15,21 @@ export const LanguageSwitcher: React.FC<LanguageSwitcherProps> = ({
   compactLabels = false,
 }) => {
   const { lang, setLang, t } = useLanguage();
+  const location = useLocation();
+  const navigate = useNavigate();
+
+  const handleSelect = (next: 'en' | 'bn') => {
+    setLang(next);
+    const p = location.pathname;
+    // Only rewrite URL on public marketing routes so auth/dashboard/tenant paths stay untouched
+    if (!isPrivatePath(p) && !isTenantPath(p)) {
+      const { basePath } = stripLanguagePrefix(p);
+      const target = localizedPath(basePath, next);
+      if (target !== p) {
+        navigate(`${target}${location.search}${location.hash}`);
+      }
+    }
+  };
 
   const btnPadding =
     size === 'md'
@@ -31,7 +48,7 @@ export const LanguageSwitcher: React.FC<LanguageSwitcherProps> = ({
     >
       <button
         type="button"
-        onClick={() => setLang('en')}
+        onClick={() => handleSelect('en')}
         aria-pressed={lang === 'en'}
         className={`${btnPadding} ${
           fullWidth ? 'flex-1' : ''
@@ -45,7 +62,7 @@ export const LanguageSwitcher: React.FC<LanguageSwitcherProps> = ({
       </button>
       <button
         type="button"
-        onClick={() => setLang('bn')}
+        onClick={() => handleSelect('bn')}
         aria-pressed={lang === 'bn'}
         className={`${btnPadding} ${
           fullWidth ? 'flex-1' : ''

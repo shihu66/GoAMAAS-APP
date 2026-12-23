@@ -1,5 +1,18 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
 import { Language, TRANSLATIONS, TranslationDictionary } from '../data/translations';
+import {
+  OG_IMAGE_ALT,
+  OG_IMAGE_HEIGHT,
+  OG_IMAGE_URL,
+  OG_IMAGE_WIDTH,
+  getCanonicalUrl,
+  getHreflangLinks,
+  isAppHost,
+  isPrivatePath,
+  isTenantPath,
+  stripLanguagePrefix,
+} from '../seo/seoConfig';
+import type { JsonLdNode } from '../seo/schemaBuilders';
 
 export const LANGUAGE_STORAGE_KEY = 'goamaas_lang';
 
@@ -12,7 +25,11 @@ interface LanguageContextValue {
 
 const LanguageContext = createContext<LanguageContextValue | undefined>(undefined);
 
-export function resolveInitialLanguage(storedValue?: string | null): Language {
+export function resolveInitialLanguage(storedValue?: string | null, pathname?: string): Language {
+  if (pathname) {
+    const { lang: urlLang } = stripLanguagePrefix(pathname);
+    if (urlLang === 'bn') return 'bn';
+  }
   if (storedValue === 'bn') return 'bn';
   if (storedValue === 'en') return 'en';
   return 'en';
@@ -21,8 +38,12 @@ export function resolveInitialLanguage(storedValue?: string | null): Language {
 export const LanguageProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [lang, setLangState] = useState<Language>(() => {
     if (typeof window === 'undefined') return 'en';
+    const pathname = window.location.pathname;
+    if (pathname === '/bn' || pathname.startsWith('/bn/')) {
+      return 'bn';
+    }
     try {
-      return resolveInitialLanguage(window.localStorage.getItem(LANGUAGE_STORAGE_KEY));
+      return resolveInitialLanguage(window.localStorage.getItem(LANGUAGE_STORAGE_KEY), pathname);
     } catch {
       return 'en';
     }
@@ -77,33 +98,143 @@ export function useLanguage(): LanguageContextValue {
   return ctx;
 }
 
-export function usePageSeo(params: { title: string; description?: string }): void {
+function upsertMeta(selector: string, attrs: Record<string, string>, content: string): void {
+  let el = document.querySelector(selector);
+  if (!el) {
+    el = document.createElement('meta');
+    for (const [k, v] of Object.entries(attrs)) {
+      el.setAttribute(k, v);
+    }
+    document.head.appendChild(el);
+  }
+  el.setAttribute('content', content);
+}
+
+function upsertLink(rel: string, href: string, extraAttrs?: Record<string, string>): void {
+  const selector = extraAttrs?.hreflang
+    ? `link[rel="${rel}"][hreflang="${extraAttrs.hreflang}"]`
+    : `link[rel="${rel}"]:not([hreflang])`;
+  let el = document.querySelector(selector);
+  if (!el) {
+    el = document.createElement('link');
+    el.setAttribute('rel', rel);
+    if (extraAttrs) {
+      for (const [k, v] of Object.entries(extraAttrs)) {
+        el.setAttribute(k, v);
+      }
+    }
+    document.head.appendChild(el);
+  }
+  el.setAttribute('href', href);
+}
+
+export interface PageSeoParams {
+  title: string;
+  description?: string;
+  robots?: string;
+  ogType?: 'website' | 'article';
+  ogImage?: string;
+  ogImageAlt?: string;
+  canonicalOverride?: string;
+  skipHreflang?: boolean;
+  jsonLd?: JsonLdNode;
+}
+
+export function usePageSeo(params: PageSeoParams): void {
+  const jsonLdString = params.jsonLd ? JSON.stringify(params.jsonLd) : '';
+
   useEffect(() => {
     if (typeof document === 'undefined' || typeof window === 'undefined') return;
     const p = window.location.pathname;
     if (p === '/admin' || p.startsWith('/admin/')) return;
 
-    const canonicalUrl = `https://amaas.xyz${p === '/' ? '/' : p.replace(/\/+$/, '')}`;
-    const canonicalLink = document.querySelector('link[rel="canonical"]');
-    if (canonicalLink) canonicalLink.setAttribute('href', canonicalUrl);
-    const ogUrl = document.querySelector('meta[property="og:url"]');
-    if (ogUrl) ogUrl.setAttribute('content', canonicalUrl);
+    const hostname = window.location.hostname;
+    const privateOrApp = isAppHost(hostname) || isPrivatePath(p);
+    const tenantRoute = isTenantPath(p);
+    const resolvedRobots = params.robots
+      ? params.robots
+      : privateOrApp
+      ? 'noindex, nofollow, noarchive'
+      : 'index, follow';
+
+    upsertMeta('meta[name="robots"]', { name: 'robots' }, resolvedRobots);
+
+    if (params.canonicalOverride) {
+      upsertLink('canonical', params.canonicalOverride);
+      upsertMeta('meta[property="og:url"]', { property: 'og:url' }, params.canonicalOverride);
+    } else if (!privateOrApp && !tenantRoute) {
+      const canonicalUrl = getCanonicalUrl(p, { hostname });
+      upsertLink('canonical', canonicalUrl);
+      upsertMeta('meta[property="og:url"]', { property: 'og:url' }, canonicalUrl);
+    }
+
+    // Reciprocal hreflang links for bilingual public marketing routes
+    document.querySelectorAll('link[rel="alternate"][hreflang]').forEach((node) => {
+      if (params.skipHreflang || privateOrApp || tenantRoute || resolvedRobots.startsWith('noindex')) {
+        node.remove();
+      }
+    });
+    if (!params.skipHreflang && !privateOrApp && !tenantRoute && !resolvedRobots.startsWith('noindex')) {
+      for (const item of getHreflangLinks(p)) {
+        upsertLink('alternate', item.href, { hreflang: item.hreflang });
+      }
+    }
+
+    const { lang: pathLang } = stripLanguagePrefix(p);
+    upsertMeta(
+      'meta[property="og:locale"]',
+      { property: 'og:locale' },
+      pathLang === 'bn' ? 'bn_BD' : 'en_BD'
+    );
+    upsertMeta(
+      'meta[property="og:locale:alternate"]',
+      { property: 'og:locale:alternate' },
+      pathLang === 'bn' ? 'en_BD' : 'bn_BD'
+    );
+    upsertMeta('meta[property="og:type"]', { property: 'og:type' }, params.ogType || 'website');
+
+    const imgUrl = params.ogImage || OG_IMAGE_URL;
+    const imgAlt = params.ogImageAlt || OG_IMAGE_ALT;
+    upsertMeta('meta[property="og:image"]', { property: 'og:image' }, imgUrl);
+    upsertMeta('meta[property="og:image:type"]', { property: 'og:image:type' }, 'image/png');
+    upsertMeta('meta[property="og:image:width"]', { property: 'og:image:width' }, String(OG_IMAGE_WIDTH));
+    upsertMeta('meta[property="og:image:height"]', { property: 'og:image:height' }, String(OG_IMAGE_HEIGHT));
+    upsertMeta('meta[property="og:image:alt"]', { property: 'og:image:alt' }, imgAlt);
+    upsertMeta('meta[name="twitter:card"]', { name: 'twitter:card' }, 'summary_large_image');
+    upsertMeta('meta[name="twitter:image"]', { name: 'twitter:image' }, imgUrl);
+    upsertMeta('meta[name="twitter:image:alt"]', { name: 'twitter:image:alt' }, imgAlt);
 
     if (params.title) {
       document.title = params.title;
-      const ogTitle = document.querySelector('meta[property="og:title"]');
-      if (ogTitle) ogTitle.setAttribute('content', params.title);
-      const twTitle = document.querySelector('meta[name="twitter:title"]');
-      if (twTitle) twTitle.setAttribute('content', params.title);
+      upsertMeta('meta[property="og:title"]', { property: 'og:title' }, params.title);
+      upsertMeta('meta[name="twitter:title"]', { name: 'twitter:title' }, params.title);
     }
 
     if (params.description) {
-      const metaDesc = document.querySelector('meta[name="description"]');
-      if (metaDesc) metaDesc.setAttribute('content', params.description);
-      const ogDesc = document.querySelector('meta[property="og:description"]');
-      if (ogDesc) ogDesc.setAttribute('content', params.description);
-      const twDesc = document.querySelector('meta[name="twitter:description"]');
-      if (twDesc) twDesc.setAttribute('content', params.description);
+      upsertMeta('meta[name="description"]', { name: 'description' }, params.description);
+      upsertMeta('meta[property="og:description"]', { property: 'og:description' }, params.description);
+      upsertMeta('meta[name="twitter:description"]', { name: 'twitter:description' }, params.description);
     }
-  }, [params.title, params.description]);
+
+    if (jsonLdString && !privateOrApp && !tenantRoute) {
+      let scriptEl = document.getElementById('goamaas-jsonld') as HTMLScriptElement | null;
+      if (!scriptEl) {
+        scriptEl = document.createElement('script');
+        scriptEl.id = 'goamaas-jsonld';
+        scriptEl.type = 'application/ld+json';
+        document.head.appendChild(scriptEl);
+      }
+      scriptEl.textContent = jsonLdString;
+    }
+  }, [
+    params.title,
+    params.description,
+    params.robots,
+    params.ogType,
+    params.ogImage,
+    params.ogImageAlt,
+    params.canonicalOverride,
+    params.skipHreflang,
+    jsonLdString,
+  ]);
 }

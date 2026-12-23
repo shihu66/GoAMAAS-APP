@@ -1,8 +1,15 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { useApp } from '../../context/AppContext';
 import { useLanguage, usePageSeo } from '../../context/LanguageContext';
+import { CORE_MARKETING_SEO, SITE_ORIGIN, localizedPath } from '../../seo/seoConfig';
+import {
+  buildBreadcrumbSchema,
+  buildFaqPageSchema,
+  buildPageJsonLdGraph,
+  buildServiceOfferSchema,
+} from '../../seo/schemaBuilders';
 import { Reveal } from '../../components/ui/MotionPrimitives';
 import {
   Check,
@@ -40,15 +47,50 @@ export const PricingPage: React.FC = () => {
     showToast,
     websiteSubscriptionPlan,
   } = useApp();
-  const { t } = useLanguage();
+  const { t, lang } = useLanguage();
   const pp = t.pricingPage;
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const prefersReducedMotion = useReducedMotion();
 
+  const pricingSeoMeta = CORE_MARKETING_SEO['/pricing'][lang];
+  const pricingJsonLd = useMemo(() => {
+    const pageUrl = `${SITE_ORIGIN}${localizedPath('/pricing', lang)}`;
+    const homeUrl = `${SITE_ORIGIN}${localizedPath('/', lang)}`;
+    return buildPageJsonLdGraph([
+      buildBreadcrumbSchema([
+        { name: lang === 'bn' ? 'হোম' : 'Home', url: homeUrl },
+        { name: lang === 'bn' ? 'প্রাইসিং' : 'Pricing', url: pageUrl },
+      ]),
+      buildServiceOfferSchema({
+        id: 'pricing-catalog',
+        name: 'GoAMAAS Plans & Packages',
+        description: pricingSeoMeta.description,
+        url: pageUrl,
+        serviceType: 'SaaS Platform & Website Builder',
+        offers: [
+          {
+            name: 'Free Merchant Dashboard',
+            price: '0',
+            priceCurrency: 'BDT',
+            description: 'Permanent free dashboard for products, inventory, orders, CRM directory, and COD landing pages.',
+          },
+          {
+            name: 'GoAMAAS Website Subscription',
+            price: String(websiteSubscriptionPlan?.priceMonthly || 600),
+            priceCurrency: 'BDT',
+            description: 'Self-service visual website builder with free cloud hosting and .amaas.xyz subdomain (30-day cycle).',
+          },
+        ],
+      }),
+      ...(pp.faqs.length > 0 ? [buildFaqPageSchema(pp.faqs)] : []),
+    ]);
+  }, [lang, pp.faqs, pricingSeoMeta.description, websiteSubscriptionPlan?.priceMonthly]);
+
   usePageSeo({
-    title: pp.seoTitle,
-    description: pp.seoDescription,
+    title: pricingSeoMeta.title,
+    description: pricingSeoMeta.description,
+    jsonLd: pricingJsonLd,
   });
 
   const [activeCategory, setActiveCategory] = useState<PricingCategory>(() =>

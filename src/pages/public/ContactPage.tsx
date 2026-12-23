@@ -2,6 +2,8 @@ import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useApp } from '../../context/AppContext';
 import { useLanguage, usePageSeo } from '../../context/LanguageContext';
+import { CORE_MARKETING_SEO, SITE_ORIGIN, localizedPath } from '../../seo/seoConfig';
+import { buildBreadcrumbSchema, buildPageJsonLdGraph } from '../../seo/schemaBuilders';
 import { Reveal } from '../../components/ui/MotionPrimitives';
 import { Phone, MapPin, Clock, Send, CheckCircle2, Globe, ExternalLink } from 'lucide-react';
 
@@ -10,12 +12,20 @@ const OFFICIAL_MAPS_URL =
 
 export const ContactPage: React.FC = () => {
   const { showToast, isAuthenticated, user, isCustomerSessionOnly, createSupportTicket } = useApp();
-  const { t } = useLanguage();
+  const { t, lang } = useLanguage();
   const cp = t.contactPage;
+  const meta = CORE_MARKETING_SEO['/contact'][lang];
+  const jsonLd = buildPageJsonLdGraph([
+    buildBreadcrumbSchema([
+      { name: lang === 'bn' ? 'হোম' : 'Home', url: `${SITE_ORIGIN}${localizedPath('/', lang)}` },
+      { name: lang === 'bn' ? 'যোগাযোগ' : 'Contact', url: `${SITE_ORIGIN}${localizedPath('/contact', lang)}` },
+    ]),
+  ]);
 
   usePageSeo({
-    title: cp.seoTitle,
-    description: cp.seoDescription,
+    title: meta.title,
+    description: meta.description,
+    jsonLd,
   });
 
   const [formData, setFormData] = useState({

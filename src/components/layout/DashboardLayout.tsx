@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { Link, useLocation, useNavigate, Outlet } from 'react-router-dom';
 import { useApp } from '../../context/AppContext';
-import { useLanguage } from '../../context/LanguageContext';
+import { useLanguage, usePageSeo } from '../../context/LanguageContext';
 import { isWebsiteTrulyLive } from '../../lib/paymentWorkflow';
 import { ThemeSelector } from '../ui/ThemeSelector';
 import { StatusBadge } from '../ui/StatusBadge';
@@ -90,6 +90,11 @@ export const DashboardLayout: React.FC = () => {
     hydrateMerchantWorkspace,
   } = useApp();
   const { lang, toggleLang, t } = useLanguage();
+  usePageSeo({
+    title: 'Merchant Dashboard — GoAMAAS',
+    robots: 'noindex, nofollow, noarchive',
+    skipHreflang: true,
+  });
   const navText = t.workspace.nav;
 
   const location = useLocation();

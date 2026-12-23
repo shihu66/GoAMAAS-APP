@@ -13,7 +13,7 @@ export const ForgotPasswordPage: React.FC = () => {
   const a = t.auth;
   const fg = t.auth.forgot;
 
-  usePageSeo({ title: fg.seoTitle });
+  usePageSeo({ title: fg.seoTitle, robots: 'noindex, nofollow, noarchive', skipHreflang: true });
 
   const [email, setEmail] = useState('');
   const [sent, setSent] = useState(false);

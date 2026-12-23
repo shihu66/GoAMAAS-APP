@@ -34,4 +34,19 @@ const result = spawnSync(useDirectNodeVite ? process.execPath : 'npx', args, {
   shell: !useDirectNodeVite && process.platform === 'win32',
 });
 
-process.exit(result.status ?? 1);
+if ((result.status ?? 1) !== 0) {
+  process.exit(result.status ?? 1);
+}
+
+// Run build-time SEO prerendering, sitemap generation, and dist/ security scan
+const tsxCliJs = path.resolve(process.cwd(), 'node_modules/tsx/dist/cli.mjs');
+const seoArgs = fs.existsSync(tsxCliJs)
+  ? [tsxCliJs, 'scripts/prerender-seo.ts']
+  : ['tsx', 'scripts/prerender-seo.ts'];
+console.log('[vercel-build] Running build-time SEO prerender & sitemap verification...');
+const seoResult = spawnSync(fs.existsSync(tsxCliJs) ? process.execPath : 'npx', seoArgs, {
+  stdio: 'inherit',
+  shell: !fs.existsSync(tsxCliJs) && process.platform === 'win32',
+});
+
+process.exit(seoResult.status ?? 1);

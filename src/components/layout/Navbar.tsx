@@ -5,11 +5,12 @@ import { useApp } from '../../context/AppContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { LanguageSwitcher } from '../ui/LanguageSwitcher';
 import { ThemeSelector } from '../ui/ThemeSelector';
+import { localizedPath, stripLanguagePrefix } from '../../seo/seoConfig';
 import { Sun, Moon, Menu, X, ArrowRight, LayoutDashboard } from 'lucide-react';
 
 export const Navbar: React.FC = () => {
   const { theme, toggleTheme, isAuthenticated, user } = useApp();
-  const { t } = useLanguage();
+  const { t, lang } = useLanguage();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const location = useLocation();
   const navigate = useNavigate();
@@ -18,20 +19,23 @@ export const Navbar: React.FC = () => {
   const navLinks = [
     { label: t.nav.features, path: '/features' },
     { label: t.nav.solutions, path: '/solutions' },
-    { label: t.nav.websiteBuilder, path: '/create-website' },
+    { label: t.nav.websiteBuilder, path: '/website-builder' },
     { label: t.nav.pricing, path: '/pricing' },
+    { label: lang === 'bn' ? 'ব্লগ' : 'Blog', path: '/blog' },
     { label: t.nav.about, path: '/about' },
     { label: t.nav.contact, path: '/contact' },
   ];
 
-  const isActive = (path: string) => location.pathname === path;
+  const { basePath: currentBasePath } = stripLanguagePrefix(location.pathname);
+  const isActive = (path: string) => currentBasePath === path;
+  const toLocal = (path: string) => localizedPath(path, lang);
 
   return (
     <header className="sticky top-0 z-40 w-full bg-white/80 dark:bg-slate-950/80 backdrop-blur-xl border-b border-slate-200/80 dark:border-slate-800/80 transition-colors">
       <div className="max-w-7xl mx-auto flex items-center justify-between gap-4 px-4 sm:px-6 lg:px-8 h-16">
         {/* Brand Identity (Exact AMAAS / GoAMAAS mark preserved) */}
         <Link
-          to="/"
+          to={toLocal('/')}
           onClick={() => setMobileMenuOpen(false)}
           className="flex items-center gap-2.5 text-lg font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0 group"
         >
@@ -44,12 +48,12 @@ export const Navbar: React.FC = () => {
         {/* Primary Desktop Navigation */}
         <nav
           aria-label="Primary Navigation"
-          className="hidden lg:flex items-center gap-6 text-[13px] font-medium text-slate-600 dark:text-slate-300"
+          className="hidden lg:flex items-center gap-5 text-[13px] font-medium text-slate-600 dark:text-slate-300"
         >
           {navLinks.map((link) => (
             <Link
               key={link.path}
-              to={link.path}
+              to={toLocal(link.path)}
               className={`py-1 transition-colors whitespace-nowrap shrink-0 ${
                 isActive(link.path)
                   ? 'text-slate-950 dark:text-white font-semibold'
@@ -103,7 +107,7 @@ export const Navbar: React.FC = () => {
                 {t.nav.login}
               </Link>
               <Link
-                to="/create-website"
+                to={toLocal('/create-website')}
                 className="min-h-[38px] inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-500 rounded-xl shadow-xs transition-colors whitespace-nowrap shrink-0"
               >
                 <span>{t.nav.createWebsite}</span>
@@ -147,7 +151,7 @@ export const Navbar: React.FC = () => {
 
             <nav aria-label="Mobile Navigation" className="flex flex-col space-y-1">
               <Link
-                to="/"
+                to={toLocal('/')}
                 onClick={() => setMobileMenuOpen(false)}
                 className={`min-h-[44px] flex items-center px-3.5 py-2.5 text-sm rounded-xl transition-colors ${
                   isActive('/')
@@ -160,7 +164,7 @@ export const Navbar: React.FC = () => {
               {navLinks.map((link) => (
                 <Link
                   key={link.path}
-                  to={link.path}
+                  to={toLocal(link.path)}
                   onClick={() => setMobileMenuOpen(false)}
                   className={`min-h-[44px] flex items-center px-3.5 py-2.5 text-sm rounded-xl transition-colors ${
                     isActive(link.path)
@@ -188,7 +192,7 @@ export const Navbar: React.FC = () => {
               ) : (
                 <>
                   <Link
-                    to="/create-website"
+                    to={toLocal('/create-website')}
                     onClick={() => setMobileMenuOpen(false)}
                     className="w-full min-h-[44px] inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-center text-xs font-semibold text-white bg-blue-600 hover:bg-blue-500 rounded-xl"
                   >
