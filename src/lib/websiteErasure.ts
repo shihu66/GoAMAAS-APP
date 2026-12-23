@@ -326,8 +326,59 @@ export const CACHE_AND_INDEX_INVENTORY = {
 
 export const IMMUTABLE_BACKUP_POLICY = {
   immutableBackupsImmediateErasure: false,
-  note: 'Database backups and point-in-time recovery (PITR) snapshots are immutable and cannot be selectively purged immediately upon website deletion. Erased records remain excluded from active production and naturally expire when backups age out under the configured Supabase retention window.',
+  pitrSelectivePurgeSupported: false,
+  expiresWithConfiguredRetentionWindow: true,
+  note: 'Database backups and Point-in-Time Recovery (PITR) snapshots are immutable and cannot be selectively purged immediately upon website deletion. Deleted records naturally expire as backups age out under the configured Supabase retention window.',
 } as const;
+
+export interface LegallyRetainedCategoryPolicy {
+  key: 'payment_requests' | 'service_trials' | 'support_tickets' | 'website_lifecycle_audit_logs';
+  label: string;
+  table: string;
+  treatedAsOrdinaryWebsiteContent: false;
+  reason: string;
+}
+
+export const LEGALLY_RETAINED_RECORD_POLICIES: readonly LegallyRetainedCategoryPolicy[] = [
+  {
+    key: 'payment_requests',
+    label: 'Financial payment requests',
+    table: 'public.payment_requests',
+    treatedAsOrdinaryWebsiteContent: false,
+    reason: 'Retained for financial accounting, tax, billing, and dispute compliance.',
+  },
+  {
+    key: 'service_trials',
+    label: 'Service trial records',
+    table: 'public.service_trials',
+    treatedAsOrdinaryWebsiteContent: false,
+    reason: 'Retained for subscription lifecycle integrity and trial-abuse prevention.',
+  },
+  {
+    key: 'support_tickets',
+    label: 'Support tickets',
+    table: 'public.support_tickets',
+    treatedAsOrdinaryWebsiteContent: false,
+    reason: 'Retained for account support history, security, and dispute evidence.',
+  },
+  {
+    key: 'website_lifecycle_audit_logs',
+    label: 'Website lifecycle audit logs',
+    table: 'public.website_lifecycle_audit_logs',
+    treatedAsOrdinaryWebsiteContent: false,
+    reason: 'Retained as an immutable compliance and administrative audit trail.',
+  },
+] as const;
+
+export const GLOBAL_ACCOUNT_RETENTION_POLICY = {
+  table: 'auth.users',
+  remainsIntactAfterWebsiteDeletion: true,
+  autoDeleteOnWebsiteErasure: false,
+  note: 'Global auth.users accounts remain intact after website deletion. Deleting a website never automatically deletes a user’s global GoAMAAS account.',
+} as const;
+
+export const ERASURE_COMPLIANCE_PRINCIPLE =
+  'Permanently erase all eligible website-owned data from active production systems while preserving legally required records, protecting global user accounts, and respecting immutable backup retention windows. A website is never reported as fully erased while eligible live data remains unresolved.';
 
 export type ErasureStepKey =
   | 'inventory_website_data'
@@ -568,3 +619,182 @@ export function computeFinalErasureVerification(params: {
 export function getInventoryTablesForExtensionAudit(): string[] {
   return DATABASE_TABLE_ERASURE_INVENTORY.filter((t) => t.schema === 'public').map((t) => t.table);
 }
+
+export interface ErasureComplianceBreakdown {
+  successfullyDeletedData: {
+    deletedStorageFiles: number;
+    deletedDatabaseRowsCount: number;
+    deletedDatabaseTables: Array<{ key: string; label: string; count: number }>;
+    deletedStoreId: string | null;
+    summary: string;
+  };
+  legallyRetainedRecords: {
+    treatedAsOrdinaryWebsiteContent: false;
+    categories: ReadonlyArray<LegallyRetainedCategoryPolicy & { recordedCount?: number }>;
+    globalAuthUsersIntact: true;
+    globalAuthUsersNote: string;
+    sharedStorePreserved: boolean;
+    preservedSharedFilesCount: number;
+  };
+  immutableBackupData: {
+    awaitingExpiration: true;
+    selectivePurgeSupported: false;
+    note: string;
+  };
+  unresolvedStorageObjects: {
+    unresolvedFilesCount: number;
+    failedFilesCount: number;
+    manualReviewFilesCount: number;
+    unexpectedBuckets: string[];
+    bucketDiscoveryFailed: boolean;
+    uninventoriedTablesCount: number;
+    requiresOwnershipVerification: boolean;
+    fullyErasedReported: boolean;
+    summary: string;
+  };
+  compliancePrinciple: string;
+}
+
+const DELETED_COUNT_LABELS: Record<string, string> = {
+  products: 'Products',
+  inventoryMovements: 'Inventory movements',
+  customers: 'Customers',
+  orders: 'Orders',
+  storeMembers: 'Store members',
+  blogPosts: 'Blog posts',
+  businessModuleRecords: 'Business module records',
+  productCategories: 'Product categories',
+  productCategoryAssignments: 'Category assignments',
+  merchantCheckoutSettings: 'Checkout settings',
+  merchantPaymentGatewaySecrets: 'Gateway secrets',
+};
+
+export function buildErasureComplianceBreakdown(params: {
+  job?: {
+    cleanupStatus?: string;
+    deletedStoreId?: string | null;
+    isSharedStore?: boolean;
+    storePreserved?: boolean;
+    fileStats?: {
+      deletedFiles?: number;
+      retainedFiles?: number;
+      unresolvedFiles?: number;
+      failedFiles?: number;
+      manualReviewFiles?: number;
+    };
+    erasureMetadata?: Record<string, unknown>;
+    fullyErasedVerified?: boolean;
+  } | null;
+  finalVerification?: FinalErasureVerificationGate | null;
+  storageBuckets?: WebsiteErasureReport['storageBuckets'] | null;
+  uninventoriedTablesCount?: number;
+}): ErasureComplianceBreakdown {
+  const job = params.job || null;
+  const meta =
+    job?.erasureMetadata && typeof job.erasureMetadata === 'object' ? job.erasureMetadata : {};
+  const rawDeleted =
+    meta.deletedCounts && typeof meta.deletedCounts === 'object' && !Array.isArray(meta.deletedCounts)
+      ? (meta.deletedCounts as Record<string, unknown>)
+      : {};
+  const rawRetained =
+    meta.retainedCounts && typeof meta.retainedCounts === 'object' && !Array.isArray(meta.retainedCounts)
+      ? (meta.retainedCounts as Record<string, unknown>)
+      : {};
+
+  const deletedDatabaseTables = Object.entries(rawDeleted)
+    .map(([key, val]) => ({
+      key,
+      label: DELETED_COUNT_LABELS[key] || key,
+      count: Number(val || 0),
+    }))
+    .filter((entry) => Number.isFinite(entry.count) && entry.count > 0);
+  const deletedDatabaseRowsCount = deletedDatabaseTables.reduce((sum, entry) => sum + entry.count, 0);
+
+  const deletedStorageFiles = Number(job?.fileStats?.deletedFiles ?? 0);
+  const retainedFilesCount = Number(job?.fileStats?.retainedFiles ?? 0);
+  const failedFilesCount = Number(job?.fileStats?.failedFiles ?? 0);
+  const manualReviewFilesCount = Number(job?.fileStats?.manualReviewFiles ?? 0);
+  const unresolvedFilesCount = Number(
+    job?.fileStats?.unresolvedFiles ?? failedFilesCount + manualReviewFilesCount
+  );
+
+  const unexpectedBuckets = Array.isArray(params.storageBuckets?.unexpectedBuckets)
+    ? params.storageBuckets.unexpectedBuckets
+    : [];
+  const bucketDiscoveryFailed = params.storageBuckets?.discoveryOk === false;
+  const uninventoriedTablesCount = Number(params.uninventoriedTablesCount ?? 0);
+
+  const hasLiveUnresolvedData =
+    unresolvedFilesCount > 0 ||
+    failedFilesCount > 0 ||
+    manualReviewFilesCount > 0 ||
+    unexpectedBuckets.length > 0 ||
+    bucketDiscoveryFailed ||
+    uninventoriedTablesCount > 0 ||
+    job?.cleanupStatus === 'manual_review_required' ||
+    job?.cleanupStatus === 'partial_failed' ||
+    job?.cleanupStatus === 'pending';
+
+  const fullyErasedReported =
+    !hasLiveUnresolvedData &&
+    Boolean(params.finalVerification?.fullyErased ?? job?.fullyErasedVerified);
+
+  const categories = LEGALLY_RETAINED_RECORD_POLICIES.map((policy) => {
+    const countMap: Record<LegallyRetainedCategoryPolicy['key'], unknown> = {
+      payment_requests: rawRetained.paymentRequests,
+      service_trials: rawRetained.serviceTrials,
+      support_tickets: rawRetained.supportTickets,
+      website_lifecycle_audit_logs: rawRetained.lifecycleAuditLogs,
+    };
+    const rawCount = countMap[policy.key];
+    return {
+      ...policy,
+      ...(rawCount !== undefined && rawCount !== null && Number.isFinite(Number(rawCount))
+        ? { recordedCount: Number(rawCount) }
+        : {}),
+    };
+  });
+
+  const sharedStorePreserved = Boolean(job?.storePreserved || job?.isSharedStore);
+
+  return {
+    successfullyDeletedData: {
+      deletedStorageFiles,
+      deletedDatabaseRowsCount,
+      deletedDatabaseTables,
+      deletedStoreId: job?.deletedStoreId ?? null,
+      summary:
+        deletedStorageFiles > 0 || deletedDatabaseRowsCount > 0 || job?.deletedStoreId
+          ? `Site row deleted; ${deletedDatabaseRowsCount} dependent DB row(s) and ${deletedStorageFiles} exclusive Storage file(s) permanently erased${job?.deletedStoreId ? ' (exclusive store erased)' : ''}.`
+          : 'Website record and exclusive DB module rows deleted from active production tables.',
+    },
+    legallyRetainedRecords: {
+      treatedAsOrdinaryWebsiteContent: false,
+      categories,
+      globalAuthUsersIntact: true,
+      globalAuthUsersNote: GLOBAL_ACCOUNT_RETENTION_POLICY.note,
+      sharedStorePreserved,
+      preservedSharedFilesCount: retainedFilesCount,
+    },
+    immutableBackupData: {
+      awaitingExpiration: true,
+      selectivePurgeSupported: false,
+      note: IMMUTABLE_BACKUP_POLICY.note,
+    },
+    unresolvedStorageObjects: {
+      unresolvedFilesCount,
+      failedFilesCount,
+      manualReviewFilesCount,
+      unexpectedBuckets,
+      bucketDiscoveryFailed,
+      uninventoriedTablesCount,
+      requiresOwnershipVerification: hasLiveUnresolvedData,
+      fullyErasedReported,
+      summary: hasLiveUnresolvedData
+        ? `${unresolvedFilesCount} unresolved Storage object(s) or active hold(s) require ownership verification. Website cannot be reported as fully erased while eligible live data remains unresolved.`
+        : 'Zero unresolved Storage objects or live ownership holds remain.',
+    },
+    compliancePrinciple: ERASURE_COMPLIANCE_PRINCIPLE,
+  };
+}
+

@@ -9,7 +9,11 @@ import { PGlite } from '@electric-sql/pglite';
 
 import {
   WEBSITE_ERASURE_ENGINE_VERSION,
+  IMMUTABLE_BACKUP_POLICY,
+  LEGALLY_RETAINED_RECORD_POLICIES,
+  GLOBAL_ACCOUNT_RETENTION_POLICY,
   computeFinalErasureVerification,
+  buildErasureComplianceBreakdown,
   getInventoryTablesForExtensionAudit,
 } from '../src/lib/websiteErasure.ts';
 import handler, {
@@ -1096,9 +1100,133 @@ describe('Website Data Erasure Management System — Already-Absent 404 Recovery
       assert.equal(diagOut.body.success, true);
       assert.equal(diagOut.body.objects[0].state, 'deleted');
       assert.equal(diagOut.body.finalVerification.fullyErased, true);
+      assert.equal(diagOut.body.erasureReport.retainedRecords.paymentRequests, true);
+      assert.equal(diagOut.body.erasureReport.retainedRecords.serviceTrials, true);
+      assert.equal(diagOut.body.erasureReport.retainedRecords.supportTickets, true);
+      assert.equal(diagOut.body.erasureReport.retainedRecords.lifecycleAuditLogs, true);
+      assert.equal(diagOut.body.erasureReport.retainedRecords.globalAuthUsersProtected, true);
+      assert.equal(diagOut.body.erasureReport.backupPolicy.immutableBackupsImmediateErasure, false);
     } finally {
       globalThis.fetch = origFetch;
       process.env = origEnv;
     }
+  });
+
+  it('distinguishes deleted data, legally retained records, immutable PITR backups, and unresolved live objects in compliance reporting', () => {
+    assert.deepEqual(
+      LEGALLY_RETAINED_RECORD_POLICIES.map((p) => p.key),
+      ['payment_requests', 'service_trials', 'support_tickets', 'website_lifecycle_audit_logs']
+    );
+    for (const p of LEGALLY_RETAINED_RECORD_POLICIES) {
+      assert.equal(p.treatedAsOrdinaryWebsiteContent, false);
+    }
+    assert.equal(GLOBAL_ACCOUNT_RETENTION_POLICY.remainsIntactAfterWebsiteDeletion, true);
+    assert.equal(GLOBAL_ACCOUNT_RETENTION_POLICY.autoDeleteOnWebsiteErasure, false);
+    assert.equal(IMMUTABLE_BACKUP_POLICY.immutableBackupsImmediateErasure, false);
+    assert.equal(IMMUTABLE_BACKUP_POLICY.pitrSelectivePurgeSupported, false);
+    assert.equal(IMMUTABLE_BACKUP_POLICY.expiresWithConfiguredRetentionWindow, true);
+
+    const unresolvedBreakdown = buildErasureComplianceBreakdown({
+      job: {
+        cleanupStatus: 'manual_review_required',
+        deletedStoreId: null,
+        isSharedStore: true,
+        storePreserved: true,
+        fullyErasedVerified: false,
+        fileStats: {
+          deletedFiles: 3,
+          retainedFiles: 1,
+          unresolvedFiles: 2,
+          failedFiles: 1,
+          manualReviewFiles: 1,
+        },
+        erasureMetadata: {
+          deletedCounts: {
+            products: 4,
+            blogPosts: 2,
+          },
+          retainedCounts: {
+            paymentRequests: 2,
+            serviceTrials: 1,
+            lifecycleAuditLogs: 1,
+          },
+        },
+      },
+      finalVerification: computeFinalErasureVerification({
+        dbDeletionCommitted: true,
+        storageCleanupStatus: 'manual_review_required',
+        failedPathsCount: 1,
+        manualReviewPathsCount: 1,
+        unexpectedBucketsCount: 0,
+        bucketDiscoveryOk: true,
+        recordingFailed: false,
+        staleLeaseRejected: false,
+        uninventoriedTableCount: 0,
+      }),
+      storageBuckets: {
+        scannedBuckets: ['website-assets'],
+        unexpectedBuckets: [],
+        discoveryOk: true,
+      },
+      uninventoriedTablesCount: 0,
+    });
+
+    assert.equal(unresolvedBreakdown.successfullyDeletedData.deletedStorageFiles, 3);
+    assert.equal(unresolvedBreakdown.successfullyDeletedData.deletedDatabaseRowsCount, 6);
+    assert.equal(unresolvedBreakdown.legallyRetainedRecords.treatedAsOrdinaryWebsiteContent, false);
+    assert.equal(unresolvedBreakdown.legallyRetainedRecords.globalAuthUsersIntact, true);
+    assert.equal(unresolvedBreakdown.legallyRetainedRecords.sharedStorePreserved, true);
+    assert.equal(unresolvedBreakdown.legallyRetainedRecords.preservedSharedFilesCount, 1);
+    assert.equal(
+      unresolvedBreakdown.legallyRetainedRecords.categories.find((c) => c.key === 'payment_requests')?.recordedCount,
+      2
+    );
+    assert.equal(unresolvedBreakdown.immutableBackupData.awaitingExpiration, true);
+    assert.equal(unresolvedBreakdown.immutableBackupData.selectivePurgeSupported, false);
+    assert.equal(unresolvedBreakdown.unresolvedStorageObjects.unresolvedFilesCount, 2);
+    assert.equal(unresolvedBreakdown.unresolvedStorageObjects.requiresOwnershipVerification, true);
+    assert.equal(unresolvedBreakdown.unresolvedStorageObjects.fullyErasedReported, false);
+
+    const cleanBreakdown = buildErasureComplianceBreakdown({
+      job: {
+        cleanupStatus: 'completed',
+        deletedStoreId: '11111111-1111-4111-8111-111111111111',
+        isSharedStore: false,
+        storePreserved: false,
+        fullyErasedVerified: true,
+        fileStats: {
+          deletedFiles: 5,
+          retainedFiles: 0,
+          unresolvedFiles: 0,
+          failedFiles: 0,
+          manualReviewFiles: 0,
+        },
+        erasureMetadata: {
+          deletedCounts: { products: 2, orders: 1 },
+          retainedCounts: { paymentRequests: 1, serviceTrials: 0, lifecycleAuditLogs: 1 },
+        },
+      },
+      finalVerification: computeFinalErasureVerification({
+        dbDeletionCommitted: true,
+        storageCleanupStatus: 'completed',
+        failedPathsCount: 0,
+        manualReviewPathsCount: 0,
+        unexpectedBucketsCount: 0,
+        bucketDiscoveryOk: true,
+        recordingFailed: false,
+        staleLeaseRejected: false,
+        uninventoriedTableCount: 0,
+      }),
+      storageBuckets: {
+        scannedBuckets: ['website-assets'],
+        unexpectedBuckets: [],
+        discoveryOk: true,
+      },
+      uninventoriedTablesCount: 0,
+    });
+
+    assert.equal(cleanBreakdown.unresolvedStorageObjects.requiresOwnershipVerification, false);
+    assert.equal(cleanBreakdown.unresolvedStorageObjects.fullyErasedReported, true);
+    assert.equal(cleanBreakdown.immutableBackupData.awaitingExpiration, true);
   });
 });

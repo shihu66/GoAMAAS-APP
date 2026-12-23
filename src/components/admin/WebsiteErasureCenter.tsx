@@ -24,7 +24,11 @@ import type {
 } from '../../types';
 import {
   DATABASE_TABLE_ERASURE_INVENTORY,
+  ERASURE_COMPLIANCE_PRINCIPLE,
+  GLOBAL_ACCOUNT_RETENTION_POLICY,
   IMMUTABLE_BACKUP_POLICY,
+  LEGALLY_RETAINED_RECORD_POLICIES,
+  buildErasureComplianceBreakdown,
   type WebsiteErasureReport,
 } from '../../lib/websiteErasure';
 import { Modal } from '../ui/Modal';
@@ -269,6 +273,16 @@ export const WebsiteErasureCenter: React.FC<{ isOnline: boolean }> = ({ isOnline
     if (!diagnostics?.objects) return [];
     return diagnostics.objects.filter((obj) => obj.canRequestReverify);
   }, [diagnostics]);
+
+  const complianceBreakdown = useMemo(() => {
+    if (!diagnostics || !diagnostics.success) return null;
+    return buildErasureComplianceBreakdown({
+      job: diagnostics.job,
+      finalVerification: diagnostics.finalVerification,
+      storageBuckets: diagnostics.storageBuckets ?? storageBuckets,
+      uninventoriedTablesCount: diagnostics.schemaAudit?.uninventoriedCount ?? schemaAudit.uninventoriedCount,
+    });
+  }, [diagnostics, schemaAudit.uninventoriedCount, storageBuckets]);
 
   const toggleObjectPathSelection = (path: string) => {
     setSelectedObjectPaths((prev) =>
@@ -692,18 +706,56 @@ export const WebsiteErasureCenter: React.FC<{ isOnline: boolean }> = ({ isOnline
         )}
       </div>
 
-      {/* Immutable Backup & Legal Retention Disclosure Footer Card */}
-      <div className="p-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs text-slate-600 dark:text-slate-300 space-y-1">
-        <p className="font-semibold text-slate-900 dark:text-white inline-flex items-center gap-1.5">
-          <Info className="w-3.5 h-3.5 text-slate-500" />
-          <span>Retained Financial Records &amp; Immutable Backups Policy</span>
-        </p>
-        <p className="leading-relaxed">
-          {IMMUTABLE_BACKUP_POLICY.note} Financial <span className="font-mono">payment_requests</span>,{' '}
-          <span className="font-mono">service_trials</span>, <span className="font-mono">support_tickets</span>,{' '}
-          and <span className="font-mono">website_lifecycle_audit_logs</span> are preserved under legal compliance rules while global{' '}
-          <span className="font-mono">auth.users</span> accounts remain intact.
-        </p>
+      {/* Retained Financial Records & Immutable Backups Policy */}
+      <div className="p-5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs text-slate-600 dark:text-slate-300 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <p className="font-semibold text-sm text-slate-900 dark:text-white inline-flex items-center gap-2">
+            <Info className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+            <span>Retained Financial Records &amp; Immutable Backups Policy</span>
+          </p>
+          <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+            Active live data is never marked fully erased while unresolved items remain
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-1">
+          <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950/50 border border-slate-200/80 dark:border-slate-800 space-y-1.5">
+            <h3 className="font-semibold text-slate-900 dark:text-white">
+              1. Immutable Database Backups (PITR)
+            </h3>
+            <p className="leading-relaxed text-[11px] text-slate-600 dark:text-slate-300">
+              {IMMUTABLE_BACKUP_POLICY.note}
+            </p>
+          </div>
+
+          <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950/50 border border-slate-200/80 dark:border-slate-800 space-y-1.5">
+            <h3 className="font-semibold text-slate-900 dark:text-white">
+              2. Legally Retained Records
+            </h3>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              Preserved strictly for legal and compliance obligations—not treated as ordinary website-owned content:
+            </p>
+            <ul className="space-y-0.5 text-[11px] text-slate-700 dark:text-slate-200">
+              {LEGALLY_RETAINED_RECORD_POLICIES.map((cat) => (
+                <li key={cat.key}>
+                  • {cat.label} (<span className="font-mono">{cat.table.replace('public.', '')}</span>)
+                </li>
+              ))}
+            </ul>
+          </div>
+
+          <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950/50 border border-slate-200/80 dark:border-slate-800 space-y-1.5">
+            <h3 className="font-semibold text-slate-900 dark:text-white">
+              3. Global Accounts &amp; Compliance Principle
+            </h3>
+            <p className="leading-relaxed text-[11px] text-slate-600 dark:text-slate-300">
+              {GLOBAL_ACCOUNT_RETENTION_POLICY.note}
+            </p>
+            <p className="leading-relaxed text-[11px] text-slate-500 dark:text-slate-400 pt-1">
+              {ERASURE_COMPLIANCE_PRINCIPLE}
+            </p>
+          </div>
+        </div>
       </div>
 
       {/* Per-Job Diagnostics & Manual Review Resolution Modal */}
@@ -818,6 +870,139 @@ export const WebsiteErasureCenter: React.FC<{ isOnline: boolean }> = ({ isOnline
                 <span>failed={diagnostics.job.reservationCounts.failed}</span>
                 <span>referenced_aborted={diagnostics.job.reservationCounts.referenced_aborted}</span>
                 <span>released={diagnostics.job.reservationCounts.released}</span>
+              </div>
+            )}
+
+            {/* 4-Category Erasure & Compliance Reporting Breakdown */}
+            {complianceBreakdown && (
+              <div className="space-y-2.5">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+                  <h3 className="font-bold text-slate-900 dark:text-white">
+                    Erasure &amp; Compliance Classification
+                  </h3>
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Distinguishes erased data, legal retention, PITR backups, and unresolved live holds
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {/* 1. Successfully Deleted Data */}
+                  <div className="p-3.5 rounded-xl border border-emerald-200 dark:border-emerald-900/70 bg-emerald-50/60 dark:bg-emerald-950/20 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-emerald-900 dark:text-emerald-200">
+                        Successfully Deleted Data
+                      </span>
+                      <span className="font-mono text-[11px] tabular-nums font-semibold text-emerald-700 dark:text-emerald-400">
+                        {complianceBreakdown.successfullyDeletedData.deletedStorageFiles} file(s) ·{' '}
+                        {complianceBreakdown.successfullyDeletedData.deletedDatabaseRowsCount} DB row(s)
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-700 dark:text-slate-300 leading-relaxed">
+                      {complianceBreakdown.successfullyDeletedData.summary}
+                    </p>
+                    {complianceBreakdown.successfullyDeletedData.deletedDatabaseTables.length > 0 && (
+                      <div className="pt-1 flex flex-wrap gap-x-3 gap-y-1 font-mono text-[10px] text-slate-600 dark:text-slate-300">
+                        {complianceBreakdown.successfullyDeletedData.deletedDatabaseTables.map((t) => (
+                          <span key={t.key}>
+                            {t.label}={t.count}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* 2. Legally Retained Records & Global Accounts */}
+                  <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/40 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-slate-900 dark:text-white">
+                        Legally Retained Records &amp; Global Accounts
+                      </span>
+                      <span className="text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                        Compliance-retained
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Excluded from ordinary website-owned content deletion:
+                    </p>
+                    <ul className="space-y-0.5 text-[11px] text-slate-700 dark:text-slate-200">
+                      {complianceBreakdown.legallyRetainedRecords.categories.map((cat) => (
+                        <li key={cat.key} className="flex items-center justify-between gap-2">
+                          <span>
+                            • {cat.label} (<span className="font-mono">{cat.key}</span>)
+                          </span>
+                          {cat.recordedCount !== undefined && (
+                            <span className="font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                              {cat.recordedCount}
+                            </span>
+                          )}
+                        </li>
+                      ))}
+                      <li>
+                        • Global <span className="font-mono">auth.users</span> accounts remain intact
+                      </li>
+                      {complianceBreakdown.legallyRetainedRecords.sharedStorePreserved && (
+                        <li>
+                          • Shared merchant store &amp;{' '}
+                          {complianceBreakdown.legallyRetainedRecords.preservedSharedFilesCount} surviving file(s) preserved
+                        </li>
+                      )}
+                    </ul>
+                  </div>
+
+                  {/* 3. Immutable Backup Data Awaiting Expiration */}
+                  <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/40 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-slate-900 dark:text-white">
+                        Immutable Backup Data Awaiting Expiration
+                      </span>
+                      <span className="text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                        PITR / Retention Window
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                      {complianceBreakdown.immutableBackupData.note}
+                    </p>
+                  </div>
+
+                  {/* 4. Unresolved Storage Objects Requiring Ownership Verification */}
+                  <div
+                    className={`p-3.5 rounded-xl border space-y-1.5 ${
+                      complianceBreakdown.unresolvedStorageObjects.requiresOwnershipVerification
+                        ? 'border-amber-200 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/25'
+                        : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/40'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-slate-900 dark:text-white">
+                        Unresolved Storage Objects &amp; Live Holds
+                      </span>
+                      <span
+                        className={`font-mono text-[11px] tabular-nums font-semibold ${
+                          complianceBreakdown.unresolvedStorageObjects.requiresOwnershipVerification
+                            ? 'text-amber-700 dark:text-amber-400'
+                            : 'text-emerald-700 dark:text-emerald-400'
+                        }`}
+                      >
+                        {complianceBreakdown.unresolvedStorageObjects.unresolvedFilesCount} unresolved
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-700 dark:text-slate-300 leading-relaxed">
+                      {complianceBreakdown.unresolvedStorageObjects.summary}
+                    </p>
+                    <div className="flex flex-wrap gap-x-3 gap-y-0.5 font-mono text-[10px] text-slate-600 dark:text-slate-400">
+                      <span>
+                        manual_review={complianceBreakdown.unresolvedStorageObjects.manualReviewFilesCount}
+                      </span>
+                      <span>
+                        failed={complianceBreakdown.unresolvedStorageObjects.failedFilesCount}
+                      </span>
+                      <span>
+                        fully_erased_reported=
+                        {complianceBreakdown.unresolvedStorageObjects.fullyErasedReported ? 'true' : 'false'}
+                      </span>
+                    </div>
+                  </div>
+                </div>
               </div>
             )}
 

@@ -1343,8 +1343,8 @@ export function buildWebsiteErasureReport(params: {
         status: 'retained',
         detail:
           params.storePreserved || params.isSharedStore
-            ? `Shared/preserved store data, ${params.preservedReferencedCount} surviving Storage reference(s), payment_requests, and immutable audit logs preserved.`
-            : `Financial payment_requests, service_trials, support_tickets, global auth.users, and immutable audit logs retained; ${params.preservedReferencedCount} surviving Storage reference(s) preserved.`,
+            ? `Shared/preserved store data, ${params.preservedReferencedCount} surviving Storage reference(s), legal retention records (payment_requests, service_trials, support_tickets, website_lifecycle_audit_logs), and global auth.users accounts preserved intact.`
+            : `Legally retained records (payment_requests, service_trials, support_tickets, website_lifecycle_audit_logs) and global auth.users accounts preserved intact; ${params.preservedReferencedCount} surviving Storage reference(s) preserved.`,
       },
       {
         step: 3,
@@ -5469,11 +5469,7 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
       auditLogId: typeof rpcResult.auditLogId === 'string' ? rpcResult.auditLogId : undefined,
       subdomain: actualSubdomain,
       businessName: site.business_name || actualSubdomain,
-      retainedRecords: {
-        paymentRequests: true,
-        lifecycleAuditLogs: true,
-        globalAuthUsersProtected: true,
-      },
+      retainedRecords: erasureReport.retainedRecords,
       schemaAudit,
       erasureReport,
       finalVerification: erasureReport.finalVerification,
