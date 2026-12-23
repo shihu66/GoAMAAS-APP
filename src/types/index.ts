@@ -991,6 +991,7 @@ export interface AdminWebsiteDeleteResult {
   schemaAudit?: ErasureSchemaAudit;
   erasureReport?: import('../lib/websiteErasure').WebsiteErasureReport;
   finalVerification?: import('../lib/websiteErasure').FinalErasureVerificationGate;
+  finalErasureOutcome?: 'COMPLETED' | 'MANUAL_REVIEW_REQUIRED';
 }
 
 export interface AdminStorageCleanupRetryResult {
@@ -1013,6 +1014,7 @@ export interface AdminStorageCleanupRetryResult {
   rejectedReservationPaths?: string[];
   erasureReport?: import('../lib/websiteErasure').WebsiteErasureReport;
   finalVerification?: import('../lib/websiteErasure').FinalErasureVerificationGate;
+  finalErasureOutcome?: 'COMPLETED' | 'MANUAL_REVIEW_REQUIRED';
   statusCode?: number;
   retryAfterSec?: number;
 }

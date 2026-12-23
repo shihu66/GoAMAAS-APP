@@ -2038,9 +2038,24 @@ export const AdminDashboardPage: React.FC = () => {
                   <XCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
                 )}
                 <div>
-                  <strong className="font-bold text-slate-900 dark:text-white block">
-                    {websiteWorkflowFeedback.title}
-                  </strong>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {websiteWorkflowFeedback.finalOutcome && (
+                      <span
+                        className={`inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold tracking-wide uppercase ${
+                          websiteWorkflowFeedback.finalOutcome === 'COMPLETED'
+                            ? 'bg-emerald-600 text-white dark:bg-emerald-500 dark:text-slate-950'
+                            : 'bg-amber-600 text-white dark:bg-amber-400 dark:text-slate-950'
+                        }`}
+                      >
+                        {websiteWorkflowFeedback.finalOutcome === 'COMPLETED'
+                          ? 'COMPLETED'
+                          : 'MANUAL REVIEW REQUIRED'}
+                      </span>
+                    )}
+                    <strong className="font-bold text-slate-900 dark:text-white">
+                      {websiteWorkflowFeedback.title}
+                    </strong>
+                  </div>
                   {websiteWorkflowFeedback.storageCleanupRecordingFailed && (
                     <p className="text-[11px] font-semibold text-amber-900 dark:text-amber-100 mt-1">
                       {websiteWorkflowFeedback.storageCleanupRecordingErrorCode ===
@@ -4306,7 +4321,7 @@ export const AdminDashboardPage: React.FC = () => {
                         className="min-h-[42px] px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-40 text-white font-semibold text-xs cursor-pointer inline-flex items-center gap-1.5"
                       >
                         {isDeletingWebsite && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                        <span>Permanently Delete Website</span>
+                        <span>{isDeletingWebsite ? 'Erasing Data & Storage...' : 'Permanently Delete Website'}</span>
                       </button>
                     </div>
                   </div>

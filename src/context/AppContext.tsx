@@ -6082,12 +6082,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                     : ''
                 }: `
               : '';
+          const toastVariant = getDeleteWebsiteToastVariant(res);
+          const outcomeLabel =
+            res.finalErasureOutcome === 'COMPLETED' && toastVariant !== 'warning'
+              ? 'COMPLETED'
+              : 'MANUAL REVIEW REQUIRED';
           const okMsg = res.storageCleanupWarning
-            ? `${recordingPrefix}${baseOkMsg} Warning: ${res.storageCleanupWarning}`
+            ? `${outcomeLabel} — ${recordingPrefix}${baseOkMsg} Warning: ${res.storageCleanupWarning}`
             : res.storageCleanupRecordingFailed === true
-            ? `${recordingPrefix}${baseOkMsg} Storage cleanup result was not recorded in the database.`
-            : baseOkMsg;
-          showToast(okMsg, getDeleteWebsiteToastVariant(res));
+            ? `${outcomeLabel} — ${recordingPrefix}${baseOkMsg} Storage cleanup result was not recorded in the database.`
+            : `${outcomeLabel} — ${baseOkMsg}`;
+          showToast(okMsg, toastVariant);
           return {
             ...res,
             success: true,

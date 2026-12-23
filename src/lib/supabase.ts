@@ -34,7 +34,9 @@ import {
   MerchantGatewaySecretStatus,
 } from '../types';
 import {
+  completeOneClickDeleteFollowUp,
   mapAdminWebsiteActionApiBody,
+  resolveFinalErasureOutcome,
   type RawAdminWebsiteActionApiBody,
 } from './storageCleanupFeedback';
 import { sanitizeImageUrl, validateImageFileBinaryAndExtension } from './security';
@@ -5019,6 +5021,7 @@ interface AdminWebsiteActionApiResult {
   rejectedReservationPaths?: string[];
   erasureReport?: import('./websiteErasure').WebsiteErasureReport;
   finalVerification?: import('./websiteErasure').FinalErasureVerificationGate;
+  finalErasureOutcome?: 'COMPLETED' | 'MANUAL_REVIEW_REQUIRED';
   schemaAudit?: ErasureSchemaAudit;
   storageBuckets?: import('./websiteErasure').WebsiteErasureReport['storageBuckets'];
   job?: unknown;
@@ -5318,7 +5321,7 @@ export async function adminDeleteSubscribedWebsiteInDb(
     });
 
     if (apiRes.handled) {
-      return {
+      const initialResult: AdminWebsiteDeleteResult = {
         success: apiRes.success,
         code: apiRes.code,
         message: apiRes.message,
@@ -5348,7 +5351,25 @@ export async function adminDeleteSubscribedWebsiteInDb(
         schemaAudit: apiRes.schemaAudit,
         erasureReport: apiRes.erasureReport,
         finalVerification: apiRes.finalVerification,
-        error: apiRes.success ? null : new Error(apiRes.message),
+        finalErasureOutcome: apiRes.finalErasureOutcome,
+      };
+
+      if (!apiRes.success) {
+        return {
+          ...initialResult,
+          error: new Error(apiRes.message),
+        };
+      }
+
+      const finalResult = await completeOneClickDeleteFollowUp({
+        websiteId: cleanId,
+        initial: initialResult,
+        retryCleanup: (wid) => adminRetryWebsiteStorageCleanupInDb(wid),
+      });
+
+      return {
+        ...finalResult,
+        error: null,
       };
     }
 
@@ -5474,6 +5495,22 @@ export async function adminRetryWebsiteStorageCleanupInDb(
         rejectedReservationPaths: apiRes.rejectedReservationPaths,
         erasureReport: apiRes.erasureReport,
         finalVerification: apiRes.finalVerification,
+        finalErasureOutcome:
+          apiRes.finalErasureOutcome ??
+          resolveFinalErasureOutcome({
+            storageCleanupStatus: apiRes.cleanupStatus || apiRes.storageCleanupStatus,
+            manualReviewRequired: apiRes.manualReviewRequired,
+            manualReviewAssetPaths: apiRes.manualReviewAssetPaths,
+            failedStoragePaths: apiRes.failedStoragePaths,
+            concurrentReferenceConflicts: apiRes.concurrentReferenceConflicts,
+            storageCleanupRecordingFailed: apiRes.storageCleanupRecordingFailed,
+            storageCleanupRecordingErrorCode: apiRes.storageCleanupRecordingErrorCode,
+            staleLeaseRejected: apiRes.staleLeaseRejected,
+            rejectedReservationPaths: apiRes.rejectedReservationPaths,
+            storageCleanupWarning: apiRes.storageCleanupWarning,
+            erasureReport: apiRes.erasureReport,
+            finalVerification: apiRes.finalVerification,
+          }),
         statusCode: apiRes.statusCode,
         retryAfterSec: apiRes.retryAfterSec,
         message: apiRes.message,
@@ -5881,6 +5918,7 @@ export async function adminReverifyWebsiteErasureJobInDb(
       rejectedReservationPaths: apiRes.rejectedReservationPaths,
       erasureReport: apiRes.erasureReport,
       finalVerification: apiRes.finalVerification,
+      finalErasureOutcome: apiRes.finalErasureOutcome,
       reverifiedPaths: Array.isArray(apiRes.reverifiedPaths) ? apiRes.reverifiedPaths : [],
       stillBlocked: Array.isArray(apiRes.stillBlocked)
         ? (apiRes.stillBlocked as AdminErasureReverifyResult['stillBlocked'])

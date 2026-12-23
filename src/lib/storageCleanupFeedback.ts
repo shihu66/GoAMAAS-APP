@@ -43,6 +43,7 @@ export interface RawAdminWebsiteActionApiBody {
   rejectedReservationPaths?: string[];
   erasureReport?: import('./websiteErasure').WebsiteErasureReport;
   finalVerification?: import('./websiteErasure').FinalErasureVerificationGate;
+  finalErasureOutcome?: 'COMPLETED' | 'MANUAL_REVIEW_REQUIRED';
   schemaAudit?: import('../types').ErasureSchemaAudit;
   storageBuckets?: import('./websiteErasure').WebsiteErasureReport['storageBuckets'];
   job?: unknown;
@@ -56,9 +57,12 @@ export interface RawAdminWebsiteActionApiBody {
   retryAfterSec?: number;
 }
 
+export type OneClickErasureOutcome = 'COMPLETED' | 'MANUAL_REVIEW_REQUIRED';
+
 export interface WebsiteCleanupWorkflowFeedback {
   websiteId: string;
   tone: 'success' | 'warning' | 'error';
+  finalOutcome?: OneClickErasureOutcome;
   title: string;
   detail: string;
   cleanupStatus?: string;
@@ -66,6 +70,175 @@ export interface WebsiteCleanupWorkflowFeedback {
   manualReviewAssetPaths?: string[];
   storageCleanupRecordingFailed?: boolean;
   storageCleanupRecordingErrorCode?: string;
+}
+
+export function resolveFinalErasureOutcome(params: {
+  finalErasureOutcome?: OneClickErasureOutcome;
+  storageCleanupStatus?: string;
+  storageCleanupSkipped?: boolean;
+  manualReviewRequired?: boolean;
+  manualReviewAssetPaths?: string[];
+  failedStoragePaths?: string[];
+  concurrentReferenceConflicts?: string[];
+  storageCleanupRecordingFailed?: boolean;
+  storageCleanupRecordingErrorCode?: string;
+  staleLeaseRejected?: boolean;
+  rejectedReservationPaths?: string[];
+  storageCleanupWarning?: string;
+  erasureReport?: import('./websiteErasure').WebsiteErasureReport;
+  finalVerification?: import('./websiteErasure').FinalErasureVerificationGate;
+}): OneClickErasureOutcome {
+  if (params.finalErasureOutcome === 'MANUAL_REVIEW_REQUIRED') {
+    return 'MANUAL_REVIEW_REQUIRED';
+  }
+  const hasUnexpectedBucket =
+    (params.erasureReport?.storageBuckets?.unexpectedBuckets?.length ?? 0) > 0 ||
+    params.erasureReport?.storageBuckets?.discoveryOk === false;
+  const hasStaleLease =
+    params.staleLeaseRejected === true || (params.rejectedReservationPaths?.length ?? 0) > 0;
+  const hasFailed = (params.failedStoragePaths?.length ?? 0) > 0;
+  const hasManualPaths = (params.manualReviewAssetPaths?.length ?? 0) > 0;
+  const hasConflicts = (params.concurrentReferenceConflicts?.length ?? 0) > 0;
+  const hasWarning = Boolean(
+    params.storageCleanupWarning && params.storageCleanupWarning.trim().length > 0
+  );
+  const recordingFailed =
+    params.storageCleanupRecordingFailed === true || Boolean(params.storageCleanupRecordingErrorCode);
+  const status = (params.storageCleanupStatus || '').trim().toLowerCase();
+  const isCleanSkipped =
+    status === 'skipped' &&
+    params.storageCleanupSkipped === true &&
+    !recordingFailed &&
+    !hasStaleLease &&
+    !hasFailed &&
+    !hasManualPaths &&
+    !hasConflicts &&
+    !hasWarning &&
+    !hasUnexpectedBucket &&
+    params.manualReviewRequired !== true;
+
+  if (
+    recordingFailed ||
+    hasStaleLease ||
+    hasFailed ||
+    hasManualPaths ||
+    hasConflicts ||
+    hasUnexpectedBucket ||
+    params.manualReviewRequired === true ||
+    status === 'manual_review_required' ||
+    status === 'partial_failed' ||
+    status === 'pending' ||
+    (status === 'skipped' && !isCleanSkipped) ||
+    params.finalVerification?.fullyErased === false
+  ) {
+    return 'MANUAL_REVIEW_REQUIRED';
+  }
+  if (params.finalErasureOutcome === 'COMPLETED' || !hasWarning) {
+    return 'COMPLETED';
+  }
+  return 'MANUAL_REVIEW_REQUIRED';
+}
+
+export async function completeOneClickDeleteFollowUp(params: {
+  websiteId: string;
+  initial: AdminWebsiteDeleteResult;
+  retryCleanup: (websiteId: string) => Promise<AdminStorageCleanupRetryResult & { statusCode?: number }>;
+  maxPasses?: number;
+  delayMs?: number;
+}): Promise<AdminWebsiteDeleteResult> {
+  let current: AdminWebsiteDeleteResult = { ...params.initial };
+  if (!current.success) {
+    return {
+      ...current,
+      finalErasureOutcome: 'MANUAL_REVIEW_REQUIRED',
+    };
+  }
+
+  const maxPasses = Math.max(0, Math.min(3, params.maxPasses ?? 2));
+  const baseDelayMs = Math.max(0, params.delayMs ?? 250);
+
+  for (let pass = 1; pass <= maxPasses; pass++) {
+    const status = (current.storageCleanupStatus || '').trim().toLowerCase();
+    const isTransientRetryable =
+      (status === 'partial_failed' || status === 'pending') &&
+      current.storageCleanupRecordingFailed !== true &&
+      current.staleLeaseRejected !== true &&
+      current.manualReviewRequired !== true;
+
+    if (!isTransientRetryable) {
+      break;
+    }
+
+    if (baseDelayMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, baseDelayMs * pass));
+    }
+
+    const prevDeleted = Number(current.deletedStorageObjects || 0);
+    const prevFailedCount = current.failedStoragePaths?.length ?? 0;
+
+    const retryRes = await params.retryCleanup(params.websiteId);
+    if (!retryRes.success || retryRes.statusCode === 429 || retryRes.code === 'RATE_LIMITED') {
+      break;
+    }
+
+    const addedDeleted = Number(retryRes.deletedStorageObjects || 0);
+    const nextDeleted = prevDeleted + (Number.isFinite(addedDeleted) && addedDeleted > 0 ? addedDeleted : 0);
+    const nextStatus = retryRes.cleanupStatus || current.storageCleanupStatus;
+    const nextFailed = Array.isArray(retryRes.failedStoragePaths)
+      ? retryRes.failedStoragePaths
+      : current.failedStoragePaths;
+    const nextManualPaths = Array.isArray(retryRes.manualReviewAssetPaths)
+      ? retryRes.manualReviewAssetPaths
+      : current.manualReviewAssetPaths;
+
+    current = {
+      ...current,
+      deletedStorageObjects: nextDeleted,
+      storageCleanupStatus: nextStatus,
+      manualReviewRequired:
+        retryRes.manualReviewRequired !== undefined
+          ? retryRes.manualReviewRequired
+          : current.manualReviewRequired,
+      manualReviewAssetPaths: nextManualPaths,
+      preservedReferencedAssetPaths:
+        retryRes.preservedReferencedAssetPaths ?? current.preservedReferencedAssetPaths,
+      failedStoragePaths: nextFailed,
+      concurrentReferenceConflicts:
+        retryRes.concurrentReferenceConflicts ?? current.concurrentReferenceConflicts,
+      storageCleanupWarning:
+        nextStatus === 'completed' && !retryRes.manualReviewRequired && !retryRes.storageCleanupWarning
+          ? undefined
+          : retryRes.storageCleanupWarning ?? current.storageCleanupWarning,
+      storageCleanupRecordingFailed:
+        retryRes.storageCleanupRecordingFailed ?? current.storageCleanupRecordingFailed,
+      storageCleanupRecordingErrorCode:
+        retryRes.storageCleanupRecordingErrorCode ?? current.storageCleanupRecordingErrorCode,
+      staleLeaseRejected: retryRes.staleLeaseRejected ?? current.staleLeaseRejected,
+      rejectedReservationPaths:
+        retryRes.rejectedReservationPaths ?? current.rejectedReservationPaths,
+      erasureReport: retryRes.erasureReport ?? current.erasureReport,
+      finalVerification: retryRes.finalVerification ?? current.finalVerification,
+      finalErasureOutcome: retryRes.finalErasureOutcome ?? current.finalErasureOutcome,
+    };
+
+    const nextFailedCount = nextFailed?.length ?? 0;
+    const madeProgress =
+      nextStatus !== status || addedDeleted > 0 || nextFailedCount < prevFailedCount;
+    if (
+      nextStatus === 'completed' ||
+      nextStatus === 'manual_review_required' ||
+      current.manualReviewRequired === true ||
+      current.storageCleanupRecordingFailed === true ||
+      !madeProgress
+    ) {
+      break;
+    }
+  }
+
+  return {
+    ...current,
+    finalErasureOutcome: resolveFinalErasureOutcome(current),
+  };
 }
 
 export function extractRecordingFailureFields(body?: {
@@ -161,6 +334,7 @@ export function mapAdminWebsiteActionApiBody(
       : undefined,
     erasureReport: body?.erasureReport,
     finalVerification: body?.finalVerification ?? body?.erasureReport?.finalVerification,
+    finalErasureOutcome: body?.finalErasureOutcome,
     schemaAudit: body?.schemaAudit,
     storageBuckets: body?.storageBuckets,
     job: body?.job,
@@ -318,6 +492,23 @@ export function buildWebsiteDeleteWorkflowFeedback(params: {
       ? ` ${res.storageCleanupWarning}`
       : '';
 
+  const finalOutcome = resolveFinalErasureOutcome({
+    finalErasureOutcome: res.finalErasureOutcome,
+    storageCleanupStatus: res.storageCleanupStatus,
+    storageCleanupSkipped: res.storageCleanupSkipped,
+    manualReviewRequired: res.manualReviewRequired,
+    manualReviewAssetPaths: res.manualReviewAssetPaths,
+    failedStoragePaths: res.failedStoragePaths,
+    concurrentReferenceConflicts: res.concurrentReferenceConflicts,
+    storageCleanupRecordingFailed: res.storageCleanupRecordingFailed,
+    storageCleanupRecordingErrorCode: res.storageCleanupRecordingErrorCode,
+    staleLeaseRejected: res.staleLeaseRejected,
+    rejectedReservationPaths: res.rejectedReservationPaths,
+    storageCleanupWarning: res.storageCleanupWarning,
+    erasureReport: res.erasureReport,
+    finalVerification: res.finalVerification,
+  });
+
   if (recordingFailed) {
     const codeTag = recordingErrorCode ? ` (${recordingErrorCode})` : '';
     const detail = isMissingCleanupJob
@@ -327,6 +518,7 @@ export function buildWebsiteDeleteWorkflowFeedback(params: {
     return {
       websiteId,
       tone: 'warning',
+      finalOutcome: 'MANUAL_REVIEW_REQUIRED',
       title: isMissingCleanupJob
         ? `Cleanup Executed — Result Not Recorded (Manual Inspection Required) (${fullDomainUrl})`
         : `Cleanup Executed — Result Not Recorded (${fullDomainUrl})`,
@@ -342,6 +534,7 @@ export function buildWebsiteDeleteWorkflowFeedback(params: {
   return {
     websiteId,
     tone: hasUnresolvedWarning ? 'warning' : 'success',
+    finalOutcome,
     title: needsStorageRetry
       ? `Website Deleted — Storage Cleanup Needs Retry (${fullDomainUrl})`
       : needsManualReview
@@ -401,10 +594,29 @@ export function buildStorageCleanupRetryWorkflowFeedback(params: {
       ? `${res.message} (${res.storageCleanupWarning})`
       : res.message;
 
+  const finalOutcome = !res.success
+    ? 'MANUAL_REVIEW_REQUIRED'
+    : resolveFinalErasureOutcome({
+        finalErasureOutcome: res.finalErasureOutcome,
+        storageCleanupStatus: res.cleanupStatus,
+        manualReviewRequired: res.manualReviewRequired,
+        manualReviewAssetPaths: res.manualReviewAssetPaths,
+        failedStoragePaths: res.failedStoragePaths,
+        concurrentReferenceConflicts: res.concurrentReferenceConflicts,
+        storageCleanupRecordingFailed: res.storageCleanupRecordingFailed,
+        storageCleanupRecordingErrorCode: res.storageCleanupRecordingErrorCode,
+        staleLeaseRejected: res.staleLeaseRejected,
+        rejectedReservationPaths: res.rejectedReservationPaths,
+        storageCleanupWarning: res.storageCleanupWarning,
+        erasureReport: res.erasureReport,
+        finalVerification: res.finalVerification,
+      });
+
   if (recordingFailed) {
     return {
       websiteId,
       tone: res.success ? 'warning' : 'error',
+      finalOutcome: 'MANUAL_REVIEW_REQUIRED',
       title: isMissingCleanupJob
         ? `Cleanup Executed — Result Not Recorded (Manual Inspection Required)${suffix}`
         : `Cleanup Executed — Result Not Recorded${suffix}`,
@@ -422,6 +634,7 @@ export function buildStorageCleanupRetryWorkflowFeedback(params: {
   return {
     websiteId,
     tone: !res.success ? 'error' : hasUnresolvedWarning ? 'warning' : 'success',
+    finalOutcome,
     title: !res.success
       ? `Storage Cleanup Retry Failed${suffix}`
       : stillNeedsRetry
