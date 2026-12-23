@@ -375,7 +375,11 @@ function collectAllPages(): PrerenderPageEntry[] {
       const canonicalUrl = `${SITE_ORIGIN}${locPath}`;
       const homeUrl = `${SITE_ORIGIN}${localizedPath('/', lang)}`;
       const mainHtml = [
-        `<article><h1>${escapeHtml(content.h1)}</h1><p>${escapeHtml(content.subtitle)}</p>`,
+        `<article><p>${escapeHtml(content.eyebrow)}</p>`,
+        `<h1>${escapeHtml(content.h1)}</h1><p>${escapeHtml(content.subtitle)}</p>`,
+        `<aside role="note"><strong>${escapeHtml(content.reviewNoticeTitle)}</strong><p>${escapeHtml(content.reviewNoticeBody)}</p><ul>${content.reviewItems
+          .map((item) => `<li>${escapeHtml(item)}</li>`)
+          .join('')}</ul></aside>`,
         ...content.sections.map(
           (s) =>
             `<section><h2>${escapeHtml(s.heading)}</h2>${s.paragraphs

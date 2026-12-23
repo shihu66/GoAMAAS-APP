@@ -93,10 +93,16 @@ test('Public assets contain no internal SQL/CSV/aistudio artifacts and include r
   assert.equal(fs.existsSync(path.resolve('public/og-banner.png')), true);
   const robots = fs.readFileSync(path.resolve('public/robots.txt'), 'utf8');
   assert.match(robots, /Sitemap:\s*https:\/\/www\.amaas\.xyz\/sitemap\.xml/);
-  assert.match(robots, /Disallow:\s*\/dashboard\b/);
   assert.match(robots, /Disallow:\s*\/admin\b/);
   assert.match(robots, /Disallow:\s*\/api\//);
   assert.match(robots, /Disallow:\s*\/assets\/aistudio\//);
+  // Ensure robots.txt does NOT block routes that rely on X-Robots-Tag: noindex or 301 redirects
+  assert.doesNotMatch(robots, /^Disallow:\s*\/dashboard/m);
+  assert.doesNotMatch(robots, /^Disallow:\s*\/onboarding/m);
+  assert.doesNotMatch(robots, /^Disallow:\s*\/auth\//m);
+  assert.doesNotMatch(robots, /^Disallow:\s*\/login/m);
+  assert.doesNotMatch(robots, /^Disallow:\s*\/register/m);
+  assert.doesNotMatch(robots, /^Disallow:\s*\/sites?\//m);
 
   function walk(dir: string) {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
