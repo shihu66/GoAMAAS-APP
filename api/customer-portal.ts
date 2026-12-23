@@ -126,11 +126,14 @@ async function consumePortalRateBucket(
   const upstashUrl = String(process.env.UPSTASH_REDIS_REST_URL || '').trim().replace(/\/+$/, '');
   const upstashToken = String(process.env.UPSTASH_REDIS_REST_TOKEN || '').trim();
   if (upstashUrl.startsWith('https://') && upstashToken) {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 3000) : null;
     try {
       const resp = await fetch(`${upstashUrl}/pipeline`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${upstashToken}`, 'Content-Type': 'application/json' },
         body: JSON.stringify([['INCR', bucketKey], ['EXPIRE', bucketKey, String(windowSec), 'NX'], ['TTL', bucketKey]]),
+        signal: controller?.signal,
       });
       if (resp.ok) {
         const resArr = (await resp.json()) as Array<{ result?: number }>;
@@ -138,7 +141,9 @@ async function consumePortalRateBucket(
         const ttl = Math.max(1, Number(resArr?.[2]?.result || windowSec));
         if (count > 0) return { allowed: count <= maxReq, retryAfterSec: ttl };
       }
-    } catch {}
+    } catch {} finally {
+      if (timer) clearTimeout(timer);
+    }
   }
 
   const now = Date.now();

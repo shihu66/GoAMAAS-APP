@@ -75,6 +75,10 @@ function isAllowedStorefrontOrigin(originRaw: string): boolean {
 
 const INQUIRY_RATE_BUCKETS = new Map<string, { count: number; resetAt: number }>();
 
+export function resetPublicInquiryRateLimitsForTests(): void {
+  INQUIRY_RATE_BUCKETS.clear();
+}
+
 function getClientIp(req: IncomingMessage): string {
   const rawVercel = String(req.headers['x-vercel-forwarded-for'] || '').split(',')[0].trim();
   if (rawVercel) return rawVercel.slice(0, 64);
@@ -94,11 +98,14 @@ async function checkInquiryRateLimit(ip: string): Promise<{ allowed: boolean; re
   const upstashUrl = String(process.env.UPSTASH_REDIS_REST_URL || '').trim().replace(/\/+$/, '');
   const upstashToken = String(process.env.UPSTASH_REDIS_REST_TOKEN || '').trim();
   if (upstashUrl.startsWith('https://') && upstashToken) {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 3000) : null;
     try {
       const resp = await fetch(`${upstashUrl}/pipeline`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${upstashToken}`, 'Content-Type': 'application/json' },
         body: JSON.stringify([['INCR', bucketKey], ['EXPIRE', bucketKey, String(windowSec), 'NX'], ['TTL', bucketKey]]),
+        signal: controller?.signal,
       });
       if (resp.ok) {
         const resArr = (await resp.json()) as Array<{ result?: number }>;
@@ -106,7 +113,9 @@ async function checkInquiryRateLimit(ip: string): Promise<{ allowed: boolean; re
         const ttl = Math.max(1, Number(resArr?.[2]?.result || windowSec));
         if (count > 0) return { allowed: count <= maxReq, retryAfterSec: ttl };
       }
-    } catch {}
+    } catch {} finally {
+      if (timer) clearTimeout(timer);
+    }
   }
 
   const now = Date.now();
@@ -252,7 +261,12 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
   const rl = await checkInquiryRateLimit(getClientIp(req));
   if (!rl.allowed) {
     res.setHeader('Retry-After', String(rl.retryAfterSec));
-    sendJson(res, 429, { ok: false, code: 'RATE_LIMITED', error: 'Too many inquiries sent. Please wait before trying again.' });
+    sendJson(res, 429, {
+      ok: false,
+      code: 'RATE_LIMITED',
+      retryAfterSec: rl.retryAfterSec,
+      error: `Too many inquiries sent. Please wait ${rl.retryAfterSec}s before trying again.`,
+    });
     return;
   }
 

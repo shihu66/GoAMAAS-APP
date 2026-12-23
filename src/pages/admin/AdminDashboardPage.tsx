@@ -32,6 +32,7 @@ import { EmptyState } from '../../components/ui/EmptyState';
 import { WebsitePreviewRenderer } from '../../components/website/WebsitePreviewRenderer';
 import { PaymentReceiptModal } from '../../components/payment/PaymentReceiptModal';
 import { sanitizePhoneHref } from '../../lib/security';
+import { getCooldownRemainingSec } from '../../lib/requestCoordinator';
 import {
   buildStorageCleanupRetryWorkflowFeedback,
   buildWebsiteDeleteWorkflowFeedback,
@@ -331,30 +332,52 @@ export const AdminDashboardPage: React.FC = () => {
     };
   };
 
-  // Immediate sync on Admin Console mount and section transitions + 30s background sync
+  const lastAdminSectionSyncRef = useRef<{ section: AdminSection; at: number }>({
+    section: activeSection,
+    at: 0,
+  });
+
+  // Synchronize Admin Console section data (throttled across rapid route switches) & 30s background sync
   useEffect(() => {
     if (!isOnline) return;
     if (
       activeSection === 'overview' ||
       activeSection === 'payments' ||
-      activeSection === 'websites' ||
-      activeSection === 'erasure'
+      activeSection === 'websites'
     ) {
+      const now = Date.now();
+      const prev = lastAdminSectionSyncRef.current;
+      if (prev.section === activeSection && now - prev.at < 8000) {
+        return;
+      }
+      lastAdminSectionSyncRef.current = { section: activeSection, at: now };
       void refreshPaymentRequests({ asAdmin: true });
       void refreshSubscribedWebsites();
-      if (activeSection === 'websites' || activeSection === 'erasure') {
+      if (activeSection === 'websites') {
         void refreshPendingStorageCleanups();
       }
     }
-  }, [isOnline, activeSection, verifiedAdmin.id, refreshPaymentRequests, refreshSubscribedWebsites, refreshPendingStorageCleanups]);
+  }, [
+    isOnline,
+    activeSection,
+    verifiedAdmin.id,
+    refreshPaymentRequests,
+    refreshSubscribedWebsites,
+    refreshPendingStorageCleanups,
+  ]);
 
   useEffect(() => {
     if (!isOnline || (activeSection !== 'overview' && activeSection !== 'payments')) return;
     const timer = window.setInterval(() => {
-      if (document.visibilityState === 'visible') {
-        void refreshPaymentRequests({ asAdmin: true });
-        void refreshSubscribedWebsites();
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      if (
+        getCooldownRemainingSec('supabase:rest:payment_requests') > 0 ||
+        getCooldownRemainingSec('supabase:rest:subscribed_websites') > 0
+      ) {
+        return;
       }
+      void refreshPaymentRequests({ asAdmin: true });
+      void refreshSubscribedWebsites();
     }, 30000);
     return () => window.clearInterval(timer);
   }, [isOnline, activeSection, refreshPaymentRequests, refreshSubscribedWebsites]);

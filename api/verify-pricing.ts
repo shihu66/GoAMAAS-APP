@@ -284,6 +284,10 @@ function isAllowedPricingOrigin(originRaw: string): boolean {
 
 const PRICING_RATE_BUCKETS = new Map<string, { count: number; resetAt: number }>();
 
+export function resetPricingRateLimitsForTests(): void {
+  PRICING_RATE_BUCKETS.clear();
+}
+
 function getPricingClientIp(req: IncomingMessage): string {
   const rawVercel = String(req.headers['x-vercel-forwarded-for'] || '').split(',')[0].trim();
   if (rawVercel) return rawVercel.slice(0, 64);
@@ -296,18 +300,25 @@ function getPricingClientIp(req: IncomingMessage): string {
   return String(req.socket?.remoteAddress || 'unknown').slice(0, 64);
 }
 
-async function checkPricingRateLimit(ip: string): Promise<{ allowed: boolean; retryAfterSec: number }> {
-  const bucketKey = `rl:verify-pricing:${ip}`;
-  const maxReq = 40;
+async function checkPricingRateLimit(
+  ip: string,
+  method: string
+): Promise<{ allowed: boolean; retryAfterSec: number }> {
+  const op = method.toUpperCase() === 'GET' ? 'get' : 'post';
+  const bucketKey = `rl:verify-pricing:${op}:${ip}`;
+  const maxReq = op === 'get' ? 45 : 30;
   const windowSec = 60;
   const upstashUrl = String(process.env.UPSTASH_REDIS_REST_URL || '').trim().replace(/\/+$/, '');
   const upstashToken = String(process.env.UPSTASH_REDIS_REST_TOKEN || '').trim();
   if (upstashUrl.startsWith('https://') && upstashToken) {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 3000) : null;
     try {
       const resp = await fetch(`${upstashUrl}/pipeline`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${upstashToken}`, 'Content-Type': 'application/json' },
         body: JSON.stringify([['INCR', bucketKey], ['EXPIRE', bucketKey, String(windowSec), 'NX'], ['TTL', bucketKey]]),
+        signal: controller?.signal,
       });
       if (resp.ok) {
         const resArr = (await resp.json()) as Array<{ result?: number }>;
@@ -315,7 +326,9 @@ async function checkPricingRateLimit(ip: string): Promise<{ allowed: boolean; re
         const ttl = Math.max(1, Number(resArr?.[2]?.result || windowSec));
         if (count > 0) return { allowed: count <= maxReq, retryAfterSec: ttl };
       }
-    } catch {}
+    } catch {} finally {
+      if (timer) clearTimeout(timer);
+    }
   }
 
   const now = Date.now();
@@ -457,10 +470,15 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
     return;
   }
 
-  const rl = await checkPricingRateLimit(getPricingClientIp(req));
+  const rl = await checkPricingRateLimit(getPricingClientIp(req), req.method || 'GET');
   if (!rl.allowed) {
     res.setHeader('Retry-After', String(rl.retryAfterSec));
-    sendJson(res, 429, { ok: false, code: 'RATE_LIMITED', error: 'Too many pricing verification requests. Please wait a moment.' });
+    sendJson(res, 429, {
+      ok: false,
+      code: 'RATE_LIMITED',
+      retryAfterSec: rl.retryAfterSec,
+      error: `Too many pricing verification requests. Please wait ${rl.retryAfterSec}s.`,
+    });
     return;
   }
 

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -31,8 +31,14 @@ import {
   buildErasureComplianceBreakdown,
   type WebsiteErasureReport,
 } from '../../lib/websiteErasure';
+import {
+  formatRateLimitWaitMessage,
+  getCooldownRemainingSec,
+} from '../../lib/requestCoordinator';
 import { Modal } from '../ui/Modal';
 import { EmptyState } from '../ui/EmptyState';
+
+const DIAG_LOCAL_CACHE_TTL_MS = 15_000;
 
 type ErasureFilterTab = 'all' | 'manual_review' | 'failed' | 'in_progress' | 'completed';
 
@@ -163,13 +169,78 @@ export const WebsiteErasureCenter: React.FC<{ isOnline: boolean }> = ({ isOnline
   } | null>(null);
   const [showInventoryDrawer, setShowInventoryDrawer] = useState(false);
 
+  const actionsRef = useRef({
+    fetchAllWebsiteErasureJobs,
+    fetchWebsiteErasureDiagnostics,
+    reverifyWebsiteErasureJob,
+    retryWebsiteStorageCleanup,
+  });
+  useEffect(() => {
+    actionsRef.current = {
+      fetchAllWebsiteErasureJobs,
+      fetchWebsiteErasureDiagnostics,
+      reverifyWebsiteErasureJob,
+      retryWebsiteStorageCleanup,
+    };
+  }, [
+    fetchAllWebsiteErasureJobs,
+    fetchWebsiteErasureDiagnostics,
+    reverifyWebsiteErasureJob,
+    retryWebsiteStorageCleanup,
+  ]);
+
+  const jobsSeqRef = useRef(0);
+  const diagSeqRef = useRef(0);
+  const reverifyInFlightRef = useRef(false);
+  const retryInFlightRef = useRef<string | null>(null);
+  const diagCacheRef = useRef<
+    Map<string, { data: ErasureJobDiagnosticsResult; fetchedAt: number }>
+  >(new Map());
+
+  const [rateLimitCooldownSec, setRateLimitCooldownSec] = useState(0);
+  const [rateLimitMessage, setRateLimitMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (rateLimitCooldownSec <= 0) return;
+    const timer = window.setInterval(() => {
+      setRateLimitCooldownSec((prev) => {
+        if (prev <= 1) {
+          setRateLimitMessage(null);
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [rateLimitCooldownSec]);
+
+  const recordRateLimitFeedback = useCallback(
+    (retryAfterSec?: number, fallbackMsg?: string, bucket?: string) => {
+      const cooldownFromStore = bucket ? getCooldownRemainingSec(bucket) : 0;
+      const waitSec = Math.max(retryAfterSec || 0, cooldownFromStore, 5);
+      setRateLimitCooldownSec(waitSec);
+      setRateLimitMessage(fallbackMsg || formatRateLimitWaitMessage(waitSec));
+    },
+    []
+  );
+
   const loadJobs = useCallback(
-    async (filterToLoad: ErasureFilterTab = statusFilter) => {
+    async (
+      filterToLoad: ErasureFilterTab = statusFilter,
+      options?: { forceRefresh?: boolean }
+    ) => {
+      const seq = ++jobsSeqRef.current;
       setIsLoadingJobs(true);
       setLoadError(null);
-      const res = await fetchAllWebsiteErasureJobs(filterToLoad, 150);
+      const res = await actionsRef.current.fetchAllWebsiteErasureJobs(filterToLoad, 150, {
+        forceRefresh: options?.forceRefresh,
+      });
+      if (seq !== jobsSeqRef.current) return;
       if (res.error) {
         setLoadError(res.error);
+        if (res.statusCode === 429 || getCooldownRemainingSec('api:admin-action:read') > 0) {
+          recordRateLimitFeedback(res.retryAfterSec, res.error, 'api:admin-action:read');
+        }
       } else {
         setJobs(res.jobs);
         setSchemaAudit(res.schemaAudit);
@@ -179,45 +250,95 @@ export const WebsiteErasureCenter: React.FC<{ isOnline: boolean }> = ({ isOnline
       }
       setIsLoadingJobs(false);
     },
-    [fetchAllWebsiteErasureJobs, statusFilter]
+    [recordRateLimitFeedback, statusFilter]
   );
 
   useEffect(() => {
+    if (!isOnline) return;
     void loadJobs(statusFilter);
-  }, [statusFilter, loadJobs]);
+  }, [statusFilter, isOnline, loadJobs]);
 
-  const openJobDiagnostics = async (websiteId: string) => {
+  const openJobDiagnostics = async (
+    websiteId: string,
+    options?: { forceRefresh?: boolean }
+  ) => {
     setSelectedWebsiteId(websiteId);
     setSelectedObjectPaths([]);
     setReverifyReason('');
     setLastReverifyResult(null);
+
+    if (!options?.forceRefresh) {
+      const cached = diagCacheRef.current.get(websiteId);
+      if (cached && Date.now() - cached.fetchedAt < DIAG_LOCAL_CACHE_TTL_MS) {
+        setDiagnostics(cached.data);
+        setIsLoadingDiag(false);
+        return;
+      }
+    }
+
+    const seq = ++diagSeqRef.current;
     setIsLoadingDiag(true);
-    const res = await fetchWebsiteErasureDiagnostics(websiteId);
+    const res = await actionsRef.current.fetchWebsiteErasureDiagnostics(websiteId, {
+      forceRefresh: options?.forceRefresh,
+    });
+    if (seq !== diagSeqRef.current) return;
     setDiagnostics(res);
     setIsLoadingDiag(false);
+
+    if (res.success) {
+      diagCacheRef.current.set(websiteId, { data: res, fetchedAt: Date.now() });
+    } else if (
+      res.statusCode === 429 ||
+      getCooldownRemainingSec('api:admin-action:diagnostics') > 0
+    ) {
+      recordRateLimitFeedback(
+        res.retryAfterSec,
+        res.message,
+        'api:admin-action:diagnostics'
+      );
+    }
   };
 
   const handleRetryCleanup = async (websiteId: string) => {
-    if (!isOnline || isRetryingWebsiteId) return;
+    if (!isOnline || retryInFlightRef.current || rateLimitCooldownSec > 0) return;
+    retryInFlightRef.current = websiteId;
     setIsRetryingWebsiteId(websiteId);
     try {
-      await retryWebsiteStorageCleanup(websiteId);
-      await loadJobs(statusFilter);
+      const res = await actionsRef.current.retryWebsiteStorageCleanup(websiteId);
+      if (res.statusCode === 429 || getCooldownRemainingSec('api:admin-action:reverify') > 0) {
+        recordRateLimitFeedback(res.retryAfterSec, res.message, 'api:admin-action:reverify');
+        return;
+      }
+      diagCacheRef.current.delete(websiteId);
+      await loadJobs(statusFilter, { forceRefresh: true });
       if (selectedWebsiteId === websiteId) {
-        const refreshed = await fetchWebsiteErasureDiagnostics(websiteId);
-        setDiagnostics(refreshed);
+        const seq = ++diagSeqRef.current;
+        const refreshed = await actionsRef.current.fetchWebsiteErasureDiagnostics(websiteId, {
+          forceRefresh: true,
+        });
+        if (seq === diagSeqRef.current) {
+          setDiagnostics(refreshed);
+          if (refreshed.success) {
+            diagCacheRef.current.set(websiteId, { data: refreshed, fetchedAt: Date.now() });
+          }
+        }
       }
     } finally {
+      retryInFlightRef.current = null;
       setIsRetryingWebsiteId(null);
     }
   };
 
   const handleRequestFreshVerification = async () => {
-    if (!selectedWebsiteId || !isOnline || isReverifying) return;
+    if (!selectedWebsiteId || !isOnline || reverifyInFlightRef.current || rateLimitCooldownSec > 0) {
+      return;
+    }
+    const targetWebsiteId = selectedWebsiteId;
+    reverifyInFlightRef.current = true;
     setIsReverifying(true);
     try {
       const targetPaths = selectedObjectPaths.length > 0 ? selectedObjectPaths : undefined;
-      const res = await reverifyWebsiteErasureJob(selectedWebsiteId, {
+      const res = await actionsRef.current.reverifyWebsiteErasureJob(targetWebsiteId, {
         objectPaths: targetPaths,
         reason: reverifyReason.trim() || undefined,
         autoRetryCleanup: true,
@@ -227,11 +348,29 @@ export const WebsiteErasureCenter: React.FC<{ isOnline: boolean }> = ({ isOnline
         stillBlocked: res.stillBlocked || [],
         message: res.message,
       });
+      if (res.statusCode === 429 || getCooldownRemainingSec('api:admin-action:reverify') > 0) {
+        recordRateLimitFeedback(res.retryAfterSec, res.message, 'api:admin-action:reverify');
+        return;
+      }
       setSelectedObjectPaths([]);
-      const refreshedDiag = await fetchWebsiteErasureDiagnostics(selectedWebsiteId);
-      setDiagnostics(refreshedDiag);
-      await loadJobs(statusFilter);
+      diagCacheRef.current.delete(targetWebsiteId);
+      const seq = ++diagSeqRef.current;
+      const refreshedDiag = await actionsRef.current.fetchWebsiteErasureDiagnostics(
+        targetWebsiteId,
+        { forceRefresh: true }
+      );
+      if (seq === diagSeqRef.current) {
+        setDiagnostics(refreshedDiag);
+        if (refreshedDiag.success) {
+          diagCacheRef.current.set(targetWebsiteId, {
+            data: refreshedDiag,
+            fetchedAt: Date.now(),
+          });
+        }
+      }
+      await loadJobs(statusFilter, { forceRefresh: true });
     } finally {
+      reverifyInFlightRef.current = false;
       setIsReverifying(false);
     }
   };
@@ -325,8 +464,11 @@ export const WebsiteErasureCenter: React.FC<{ isOnline: boolean }> = ({ isOnline
 
           <button
             type="button"
-            disabled={!isOnline || isLoadingJobs}
-            onClick={() => void loadJobs(statusFilter)}
+            disabled={!isOnline || isLoadingJobs || rateLimitCooldownSec > 0}
+            onClick={() => {
+              diagCacheRef.current.clear();
+              void loadJobs(statusFilter, { forceRefresh: true });
+            }}
             className="min-h-[40px] px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
           >
             {isLoadingJobs ? (
@@ -334,7 +476,9 @@ export const WebsiteErasureCenter: React.FC<{ isOnline: boolean }> = ({ isOnline
             ) : (
               <RefreshCw className="w-3.5 h-3.5" />
             )}
-            <span>Refresh Jobs</span>
+            <span>
+              {rateLimitCooldownSec > 0 ? `Cooldown (${rateLimitCooldownSec}s)` : 'Refresh Jobs'}
+            </span>
           </button>
         </div>
       </div>
@@ -472,6 +616,24 @@ export const WebsiteErasureCenter: React.FC<{ isOnline: boolean }> = ({ isOnline
         </div>
       </div>
 
+      {/* Rate Limit Cooldown Notice */}
+      {rateLimitCooldownSec > 0 && (
+        <div
+          role="status"
+          className="p-4 rounded-2xl border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-xs text-amber-900 dark:text-amber-200 flex items-center justify-between gap-3"
+        >
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>
+              {rateLimitMessage || formatRateLimitWaitMessage(rateLimitCooldownSec)}
+            </span>
+          </div>
+          <span className="font-mono font-bold tabular-nums shrink-0">
+            {rateLimitCooldownSec}s
+          </span>
+        </div>
+      )}
+
       {/* Load Error State */}
       {loadError && (
         <div
@@ -484,10 +646,11 @@ export const WebsiteErasureCenter: React.FC<{ isOnline: boolean }> = ({ isOnline
           </div>
           <button
             type="button"
-            onClick={() => void loadJobs(statusFilter)}
-            className="px-3 py-1.5 rounded-lg bg-rose-600 text-white font-semibold cursor-pointer whitespace-nowrap shrink-0"
+            disabled={!isOnline || isLoadingJobs || rateLimitCooldownSec > 0}
+            onClick={() => void loadJobs(statusFilter, { forceRefresh: true })}
+            className="px-3 py-1.5 rounded-lg bg-rose-600 disabled:opacity-50 text-white font-semibold cursor-pointer whitespace-nowrap shrink-0"
           >
-            Retry
+            {rateLimitCooldownSec > 0 ? `Retry in ${rateLimitCooldownSec}s` : 'Retry'}
           </button>
         </div>
       )}
@@ -609,16 +772,18 @@ export const WebsiteErasureCenter: React.FC<{ isOnline: boolean }> = ({ isOnline
                             {canRetryDirectly && (
                               <button
                                 type="button"
-                                disabled={!isOnline || isRetrying}
+                                disabled={!isOnline || Boolean(isRetryingWebsiteId) || rateLimitCooldownSec > 0}
                                 onClick={() => void handleRetryCleanup(job.websiteId)}
-                                className="px-2.5 py-1.5 rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-200 font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                                className="px-2.5 py-1.5 rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 disabled:opacity-50 text-amber-800 dark:text-amber-200 font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
                               >
                                 {isRetrying ? (
                                   <Loader2 className="w-3 h-3 animate-spin" />
                                 ) : (
                                   <RefreshCw className="w-3 h-3" />
                                 )}
-                                <span>Retry</span>
+                                <span>
+                                  {rateLimitCooldownSec > 0 ? `Wait ${rateLimitCooldownSec}s` : 'Retry'}
+                                </span>
                               </button>
                             )}
                             <button
@@ -1076,7 +1241,7 @@ export const WebsiteErasureCenter: React.FC<{ isOnline: boolean }> = ({ isOnline
                   />
                   <button
                     type="button"
-                    disabled={!isOnline || isReverifying}
+                    disabled={!isOnline || isReverifying || rateLimitCooldownSec > 0}
                     onClick={() => void handleRequestFreshVerification()}
                     className="min-h-[40px] px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
                   >
@@ -1086,12 +1251,19 @@ export const WebsiteErasureCenter: React.FC<{ isOnline: boolean }> = ({ isOnline
                       <RefreshCw className="w-3.5 h-3.5" />
                     )}
                     <span>
-                      {selectedObjectPaths.length > 0
+                      {rateLimitCooldownSec > 0
+                        ? `Rate Limited (${rateLimitCooldownSec}s)`
+                        : selectedObjectPaths.length > 0
                         ? `Verify & Clean Selected (${selectedObjectPaths.length})`
                         : 'Request Fresh Verification & Retry Cleanup'}
                     </span>
                   </button>
                 </div>
+                {rateLimitCooldownSec > 0 && (
+                  <p className="text-[11px] font-medium text-amber-800 dark:text-amber-300">
+                    {rateLimitMessage || formatRateLimitWaitMessage(rateLimitCooldownSec)}
+                  </p>
+                )}
               </div>
             )}
 

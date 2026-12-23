@@ -123,12 +123,41 @@ function getClientIp(req: IncomingMessage): string {
   return String(req.socket?.remoteAddress || 'unknown').slice(0, 64);
 }
 
-async function checkAdminActionRateLimit(
-  ip: string
+export function resetAdminActionRateLimitsForTests(): void {
+  ADMIN_ACTION_RATE_BUCKETS.clear();
+}
+
+export function resolveAdminActionRateScope(action: string): {
+  bucket: 'read' | 'diagnostics' | 'reverify' | 'payment' | 'lifecycle';
+  maxReq: number;
+} {
+  switch (action) {
+    case 'list_erasure_jobs':
+    case 'list_storage_cleanups':
+      return { bucket: 'read', maxReq: 90 };
+    case 'get_erasure_diagnostics':
+      return { bucket: 'diagnostics', maxReq: 60 };
+    case 'reverify_erasure_job':
+    case 'retry_storage_cleanup':
+      return { bucket: 'reverify', maxReq: 25 };
+    case 'approve_payment':
+    case 'reject_payment':
+    case 'update_payment_gateway_config':
+      return { bucket: 'payment', maxReq: 45 };
+    case 'suspend':
+    case 'reactivate':
+    case 'renew':
+    case 'delete':
+    default:
+      return { bucket: 'lifecycle', maxReq: 25 };
+  }
+}
+
+async function consumeAdminActionRateBucket(
+  bucketKey: string,
+  maxReq: number,
+  windowSec = 60
 ): Promise<{ allowed: boolean; retryAfterSec: number }> {
-  const bucketKey = `rl:admin-website-action:${ip}`;
-  const maxReq = 30;
-  const windowSec = 60;
   const upstashUrl = String(process.env.UPSTASH_REDIS_REST_URL || '').trim().replace(/\/+$/, '');
   const upstashToken = String(process.env.UPSTASH_REDIS_REST_TOKEN || '').trim();
 
@@ -866,63 +895,80 @@ export interface StorageBucketDiscoveryResult {
   discoveryWarning?: string;
 }
 
+const INFLIGHT_BUCKET_DISCOVERY = new Map<string, Promise<StorageBucketDiscoveryResult>>();
+
 export async function discoverStorageBuckets(
   supabaseUrl: string,
   serviceHeaders: Record<string, string>
 ): Promise<StorageBucketDiscoveryResult> {
-  try {
-    const resp = await fetchWithTimeout(
-      `${supabaseUrl}/storage/v1/bucket`,
-      { method: 'GET', headers: serviceHeaders },
-      STORAGE_LIST_TIMEOUT_MS
-    );
-    if (!resp.ok) {
-      return {
-        scannedBuckets: [WEBSITE_ASSETS_BUCKET],
-        unexpectedBuckets: [],
-        discoveryOk: false,
-        discoveryWarning:
-          'Unable to verify complete Supabase Storage bucket list; only canonical website-assets bucket was processed. Manual verification of any additional buckets is recommended.',
-      };
-    }
-    const rawBuckets = (await resp.json().catch(() => null)) as
-      | Array<{ id?: unknown; name?: unknown }>
-      | null;
-    if (!Array.isArray(rawBuckets)) {
-      return {
-        scannedBuckets: [WEBSITE_ASSETS_BUCKET],
-        unexpectedBuckets: [],
-        discoveryOk: false,
-        discoveryWarning:
-          'Supabase Storage bucket list returned an unexpected format; only canonical website-assets bucket was processed.',
-      };
-    }
-    const unexpectedBuckets = Array.from(
-      new Set(
-        rawBuckets
-          .map((b) => String(b?.id || b?.name || '').trim())
-          .filter((name) => name.length > 0 && name.toLowerCase() !== WEBSITE_ASSETS_BUCKET)
-      )
-    ).sort();
-    return {
-      scannedBuckets: [WEBSITE_ASSETS_BUCKET],
-      unexpectedBuckets,
-      discoveryOk: true,
-      ...(unexpectedBuckets.length > 0
-        ? {
-            discoveryWarning: `Additional Storage bucket(s) detected (${unexpectedBuckets.join(', ')}) outside canonical website-assets. Objects in unexpected buckets were preserved untouched and flagged for manual review.`,
-          }
-        : {}),
-    };
-  } catch {
-    return {
-      scannedBuckets: [WEBSITE_ASSETS_BUCKET],
-      unexpectedBuckets: [],
-      discoveryOk: false,
-      discoveryWarning:
-        'Timed out or failed while listing Supabase Storage buckets; only canonical website-assets bucket was processed.',
-    };
+  const cleanUrl = String(supabaseUrl || '').trim().replace(/\/+$/, '');
+  const existing = INFLIGHT_BUCKET_DISCOVERY.get(cleanUrl);
+  if (existing) {
+    return existing;
   }
+
+  const runPromise = (async (): Promise<StorageBucketDiscoveryResult> => {
+    try {
+      const resp = await fetchWithTimeout(
+        `${cleanUrl}/storage/v1/bucket`,
+        { method: 'GET', headers: serviceHeaders },
+        STORAGE_LIST_TIMEOUT_MS
+      );
+      if (!resp.ok) {
+        return {
+          scannedBuckets: [WEBSITE_ASSETS_BUCKET],
+          unexpectedBuckets: [],
+          discoveryOk: false,
+          discoveryWarning:
+            'Unable to verify complete Supabase Storage bucket list; only canonical website-assets bucket was processed. Manual verification of any additional buckets is recommended.',
+        };
+      }
+      const rawBuckets = (await resp.json().catch(() => null)) as
+        | Array<{ id?: unknown; name?: unknown }>
+        | null;
+      if (!Array.isArray(rawBuckets)) {
+        return {
+          scannedBuckets: [WEBSITE_ASSETS_BUCKET],
+          unexpectedBuckets: [],
+          discoveryOk: false,
+          discoveryWarning:
+            'Supabase Storage bucket list returned an unexpected format; only canonical website-assets bucket was processed.',
+        };
+      }
+      const unexpectedBuckets = Array.from(
+        new Set(
+          rawBuckets
+            .map((b) => String(b?.id || b?.name || '').trim())
+            .filter((name) => name.length > 0 && name.toLowerCase() !== WEBSITE_ASSETS_BUCKET)
+        )
+      ).sort();
+      return {
+        scannedBuckets: [WEBSITE_ASSETS_BUCKET],
+        unexpectedBuckets,
+        discoveryOk: true,
+        ...(unexpectedBuckets.length > 0
+          ? {
+              discoveryWarning: `Additional Storage bucket(s) detected (${unexpectedBuckets.join(', ')}) outside canonical website-assets. Objects in unexpected buckets were preserved untouched and flagged for manual review.`,
+            }
+          : {}),
+      };
+    } catch {
+      return {
+        scannedBuckets: [WEBSITE_ASSETS_BUCKET],
+        unexpectedBuckets: [],
+        discoveryOk: false,
+        discoveryWarning:
+          'Timed out or failed while listing Supabase Storage buckets; only canonical website-assets bucket was processed.',
+      };
+    }
+  })().finally(() => {
+    if (INFLIGHT_BUCKET_DISCOVERY.get(cleanUrl) === runPromise) {
+      INFLIGHT_BUCKET_DISCOVERY.delete(cleanUrl);
+    }
+  });
+
+  INFLIGHT_BUCKET_DISCOVERY.set(cleanUrl, runPromise);
+  return runPromise;
 }
 
 export interface FinalErasureVerificationGateResult {
@@ -2806,14 +2852,37 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
     return;
   }
 
-  const rl = await checkAdminActionRateLimit(getClientIp(req));
-  if (!rl.allowed) {
-    res.setHeader('Retry-After', String(rl.retryAfterSec));
-    sendJson(res, 429, {
-      code: 'RATE_LIMITED',
-      error: 'Too many administrative requests. Please wait and try again.',
-    });
-    return;
+  const clientIp = getClientIp(req);
+  const preAuthHeader = String(req.headers.authorization || '').trim();
+  const hasBearerShape =
+    preAuthHeader.toLowerCase().startsWith('bearer ') && preAuthHeader.slice(7).trim().length >= 20;
+
+  if (!hasBearerShape) {
+    const unauthRl = await consumeAdminActionRateBucket(
+      `rl:admin-website-action:unauth:${clientIp}`,
+      25,
+      60
+    );
+    if (!unauthRl.allowed) {
+      res.setHeader('Retry-After', String(unauthRl.retryAfterSec));
+      sendJson(res, 429, {
+        code: 'RATE_LIMITED',
+        retryAfterSec: unauthRl.retryAfterSec,
+        error: `Too many unauthenticated requests. Please wait ${unauthRl.retryAfterSec}s and try again.`,
+      });
+      return;
+    }
+  } else {
+    const ipRl = await consumeAdminActionRateBucket(`rl:admin-website-action:ip:${clientIp}`, 180, 60);
+    if (!ipRl.allowed) {
+      res.setHeader('Retry-After', String(ipRl.retryAfterSec));
+      sendJson(res, 429, {
+        code: 'RATE_LIMITED',
+        retryAfterSec: ipRl.retryAfterSec,
+        error: `Too many administrative requests from this network. Please wait ${ipRl.retryAfterSec}s and try again.`,
+      });
+      return;
+    }
   }
 
   const envRes = resolveSupabaseServerEnv();
@@ -3063,6 +3132,22 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
       Authorization: `Bearer ${accessToken}`,
       'Content-Type': 'application/json',
     };
+
+    const actionRateScope = resolveAdminActionRateScope(action);
+    const userOpRl = await consumeAdminActionRateBucket(
+      `rl:admin-website-action:user:${callerId}:${actionRateScope.bucket}`,
+      actionRateScope.maxReq,
+      60
+    );
+    if (!userOpRl.allowed) {
+      res.setHeader('Retry-After', String(userOpRl.retryAfterSec));
+      sendJson(res, 429, {
+        code: 'RATE_LIMITED',
+        retryAfterSec: userOpRl.retryAfterSec,
+        error: `Too many ${actionRateScope.bucket} administrative requests. Please wait ${userOpRl.retryAfterSec}s and try again.`,
+      });
+      return;
+    }
 
     if (action === 'approve_payment') {
       const rpcResp = await fetchWithTimeout(

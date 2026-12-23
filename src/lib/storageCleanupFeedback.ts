@@ -52,6 +52,8 @@ export interface RawAdminWebsiteActionApiBody {
   reverifiedPaths?: string[];
   stillBlocked?: unknown[];
   jobs?: unknown[];
+  statusCode?: number;
+  retryAfterSec?: number;
 }
 
 export interface WebsiteCleanupWorkflowFeedback {
@@ -88,14 +90,27 @@ export function extractRecordingFailureFields(body?: {
 
 export function mapAdminWebsiteActionApiBody(
   respOk: boolean,
-  body: RawAdminWebsiteActionApiBody | null | undefined
+  body: RawAdminWebsiteActionApiBody | null | undefined,
+  statusCode?: number
 ) {
   const isOk = respOk && (body?.ok === true || body?.success === true);
   const recordingFields = extractRecordingFailureFields(body || undefined);
+  const resolvedStatus =
+    typeof statusCode === 'number'
+      ? statusCode
+      : typeof body?.statusCode === 'number'
+      ? body.statusCode
+      : undefined;
+  const resolvedRetryAfter =
+    typeof body?.retryAfterSec === 'number' && Number.isFinite(body.retryAfterSec)
+      ? Math.max(1, Math.ceil(body.retryAfterSec))
+      : undefined;
 
   return {
     handled: true as const,
     success: isOk,
+    ...(resolvedStatus !== undefined ? { statusCode: resolvedStatus } : {}),
+    ...(resolvedRetryAfter !== undefined ? { retryAfterSec: resolvedRetryAfter } : {}),
     code: body?.code,
     idempotent: body?.idempotent,
     message:

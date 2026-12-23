@@ -1013,6 +1013,8 @@ export interface AdminStorageCleanupRetryResult {
   rejectedReservationPaths?: string[];
   erasureReport?: import('../lib/websiteErasure').WebsiteErasureReport;
   finalVerification?: import('../lib/websiteErasure').FinalErasureVerificationGate;
+  statusCode?: number;
+  retryAfterSec?: number;
 }
 
 export interface PostDeleteDanglingReference {
@@ -1133,6 +1135,8 @@ export interface ErasureJobDiagnosticsResult {
   };
   erasureReport?: import('../lib/websiteErasure').WebsiteErasureReport;
   finalVerification?: import('../lib/websiteErasure').FinalErasureVerificationGate;
+  statusCode?: number;
+  retryAfterSec?: number;
 }
 
 export interface AdminErasureReverifyResult extends AdminStorageCleanupRetryResult {

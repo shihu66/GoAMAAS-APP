@@ -67,6 +67,19 @@ import {
   sanitizeCheckoutSettingsForPublic,
 } from './checkoutSettings';
 import { sanitizePublicBusinessWorkspace } from '../data/businessCapabilities';
+import {
+  coalesceInFlight,
+  getCachedValue,
+  setCachedValue,
+  invalidateCacheByPrefix,
+  parseRetryAfterSeconds,
+  getCooldownRemainingSec,
+  setCooldown,
+  clearCooldown,
+  HttpStatusError,
+  retryWithBackoff,
+  formatRateLimitWaitMessage,
+} from './requestCoordinator';
 
 export const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -2257,37 +2270,91 @@ export async function fetchUserPaymentRequests(
   if (!isSupabaseConfigured || !supabase) {
     return { data: null, error: null };
   }
+  const client = supabase;
   const isAdminQueue = Boolean(options?.isAdminQueue || !userId);
-  if (isAdminQueue) {
-    emitPaymentDiagnostic({
-      stage: 'ADMIN_QUEUE_FETCH_STARTED',
-      httpStatus: null,
-      errorCode: null,
-      operation: 'SELECT_QUEUE',
-      table: 'payment_requests',
-      requestId: null,
-      projectRef: supabaseProjectRef,
-      hasUserId: Boolean(userId),
-      hasWebsiteId: false,
-    });
+  const inflightKey = `supabase:read:payment_requests:${isAdminQueue ? 'admin' : userId || 'self'}`;
+  const cooldownRemaining = getCooldownRemainingSec('supabase:rest:payment_requests');
+  if (cooldownRemaining > 0) {
+    return {
+      data: null,
+      error: new Error(formatRateLimitWaitMessage(cooldownRemaining, 'payment queue requests')),
+      status: 429,
+      code: 'RATE_LIMITED',
+    };
   }
-  try {
-    let query = supabase
-      .from('payment_requests')
-      .select('*')
-      .order('created_at', { ascending: false });
-    if (!isAdminQueue && userId) {
-      query = query.eq('user_id', userId);
+
+  return coalesceInFlight(inflightKey, async () => {
+    if (isAdminQueue) {
+      emitPaymentDiagnostic({
+        stage: 'ADMIN_QUEUE_FETCH_STARTED',
+        httpStatus: null,
+        errorCode: null,
+        operation: 'SELECT_QUEUE',
+        table: 'payment_requests',
+        requestId: null,
+        projectRef: supabaseProjectRef,
+        hasUserId: Boolean(userId),
+        hasWebsiteId: false,
+      });
     }
-    const { data, error, status } = await query;
-    if (error) {
+    try {
+      let query = client
+        .from('payment_requests')
+        .select('*')
+        .order('created_at', { ascending: false });
+      if (!isAdminQueue && userId) {
+        query = query.eq('user_id', userId);
+      }
+      const { data, error, status } = await query;
+      if (error) {
+        if (status === 429) {
+          setCooldown('supabase:rest:payment_requests', 10);
+        }
+        if (isAdminQueue) {
+          emitPaymentDiagnostic({
+            stage: 'ADMIN_QUEUE_FETCH_FAILED',
+            httpStatus: typeof status === 'number' ? status : null,
+            errorCode: error.code || 'QUERY_ERROR',
+            operation: 'SELECT_QUEUE',
+            table: 'payment_requests',
+            requestId: null,
+            projectRef: supabaseProjectRef,
+            hasUserId: Boolean(userId),
+            hasWebsiteId: false,
+          });
+        }
+        return {
+          data: null,
+          error: new Error(error.message || 'Failed to fetch payment requests'),
+          status: typeof status === 'number' ? status : undefined,
+          code: error.code,
+        };
+      }
+      clearCooldown('supabase:rest:payment_requests');
+      const rows = (data as RawPaymentRequestRow[]) || [];
+      if (isAdminQueue) {
+        emitPaymentDiagnostic({
+          stage: 'ADMIN_QUEUE_FETCH_SUCCEEDED',
+          httpStatus: typeof status === 'number' ? status : 200,
+          errorCode: null,
+          requestId: null,
+          projectRef: supabaseProjectRef,
+          hasUserId: Boolean(userId),
+          hasWebsiteId: false,
+          rowCount: rows.length,
+        });
+      }
+      return {
+        data: rows,
+        error: null,
+        status: typeof status === 'number' ? status : 200,
+      };
+    } catch (err: unknown) {
       if (isAdminQueue) {
         emitPaymentDiagnostic({
           stage: 'ADMIN_QUEUE_FETCH_FAILED',
-          httpStatus: typeof status === 'number' ? status : null,
-          errorCode: error.code || 'QUERY_ERROR',
-          operation: 'SELECT_QUEUE',
-          table: 'payment_requests',
+          httpStatus: null,
+          errorCode: 'FETCH_EXCEPTION',
           requestId: null,
           projectRef: supabaseProjectRef,
           hasUserId: Boolean(userId),
@@ -2296,47 +2363,11 @@ export async function fetchUserPaymentRequests(
       }
       return {
         data: null,
-        error: new Error(error.message || 'Failed to fetch payment requests'),
-        status: typeof status === 'number' ? status : undefined,
-        code: error.code,
+        error: err instanceof Error ? err : new Error('Failed to fetch payment requests'),
+        code: 'FETCH_EXCEPTION',
       };
     }
-    const rows = (data as RawPaymentRequestRow[]) || [];
-    if (isAdminQueue) {
-      emitPaymentDiagnostic({
-        stage: 'ADMIN_QUEUE_FETCH_SUCCEEDED',
-        httpStatus: typeof status === 'number' ? status : 200,
-        errorCode: null,
-        requestId: null,
-        projectRef: supabaseProjectRef,
-        hasUserId: Boolean(userId),
-        hasWebsiteId: false,
-        rowCount: rows.length,
-      });
-    }
-    return {
-      data: rows,
-      error: null,
-      status: typeof status === 'number' ? status : 200,
-    };
-  } catch (err: unknown) {
-    if (isAdminQueue) {
-      emitPaymentDiagnostic({
-        stage: 'ADMIN_QUEUE_FETCH_FAILED',
-        httpStatus: null,
-        errorCode: 'FETCH_EXCEPTION',
-        requestId: null,
-        projectRef: supabaseProjectRef,
-        hasUserId: Boolean(userId),
-        hasWebsiteId: false,
-      });
-    }
-    return {
-      data: null,
-      error: err instanceof Error ? err : new Error('Failed to fetch payment requests'),
-      code: 'FETCH_EXCEPTION',
-    };
-  }
+  });
 }
 
 export async function fetchAdminPaymentRequestsFromDb(): Promise<{
@@ -3903,29 +3934,43 @@ export async function fetchUserSubscribedWebsitesFromDb(): Promise<{ data: Subsc
   if (!isSupabaseConfigured || !supabase) {
     return { data: null, error: null };
   }
-  try {
-    const { data: { user } } = await supabase.auth.getUser();
-    if (!user) {
-      return { data: [], error: null };
-    }
-
-    const { data, error } = await supabase
-      .from('subscribed_websites')
-      .select('*')
-      .order('created_at', { ascending: false });
-
-    if (error) {
-      return { data: null, error: new Error(error.message || 'Failed to fetch websites') };
-    }
-
-    const mapped = (data || []).map(mapDatabaseRowToSubscribedWebsite);
-    return { data: mapped, error: null };
-  } catch (err: unknown) {
+  const client = supabase;
+  const cooldownRemaining = getCooldownRemainingSec('supabase:rest:subscribed_websites');
+  if (cooldownRemaining > 0) {
     return {
       data: null,
-      error: err instanceof Error ? err : new Error('Unexpected error while loading websites from database'),
+      error: new Error(formatRateLimitWaitMessage(cooldownRemaining, 'website list requests')),
     };
   }
+  return coalesceInFlight('supabase:read:subscribed_websites', async () => {
+    try {
+      const { data: { user } } = await client.auth.getUser();
+      if (!user) {
+        return { data: [], error: null };
+      }
+
+      const { data, error, status } = await client
+        .from('subscribed_websites')
+        .select('*')
+        .order('created_at', { ascending: false });
+
+      if (error) {
+        if (status === 429) {
+          setCooldown('supabase:rest:subscribed_websites', 10);
+        }
+        return { data: null, error: new Error(error.message || 'Failed to fetch websites') };
+      }
+
+      clearCooldown('supabase:rest:subscribed_websites');
+      const mapped = (data || []).map(mapDatabaseRowToSubscribedWebsite);
+      return { data: mapped, error: null };
+    } catch (err: unknown) {
+      return {
+        data: null,
+        error: err instanceof Error ? err : new Error('Unexpected error while loading websites from database'),
+      };
+    }
+  });
 }
 
 export async function checkRemoteSubdomainAvailability(
@@ -4937,6 +4982,8 @@ export async function updateWebsiteBlogConfigInDb(
 interface AdminWebsiteActionApiResult {
   handled: boolean;
   success: boolean;
+  statusCode?: number;
+  retryAfterSec?: number;
   code?: string;
   idempotent?: boolean;
   message: string;
@@ -4955,19 +5002,7 @@ interface AdminWebsiteActionApiResult {
   storePreservationReasons?: string[];
   deletedProductIds?: string[];
   preservedSharedProductIds?: string[];
-  deletedCounts?: {
-    products?: number;
-    inventoryMovements?: number;
-    customers?: number;
-    orders?: number;
-    storeMembers?: number;
-    blogPosts?: number;
-    businessModuleRecords?: number;
-    productCategories?: number;
-    productCategoryAssignments?: number;
-    merchantCheckoutSettings?: number;
-    merchantPaymentGatewaySecrets?: number;
-  };
+  deletedCounts?: AdminWebsiteDeleteResult['deletedCounts'];
   deletedStorageObjects?: number;
   storageCleanupStatus?: string;
   cleanupStatus?: string;
@@ -4995,90 +5030,251 @@ interface AdminWebsiteActionApiResult {
   jobs?: unknown[];
 }
 
-async function callServerAdminWebsiteActionApi(payload: {
-  action:
-    | 'suspend'
-    | 'reactivate'
-    | 'renew'
-    | 'delete'
-    | 'retry_storage_cleanup'
-    | 'list_storage_cleanups'
-    | 'list_erasure_jobs'
-    | 'get_erasure_diagnostics'
-    | 'reverify_erasure_job'
-    | 'approve_payment'
-    | 'reject_payment'
-    | 'update_payment_gateway_config';
-  websiteId?: string;
-  requestId?: string;
-  limit?: number;
-  statusFilter?: string;
-  objectPaths?: string[];
-  autoRetryCleanup?: boolean;
-  reason?: string;
-  notes?: string;
-  gatewayId?: PaymentGatewayConfig['id'];
-  updates?: Partial<PaymentGatewayConfig>;
-  confirmSubdomain?: string;
-  explicitConfirmed?: boolean;
-}): Promise<AdminWebsiteActionApiResult> {
-  if (typeof window === 'undefined' || typeof fetch !== 'function' || !supabase) {
+function resolveAdminClientRateBucket(action: string): string {
+  switch (action) {
+    case 'list_erasure_jobs':
+    case 'list_storage_cleanups':
+      return 'api:admin-action:read';
+    case 'get_erasure_diagnostics':
+      return 'api:admin-action:diagnostics';
+    case 'reverify_erasure_job':
+    case 'retry_storage_cleanup':
+      return 'api:admin-action:reverify';
+    case 'approve_payment':
+    case 'reject_payment':
+    case 'update_payment_gateway_config':
+      return 'api:admin-action:payment';
+    default:
+      return 'api:admin-action:lifecycle';
+  }
+}
+
+export async function callServerAdminWebsiteActionApi(
+  payload: {
+    action:
+      | 'suspend'
+      | 'reactivate'
+      | 'renew'
+      | 'delete'
+      | 'retry_storage_cleanup'
+      | 'list_storage_cleanups'
+      | 'list_erasure_jobs'
+      | 'get_erasure_diagnostics'
+      | 'reverify_erasure_job'
+      | 'approve_payment'
+      | 'reject_payment'
+      | 'update_payment_gateway_config';
+    websiteId?: string;
+    requestId?: string;
+    limit?: number;
+    statusFilter?: string;
+    objectPaths?: string[];
+    autoRetryCleanup?: boolean;
+    reason?: string;
+    notes?: string;
+    gatewayId?: PaymentGatewayConfig['id'];
+    updates?: Partial<PaymentGatewayConfig>;
+    confirmSubdomain?: string;
+    explicitConfirmed?: boolean;
+  },
+  options?: { forceRefresh?: boolean; accessTokenOverride?: string }
+): Promise<AdminWebsiteActionApiResult> {
+  if (!options?.accessTokenOverride && (typeof window === 'undefined' || typeof fetch !== 'function' || !supabase)) {
     return { handled: false, success: false, message: '' };
   }
 
-  try {
-    const {
-      data: { session },
-    } = await supabase.auth.getSession();
-    const accessToken = session?.access_token;
-    if (!accessToken) {
-      return {
-        handled: true,
-        success: false,
-        code: 'UNAUTHORIZED',
-        message: 'Administrator session has expired. Please sign in again.',
-      };
+  const rateBucket = resolveAdminClientRateBucket(payload.action);
+  const activeCooldown = getCooldownRemainingSec(rateBucket);
+  if (activeCooldown > 0) {
+    return {
+      handled: true,
+      success: false,
+      statusCode: 429,
+      retryAfterSec: activeCooldown,
+      code: 'RATE_LIMITED',
+      message: formatRateLimitWaitMessage(activeCooldown, 'admin API requests'),
+    };
+  }
+
+  const isReadOnly =
+    payload.action === 'list_erasure_jobs' ||
+    payload.action === 'list_storage_cleanups' ||
+    payload.action === 'get_erasure_diagnostics';
+
+  let cacheKey: string | null = null;
+  let cacheTtlMs = 0;
+  if (payload.action === 'list_erasure_jobs') {
+    cacheKey = `admin-action:list_erasure_jobs:${payload.statusFilter || 'all'}:${payload.limit || 100}`;
+    cacheTtlMs = 8_000;
+  } else if (payload.action === 'list_storage_cleanups') {
+    cacheKey = `admin-action:list_storage_cleanups:${payload.limit || 50}`;
+    cacheTtlMs = 8_000;
+  } else if (payload.action === 'get_erasure_diagnostics') {
+    cacheKey = `admin-action:get_erasure_diagnostics:${payload.websiteId || ''}`;
+    cacheTtlMs = 15_000;
+  }
+
+  if (isReadOnly && cacheKey && !options?.forceRefresh) {
+    const cached = getCachedValue<AdminWebsiteActionApiResult>(cacheKey);
+    if (cached && cached.handled && cached.success) {
+      return cached;
     }
+  }
 
-    const resp = await fetch('/api/admin-website-action', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${accessToken}`,
-      },
-      body: JSON.stringify(payload),
-    });
+  const inflightKey =
+    cacheKey ||
+    (payload.action === 'reverify_erasure_job' || payload.action === 'retry_storage_cleanup'
+      ? `admin-action:${payload.action}:${payload.websiteId || ''}`
+      : null);
 
-    const contentType = String(resp.headers.get('content-type') || '').toLowerCase();
-    if (!contentType.includes('application/json')) {
+  const execute = async (): Promise<AdminWebsiteActionApiResult> => {
+    try {
+      let accessToken = options?.accessTokenOverride || '';
+      if (!accessToken && supabase) {
+        const {
+          data: { session },
+        } = await supabase.auth.getSession();
+        accessToken = session?.access_token || '';
+      }
+      if (!accessToken) {
+        return {
+          handled: true,
+          success: false,
+          statusCode: 401,
+          code: 'UNAUTHORIZED',
+          message: 'Administrator session has expired. Please sign in again.',
+        };
+      }
+
+      const performFetch = async (): Promise<AdminWebsiteActionApiResult> => {
+        const resp = await fetch('/api/admin-website-action', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${accessToken}`,
+          },
+          body: JSON.stringify(payload),
+        });
+
+        const contentType = String(resp.headers.get('content-type') || '').toLowerCase();
+        if (!contentType.includes('application/json')) {
+          if (isReadOnly && (resp.status === 502 || resp.status === 503 || resp.status === 504)) {
+            throw new HttpStatusError(
+              'Temporary server error reaching administrative endpoint.',
+              resp.status
+            );
+          }
+          return {
+            handled: false,
+            success: false,
+            statusCode: resp.status,
+            code: 'ADMIN_API_UNREACHABLE',
+            message:
+              'Server-side administrative action endpoint returned a non-JSON response or is unreachable.',
+          };
+        }
+
+        const body = (await resp.json()) as RawAdminWebsiteActionApiBody;
+
+        if (resp.status === 503 && body?.code === 'ADMIN_API_NOT_CONFIGURED') {
+          return {
+            handled: false,
+            success: false,
+            statusCode: 503,
+            code: body.code,
+            message: body.error || '',
+          };
+        }
+
+        if (resp.status === 429) {
+          const retryAfterSec = parseRetryAfterSeconds(
+            resp.headers.get('retry-after') ?? body?.retryAfterSec,
+            5
+          );
+          setCooldown(rateBucket, retryAfterSec);
+          return {
+            handled: true,
+            success: false,
+            statusCode: 429,
+            retryAfterSec,
+            code: body?.code || 'RATE_LIMITED',
+            message:
+              body?.message ||
+              body?.error ||
+              formatRateLimitWaitMessage(retryAfterSec, 'admin API requests'),
+          };
+        }
+
+        if (isReadOnly && (resp.status === 502 || resp.status === 503 || resp.status === 504)) {
+          throw new HttpStatusError(
+            body?.message || body?.error || 'Temporary backend failure.',
+            resp.status,
+            { code: body?.code }
+          );
+        }
+
+        return mapAdminWebsiteActionApiBody(resp.ok, body, resp.status);
+      };
+
+      const result = isReadOnly
+        ? await retryWithBackoff(() => performFetch(), {
+            maxRetries: 1,
+            baseDelayMs: 400,
+            maxDelayMs: 1800,
+            bucket: rateBucket,
+            retryOn429: false,
+          })
+        : await performFetch();
+
+      if (result.handled && result.success) {
+        clearCooldown(rateBucket);
+        if (isReadOnly && cacheKey && cacheTtlMs > 0) {
+          setCachedValue(cacheKey, result, cacheTtlMs);
+        } else if (!isReadOnly) {
+          invalidateCacheByPrefix('admin-action:');
+          invalidateCacheByPrefix('supabase:read:');
+        }
+      }
+
+      return result;
+    } catch (err: unknown) {
+      if (err instanceof HttpStatusError && err.statusCode === 429) {
+        const retryAfterSec = err.retryAfterSec ?? 5;
+        return {
+          handled: true,
+          success: false,
+          statusCode: 429,
+          retryAfterSec,
+          code: err.code || 'RATE_LIMITED',
+          message: err.message,
+        };
+      }
+      if (err instanceof HttpStatusError) {
+        return {
+          handled: true,
+          success: false,
+          statusCode: err.statusCode,
+          code: err.code || 'API_HTTP_ERROR',
+          message: err.message,
+        };
+      }
+      const diag =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Network error calling server-side administrative action endpoint.';
       return {
         handled: false,
         success: false,
-        code: 'ADMIN_API_UNREACHABLE',
-        message:
-          'Server-side administrative action endpoint returned a non-JSON response or is unreachable.',
+        code: 'API_NETWORK_ERROR',
+        message: diag,
       };
     }
+  };
 
-    const body = (await resp.json()) as RawAdminWebsiteActionApiBody;
-
-    if (resp.status === 503 && body?.code === 'ADMIN_API_NOT_CONFIGURED') {
-      return { handled: false, success: false, code: body.code, message: body.error || '' };
-    }
-
-    return mapAdminWebsiteActionApiBody(resp.ok, body);
-  } catch (err: unknown) {
-    const diag =
-      err instanceof Error && err.message
-        ? err.message
-        : 'Network error calling server-side administrative action endpoint.';
-    return {
-      handled: false,
-      success: false,
-      code: 'API_NETWORK_ERROR',
-      message: diag,
-    };
+  if (inflightKey) {
+    return coalesceInFlight(inflightKey, execute);
   }
+  return execute();
 }
 
 export async function adminDeleteSubscribedWebsiteInDb(
@@ -5278,6 +5474,8 @@ export async function adminRetryWebsiteStorageCleanupInDb(
         rejectedReservationPaths: apiRes.rejectedReservationPaths,
         erasureReport: apiRes.erasureReport,
         finalVerification: apiRes.finalVerification,
+        statusCode: apiRes.statusCode,
+        retryAfterSec: apiRes.retryAfterSec,
         message: apiRes.message,
         error: apiRes.success ? null : new Error(apiRes.message),
       };
@@ -5288,6 +5486,8 @@ export async function adminRetryWebsiteStorageCleanupInDb(
     return {
       success: false,
       code: apiRes.code || 'STORAGE_CLEANUP_RETRY_UNAVAILABLE',
+      statusCode: apiRes.statusCode,
+      retryAfterSec: apiRes.retryAfterSec,
       message: msg,
       error: new Error(msg),
     };
@@ -5297,9 +5497,13 @@ export async function adminRetryWebsiteStorageCleanupInDb(
   }
 }
 
-export async function fetchPendingWebsiteStorageCleanupsFromDb(): Promise<{
+export async function fetchPendingWebsiteStorageCleanupsFromDb(options?: {
+  forceRefresh?: boolean;
+}): Promise<{
   data: WebsiteStorageCleanupJob[];
   error: Error | null;
+  statusCode?: number;
+  retryAfterSec?: number;
 }> {
   if (!isSupabaseConfigured || !supabase) {
     return { data: [], error: null };
@@ -5308,14 +5512,19 @@ export async function fetchPendingWebsiteStorageCleanupsFromDb(): Promise<{
     // Primary path: server-side service_role RPC exposes reservation-derived
     // abortedReferencePaths and postDeleteReferencedPaths (client roles have
     // zero privileges on public.storage_deletion_reservations).
-    const apiRes = await callServerAdminWebsiteActionApi({
-      action: 'list_storage_cleanups',
-      limit: 50,
-    });
+    const apiRes = await callServerAdminWebsiteActionApi(
+      {
+        action: 'list_storage_cleanups',
+        limit: 50,
+      },
+      { forceRefresh: options?.forceRefresh }
+    );
     if (apiRes.handled) {
       if (!apiRes.success) {
         return {
           data: [],
+          statusCode: apiRes.statusCode,
+          retryAfterSec: apiRes.retryAfterSec,
           error: new Error(apiRes.message || 'Failed to load storage cleanup jobs.'),
         };
       }
@@ -5351,7 +5560,7 @@ export async function fetchPendingWebsiteStorageCleanupsFromDb(): Promise<{
           createdAt: String(row?.createdAt || ''),
         })
       );
-      return { data: jobs, error: null };
+      return { data: jobs, error: null, statusCode: apiRes.statusCode };
     }
 
     // Fallback when serverless API route is unavailable in static preview environments
@@ -5406,11 +5615,14 @@ export async function fetchPendingWebsiteStorageCleanupsFromDb(): Promise<{
 
 export async function fetchAllWebsiteErasureJobsFromDb(
   statusFilter: string = 'all',
-  limit: number = 100
+  limit: number = 100,
+  options?: { forceRefresh?: boolean }
 ): Promise<{
   jobs: ErasureJobSummary[];
   schemaAudit: ErasureSchemaAudit;
   storageBuckets?: import('./websiteErasure').WebsiteErasureReport['storageBuckets'];
+  statusCode?: number;
+  retryAfterSec?: number;
   error: Error | null;
 }> {
   const emptyAudit: ErasureSchemaAudit = { uninventoriedTables: [], uninventoriedCount: 0 };
@@ -5418,15 +5630,20 @@ export async function fetchAllWebsiteErasureJobsFromDb(
     return { jobs: [], schemaAudit: emptyAudit, error: null };
   }
   try {
-    const apiRes = await callServerAdminWebsiteActionApi({
-      action: 'list_erasure_jobs',
-      statusFilter,
-      limit,
-    });
+    const apiRes = await callServerAdminWebsiteActionApi(
+      {
+        action: 'list_erasure_jobs',
+        statusFilter,
+        limit,
+      },
+      { forceRefresh: options?.forceRefresh }
+    );
     if (!apiRes.handled) {
       return {
         jobs: [],
         schemaAudit: emptyAudit,
+        statusCode: apiRes.statusCode,
+        retryAfterSec: apiRes.retryAfterSec,
         error: new Error(
           apiRes.message ||
             'Website Erasure Center API (/api/admin-website-action) is unavailable.'
@@ -5437,6 +5654,8 @@ export async function fetchAllWebsiteErasureJobsFromDb(
       return {
         jobs: [],
         schemaAudit: emptyAudit,
+        statusCode: apiRes.statusCode,
+        retryAfterSec: apiRes.retryAfterSec,
         error: new Error(apiRes.message || 'Failed to load website erasure jobs.'),
       };
     }
@@ -5504,7 +5723,8 @@ export async function fetchAllWebsiteErasureJobsFromDb(
 }
 
 export async function fetchWebsiteErasureDiagnosticsFromDb(
-  websiteId: string
+  websiteId: string,
+  options?: { forceRefresh?: boolean }
 ): Promise<ErasureJobDiagnosticsResult & { error: Error | null }> {
   const cleanId = (websiteId || '').trim();
   const emptyAudit: ErasureSchemaAudit = { uninventoriedTables: [], uninventoriedCount: 0 };
@@ -5535,15 +5755,20 @@ export async function fetchWebsiteErasureDiagnosticsFromDb(
     };
   }
   try {
-    const apiRes = await callServerAdminWebsiteActionApi({
-      action: 'get_erasure_diagnostics',
-      websiteId: cleanId,
-    });
+    const apiRes = await callServerAdminWebsiteActionApi(
+      {
+        action: 'get_erasure_diagnostics',
+        websiteId: cleanId,
+      },
+      { forceRefresh: options?.forceRefresh }
+    );
     if (!apiRes.handled || !apiRes.success) {
       const msg = apiRes.message || 'Unable to load website erasure diagnostics.';
       return {
         success: false,
         code: apiRes.code,
+        statusCode: apiRes.statusCode,
+        retryAfterSec: apiRes.retryAfterSec,
         message: msg,
         websiteId: cleanId,
         job: null,
@@ -5556,6 +5781,7 @@ export async function fetchWebsiteErasureDiagnosticsFromDb(
     return {
       success: true,
       code: apiRes.code,
+      statusCode: apiRes.statusCode,
       message: apiRes.message,
       websiteId: cleanId,
       job: (apiRes.job as ErasureJobSummary) || null,
@@ -5667,6 +5893,8 @@ export async function adminReverifyWebsiteErasureJobInDb(
       blockingReferences: Array.isArray(apiRes.blockingReferences)
         ? (apiRes.blockingReferences as AdminErasureReverifyResult['blockingReferences'])
         : undefined,
+      statusCode: apiRes.statusCode,
+      retryAfterSec: apiRes.retryAfterSec,
       error: apiRes.success ? null : new Error(apiRes.message),
     };
   } catch (err: unknown) {
@@ -6436,41 +6664,56 @@ export async function fetchWebsiteLifecycleAuditLogsFromDb(limit = 50): Promise<
   if (!isSupabaseConfigured || !supabase) {
     return { data: null, error: null };
   }
-  try {
-    const { data, error } = await supabase
-      .from('website_lifecycle_audit_logs')
-      .select('*')
-      .order('created_at', { ascending: false })
-      .limit(Math.max(1, Math.min(limit, 200)));
-
-    if (error) {
-      return { data: null, error: new Error(error.message || 'Failed to fetch lifecycle audit logs') };
-    }
-
-    const mapped: WebsiteLifecycleAuditLog[] = ((data as RawWebsiteLifecycleAuditLogRow[]) || []).map((row) => ({
-      id: row.id,
-      websiteId: row.website_id,
-      adminId: row.admin_id,
-      action: row.action,
-      reason: row.reason,
-      verifiedPaymentRequestId: row.verified_payment_request_id ?? null,
-      previousStatus: row.previous_status ?? null,
-      newStatus: row.new_status ?? null,
-      previousDeploymentStatus: row.previous_deployment_status ?? null,
-      newDeploymentStatus: row.new_deployment_status ?? null,
-      paymentStatusSnapshot: row.payment_status_snapshot ?? null,
-      previousPeriodEnd: row.previous_period_end ?? null,
-      newPeriodEnd: row.new_period_end ?? null,
-      createdAt: row.created_at,
-    }));
-
-    return { data: mapped, error: null };
-  } catch (err: unknown) {
+  const client = supabase;
+  const clampedLimit = Math.max(1, Math.min(limit, 200));
+  const cooldownRemaining = getCooldownRemainingSec('supabase:rest:audit_logs');
+  if (cooldownRemaining > 0) {
     return {
       data: null,
-      error: err instanceof Error ? err : new Error('Failed to load lifecycle audit logs'),
+      error: new Error(formatRateLimitWaitMessage(cooldownRemaining, 'audit log requests')),
     };
   }
+  return coalesceInFlight(`supabase:read:audit_logs:${clampedLimit}`, async () => {
+    try {
+      const { data, error, status } = await client
+        .from('website_lifecycle_audit_logs')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .limit(clampedLimit);
+
+      if (error) {
+        if (status === 429) {
+          setCooldown('supabase:rest:audit_logs', 10);
+        }
+        return { data: null, error: new Error(error.message || 'Failed to fetch lifecycle audit logs') };
+      }
+
+      clearCooldown('supabase:rest:audit_logs');
+      const mapped: WebsiteLifecycleAuditLog[] = ((data as RawWebsiteLifecycleAuditLogRow[]) || []).map((row) => ({
+        id: row.id,
+        websiteId: row.website_id,
+        adminId: row.admin_id,
+        action: row.action,
+        reason: row.reason,
+        verifiedPaymentRequestId: row.verified_payment_request_id ?? null,
+        previousStatus: row.previous_status ?? null,
+        newStatus: row.new_status ?? null,
+        previousDeploymentStatus: row.previous_deployment_status ?? null,
+        newDeploymentStatus: row.new_deployment_status ?? null,
+        paymentStatusSnapshot: row.payment_status_snapshot ?? null,
+        previousPeriodEnd: row.previous_period_end ?? null,
+        newPeriodEnd: row.new_period_end ?? null,
+        createdAt: row.created_at,
+      }));
+
+      return { data: mapped, error: null };
+    } catch (err: unknown) {
+      return {
+        data: null,
+        error: err instanceof Error ? err : new Error('Failed to load lifecycle audit logs'),
+      };
+    }
+  });
 }
 
 // ==============================================================================
@@ -8105,27 +8348,34 @@ export async function fetchOrdersForStoresFromDb(storeIds: string[]): Promise<{
   data: Order[] | null;
   error: Error | null;
 }> {
-  const cleanIds = Array.from(new Set(storeIds.filter((id) => UUID_REGEX.test(id))));
+  const cleanIds = Array.from(new Set(storeIds.filter((id) => UUID_REGEX.test(id)))).sort();
   if (!isSupabaseConfigured || !supabase || cleanIds.length === 0) {
     return { data: [], error: null };
   }
-  if (cleanIds.length === 1) {
-    return fetchStoreOrdersFromDb(cleanIds[0]);
-  }
-  try {
-    const { data, error } = await supabase
-      .from('orders')
-      .select('*')
-      .in('store_id', cleanIds)
-      .order('created_at', { ascending: false });
-
-    if (error) {
-      return { data: null, error: new Error(error.message || 'Failed to fetch orders') };
+  const client = supabase;
+  return coalesceInFlight(`supabase:read:orders:${cleanIds.join(',')}`, async () => {
+    if (cleanIds.length === 1) {
+      return fetchStoreOrdersFromDb(cleanIds[0]);
     }
-    return { data: ((data as RawOrderRow[]) || []).map(mapRowToOrder), error: null };
-  } catch (err: unknown) {
-    return { data: null, error: err instanceof Error ? err : new Error('Failed to load orders') };
-  }
+    try {
+      const { data, error, status } = await client
+        .from('orders')
+        .select('*')
+        .in('store_id', cleanIds)
+        .order('created_at', { ascending: false });
+
+      if (error) {
+        if (status === 429) {
+          setCooldown('supabase:rest:orders', 10);
+        }
+        return { data: null, error: new Error(error.message || 'Failed to fetch orders') };
+      }
+      clearCooldown('supabase:rest:orders');
+      return { data: ((data as RawOrderRow[]) || []).map(mapRowToOrder), error: null };
+    } catch (err: unknown) {
+      return { data: null, error: err instanceof Error ? err : new Error('Failed to load orders') };
+    }
+  });
 }
 
 export async function createOrderInDb(
@@ -8293,27 +8543,34 @@ export async function fetchCustomersForStoresFromDb(storeIds: string[]): Promise
   data: Customer[] | null;
   error: Error | null;
 }> {
-  const cleanIds = Array.from(new Set(storeIds.filter((id) => UUID_REGEX.test(id))));
+  const cleanIds = Array.from(new Set(storeIds.filter((id) => UUID_REGEX.test(id)))).sort();
   if (!isSupabaseConfigured || !supabase || cleanIds.length === 0) {
     return { data: [], error: null };
   }
-  if (cleanIds.length === 1) {
-    return fetchStoreCustomersFromDb(cleanIds[0]);
-  }
-  try {
-    const { data, error } = await supabase
-      .from('customers')
-      .select('*')
-      .in('store_id', cleanIds)
-      .order('created_at', { ascending: false });
-
-    if (error) {
-      return { data: null, error: new Error(error.message || 'Failed to fetch customers') };
+  const client = supabase;
+  return coalesceInFlight(`supabase:read:customers:${cleanIds.join(',')}`, async () => {
+    if (cleanIds.length === 1) {
+      return fetchStoreCustomersFromDb(cleanIds[0]);
     }
-    return { data: ((data as RawCustomerRow[]) || []).map(mapRowToCustomer), error: null };
-  } catch (err: unknown) {
-    return { data: null, error: err instanceof Error ? err : new Error('Failed to load customers') };
-  }
+    try {
+      const { data, error, status } = await client
+        .from('customers')
+        .select('*')
+        .in('store_id', cleanIds)
+        .order('created_at', { ascending: false });
+
+      if (error) {
+        if (status === 429) {
+          setCooldown('supabase:rest:customers', 10);
+        }
+        return { data: null, error: new Error(error.message || 'Failed to fetch customers') };
+      }
+      clearCooldown('supabase:rest:customers');
+      return { data: ((data as RawCustomerRow[]) || []).map(mapRowToCustomer), error: null };
+    } catch (err: unknown) {
+      return { data: null, error: err instanceof Error ? err : new Error('Failed to load customers') };
+    }
+  });
 }
 
 export async function createCustomerInDb(

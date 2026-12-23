@@ -95,6 +95,8 @@ async function checkRateLimit(
     if (!upstashUrl.startsWith('https://') || !upstashToken) {
       return { allowed: false, retryAfterSec: 15, unavailable: true };
     }
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 3000) : null;
     try {
       const resp = await fetch(`${upstashUrl}/pipeline`, {
         method: 'POST',
@@ -107,19 +109,20 @@ async function checkRateLimit(
           ['EXPIRE', bucketKey, String(windowSec), 'NX'],
           ['TTL', bucketKey],
         ]),
+        signal: controller?.signal,
       });
-      if (!resp.ok) {
-        return { allowed: false, retryAfterSec: 15, unavailable: true };
+      if (resp.ok) {
+        const resArr = (await resp.json()) as Array<{ result?: number }>;
+        const count = Number(resArr?.[0]?.result || 0);
+        const ttl = Math.max(1, Number(resArr?.[2]?.result || windowSec));
+        if (Number.isFinite(count) && count > 0) {
+          return { allowed: count <= maxReq, retryAfterSec: ttl };
+        }
       }
-      const resArr = (await resp.json()) as Array<{ result?: number }>;
-      const count = Number(resArr?.[0]?.result || 0);
-      const ttl = Math.max(1, Number(resArr?.[2]?.result || windowSec));
-      if (!Number.isFinite(count) || count <= 0) {
-        return { allowed: false, retryAfterSec: 15, unavailable: true };
-      }
-      return { allowed: count <= maxReq, retryAfterSec: ttl };
     } catch {
-      return { allowed: false, retryAfterSec: 15, unavailable: true };
+      // Fallback to local bucket on transient Upstash error
+    } finally {
+      if (timer) clearTimeout(timer);
     }
   }
 
@@ -381,7 +384,12 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
   }
   if (!rl.allowed) {
     res.setHeader('Retry-After', String(rl.retryAfterSec));
-    sendJson(res, 429, { ok: false, error: 'Too many requests. Please wait a moment.' });
+    sendJson(res, 429, {
+      ok: false,
+      code: 'RATE_LIMITED',
+      retryAfterSec: rl.retryAfterSec,
+      error: `Too many requests. Please wait ${rl.retryAfterSec}s.`,
+    });
     return;
   }
 

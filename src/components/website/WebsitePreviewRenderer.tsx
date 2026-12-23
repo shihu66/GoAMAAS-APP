@@ -68,6 +68,7 @@ import {
 import { CustomerPortalModal, CustomerPortalTab } from './CustomerPortalModal';
 import { MerchantOrderInvoice } from './MerchantOrderInvoice';
 import { CustomerOrderTracker } from './CustomerOrderTracker';
+import { createDebouncedFocusVisibilityHandler } from '../../lib/requestCoordinator';
 import {
   Globe,
   Phone,
@@ -864,31 +865,34 @@ export const WebsitePreviewRenderer: React.FC<WebsitePreviewRendererProps> = ({
     };
   }, [isPublicView, storeScopeKey, subdomain, customerUser?.id, customerUser?.name, customerUser?.email, customerAccessToken]);
 
-  // Refresh cross-device cart when returning focus to this tab/device (throttled so focus + visibilitychange don't double-fire)
+  // Refresh cross-device cart when returning focus to this tab/device (debounced so focus + visibilitychange coalesce)
   useEffect(() => {
     if (!isPublicView || !customerUser?.id || !customerAccessToken) return;
     const custKey = getCustomerCartStorageKey(storeScopeKey, customerUser.id);
-    const refreshRemoteCart = async () => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-      const now = Date.now();
-      if (now - lastRemoteCartCheckRef.current < 1500) return;
-      lastRemoteCartCheckRef.current = now;
-      const remoteRes = await fetchCustomerCartFromPortal(subdomain, customerAccessToken);
-      if (remoteRes.error) return;
-      if (remoteRes.version > cartVersionRef.current) {
-        const revalidated = revalidateCartAgainstCatalog(remoteRes.items, visibleProductsRef.current);
-        cartVersionRef.current = remoteRes.version;
-        lastSyncedCartRef.current = remoteRes.items;
-        suppressNextCartSyncRef.current = true;
-        setCart(revalidated);
-        saveScopedCartToStorage(custKey, revalidated);
-      }
-    };
-    window.addEventListener('focus', refreshRemoteCart);
-    document.addEventListener('visibilitychange', refreshRemoteCart);
+    const handleFocusOrVisibility = createDebouncedFocusVisibilityHandler(
+      async () => {
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+        const now = Date.now();
+        if (now - lastRemoteCartCheckRef.current < 2500) return;
+        lastRemoteCartCheckRef.current = now;
+        const remoteRes = await fetchCustomerCartFromPortal(subdomain, customerAccessToken);
+        if (remoteRes.error) return;
+        if (remoteRes.version > cartVersionRef.current) {
+          const revalidated = revalidateCartAgainstCatalog(remoteRes.items, visibleProductsRef.current);
+          cartVersionRef.current = remoteRes.version;
+          lastSyncedCartRef.current = remoteRes.items;
+          suppressNextCartSyncRef.current = true;
+          setCart(revalidated);
+          saveScopedCartToStorage(custKey, revalidated);
+        }
+      },
+      { minIntervalMs: 2500 }
+    );
+    window.addEventListener('focus', handleFocusOrVisibility);
+    document.addEventListener('visibilitychange', handleFocusOrVisibility);
     return () => {
-      window.removeEventListener('focus', refreshRemoteCart);
-      document.removeEventListener('visibilitychange', refreshRemoteCart);
+      window.removeEventListener('focus', handleFocusOrVisibility);
+      document.removeEventListener('visibilitychange', handleFocusOrVisibility);
     };
   }, [isPublicView, storeScopeKey, subdomain, customerUser?.id, customerAccessToken]);
 

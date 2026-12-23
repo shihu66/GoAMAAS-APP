@@ -26,6 +26,7 @@ import {
 import { AdminMfaRecoveryGuide } from '../admin/AdminTotpSetupFlow';
 import { notifyAdminServiceWorkerSignOut, useAdminPWA } from '../../hooks/useAdminPWA';
 import { useApp } from '../../context/AppContext';
+import { createDebouncedFocusVisibilityHandler } from '../../lib/requestCoordinator';
 
 interface AdminSecurityContextValue {
   verifiedAdmin: VerifiedAdminIdentity;
@@ -54,6 +55,7 @@ export const AdminProtectedRoute: React.FC<AdminProtectedRouteProps> = ({ childr
   const navigate = useNavigate();
   const {
     theme,
+    user,
     setAuthenticatedUser,
     logout,
     refreshPaymentRequests,
@@ -66,11 +68,68 @@ export const AdminProtectedRoute: React.FC<AdminProtectedRouteProps> = ({ childr
   const [forbiddenSignedOut, setForbiddenSignedOut] = useState<boolean>(false);
   const hadAuthorizedSessionRef = useRef<boolean>(false);
   const purgingForbiddenRef = useRef<boolean>(false);
+  const lastSyncedDataAtRef = useRef<number>(0);
+
+  const userRef = useRef(user);
+  const actionsRef = useRef({
+    setAuthenticatedUser,
+    logout,
+    refreshPaymentRequests,
+    refreshSubscribedWebsites,
+  });
+
+  useEffect(() => {
+    userRef.current = user;
+  }, [user]);
+
+  useEffect(() => {
+    actionsRef.current = {
+      setAuthenticatedUser,
+      logout,
+      refreshPaymentRequests,
+      refreshSubscribedWebsites,
+    };
+  }, [setAuthenticatedUser, logout, refreshPaymentRequests, refreshSubscribedWebsites]);
 
   // Step-up MFA challenge state
   const [totpCode, setTotpCode] = useState<string>('');
   const [totpError, setTotpError] = useState<string | null>(null);
   const [isVerifyingTotp, setIsVerifyingTotp] = useState<boolean>(false);
+
+  const applyAuthorizedAdminState = useCallback(
+    (result: AdminVerificationResult, options?: { syncData?: boolean }) => {
+      if (
+        result.status !== 'authorized' ||
+        !result.admin ||
+        !isAuthorizedAdminEmail(result.admin.email)
+      ) {
+        return;
+      }
+      hadAuthorizedSessionRef.current = true;
+      const currentUser = userRef.current;
+      if (
+        !currentUser ||
+        currentUser.id !== result.admin.id ||
+        currentUser.role !== 'admin' ||
+        currentUser.email !== AUTHORIZED_ADMIN_EMAIL
+      ) {
+        actionsRef.current.setAuthenticatedUser({
+          id: result.admin.id,
+          name: result.admin.name,
+          email: AUTHORIZED_ADMIN_EMAIL,
+          role: 'admin',
+          storeId: '',
+        });
+      }
+      const now = Date.now();
+      if (options?.syncData && now - lastSyncedDataAtRef.current >= 15_000) {
+        lastSyncedDataAtRef.current = now;
+        void actionsRef.current.refreshPaymentRequests({ asAdmin: true });
+        void actionsRef.current.refreshSubscribedWebsites();
+      }
+    },
+    []
+  );
 
   const purgeUnauthorizedSession = useCallback(
     async (forbiddenReason?: AdminVerificationResult['forbiddenReason']) => {
@@ -83,7 +142,7 @@ export const AdminProtectedRoute: React.FC<AdminProtectedRouteProps> = ({ childr
         if (isSupabaseConfigured) {
           await signOutFromSupabase();
         }
-        await logout({ silent: true });
+        await actionsRef.current.logout({ silent: true });
         if (forbiddenReason !== 'missing_admin_role') {
           recordAdminLoginFailure();
         }
@@ -92,31 +151,28 @@ export const AdminProtectedRoute: React.FC<AdminProtectedRouteProps> = ({ childr
         purgingForbiddenRef.current = false;
       }
     },
-    [logout]
+    []
   );
 
   const runVerification = useCallback(
-    async (options?: { silent?: boolean }): Promise<AdminVerificationResult> => {
+    async (options?: {
+      silent?: boolean;
+      forceFresh?: boolean;
+      syncData?: boolean;
+    }): Promise<AdminVerificationResult> => {
       if (!options?.silent) {
         setIsChecking(true);
       }
-      const result = await verifyServerAdminSession();
+      const result = await verifyServerAdminSession(undefined, {
+        forceFresh: options?.forceFresh,
+      });
       setVerification(result);
       if (
         result.status === 'authorized' &&
         result.admin &&
         isAuthorizedAdminEmail(result.admin.email)
       ) {
-        hadAuthorizedSessionRef.current = true;
-        setAuthenticatedUser({
-          id: result.admin.id,
-          name: result.admin.name,
-          email: AUTHORIZED_ADMIN_EMAIL,
-          role: 'admin',
-          storeId: '',
-        });
-        void refreshPaymentRequests({ asAdmin: true });
-        void refreshSubscribedWebsites();
+        applyAuthorizedAdminState(result, { syncData: options?.syncData ?? !options?.silent });
       } else if (result.status === 'forbidden') {
         await purgeUnauthorizedSession(result.forbiddenReason);
       }
@@ -125,12 +181,7 @@ export const AdminProtectedRoute: React.FC<AdminProtectedRouteProps> = ({ childr
       }
       return result;
     },
-    [
-      purgeUnauthorizedSession,
-      refreshPaymentRequests,
-      refreshSubscribedWebsites,
-      setAuthenticatedUser,
-    ]
+    [applyAuthorizedAdminState, purgeUnauthorizedSession]
   );
 
   const secureSignOut = useCallback(async () => {
@@ -148,11 +199,11 @@ export const AdminProtectedRoute: React.FC<AdminProtectedRouteProps> = ({ childr
     if (isSupabaseConfigured) {
       await signOutFromSupabase();
     }
-    await logout({ silent: true });
+    await actionsRef.current.logout({ silent: true });
     navigate('/admin/login', { replace: true });
-  }, [logout, navigate, verification?.admin?.id]);
+  }, [navigate, verification?.admin?.id]);
 
-  // Initial server verification + re-verify when route changes inside /admin/*
+  // Initial server verification + cached/coalesced verification when switching /admin/* sub-routes
   useEffect(() => {
     let active = true;
     void (async () => {
@@ -164,16 +215,7 @@ export const AdminProtectedRoute: React.FC<AdminProtectedRouteProps> = ({ childr
         res.admin &&
         isAuthorizedAdminEmail(res.admin.email)
       ) {
-        hadAuthorizedSessionRef.current = true;
-        setAuthenticatedUser({
-          id: res.admin.id,
-          name: res.admin.name,
-          email: AUTHORIZED_ADMIN_EMAIL,
-          role: 'admin',
-          storeId: '',
-        });
-        void refreshPaymentRequests({ asAdmin: true });
-        void refreshSubscribedWebsites();
+        applyAuthorizedAdminState(res, { syncData: true });
       } else if (res.status === 'forbidden') {
         await purgeUnauthorizedSession(res.forbiddenReason);
       }
@@ -184,25 +226,24 @@ export const AdminProtectedRoute: React.FC<AdminProtectedRouteProps> = ({ childr
     return () => {
       active = false;
     };
-  }, [
-    location.pathname,
-    purgeUnauthorizedSession,
-    refreshPaymentRequests,
-    refreshSubscribedWebsites,
-    setAuthenticatedUser,
-  ]);
+  }, [location.pathname, applyAuthorizedAdminState, purgeUnauthorizedSession]);
 
-  // Revalidate session on window focus, visibility change, auth state changes, and 2-minute heartbeat
+  // Revalidate session on debounced focus/visibility transitions, auth events, and 2-minute heartbeat
   useEffect(() => {
-    const revalidateSilently = () => {
+    const revalidateSilently = (forceFresh = false) => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
-      void runVerification({ silent: true });
+      void runVerification({ silent: true, forceFresh, syncData: false });
     };
 
-    const intervalId = window.setInterval(revalidateSilently, 120_000);
-    window.addEventListener('focus', revalidateSilently);
-    document.addEventListener('visibilitychange', revalidateSilently);
+    const handleFocusOrVisibility = createDebouncedFocusVisibilityHandler(
+      () => revalidateSilently(false),
+      { minIntervalMs: 5000 }
+    );
+
+    const intervalId = window.setInterval(() => revalidateSilently(true), 120_000);
+    window.addEventListener('focus', handleFocusOrVisibility);
+    document.addEventListener('visibilitychange', handleFocusOrVisibility);
 
     let unsubscribeAuth: (() => void) | undefined;
     if (isSupabaseConfigured && supabase) {
@@ -227,7 +268,7 @@ export const AdminProtectedRoute: React.FC<AdminProtectedRouteProps> = ({ childr
           event === 'USER_UPDATED' ||
           event === 'MFA_CHALLENGE_VERIFIED'
         ) {
-          void runVerification({ silent: true });
+          revalidateSilently(true);
         }
       });
       unsubscribeAuth = () => subscription.unsubscribe();
@@ -235,8 +276,8 @@ export const AdminProtectedRoute: React.FC<AdminProtectedRouteProps> = ({ childr
 
     return () => {
       window.clearInterval(intervalId);
-      window.removeEventListener('focus', revalidateSilently);
-      document.removeEventListener('visibilitychange', revalidateSilently);
+      window.removeEventListener('focus', handleFocusOrVisibility);
+      document.removeEventListener('visibilitychange', handleFocusOrVisibility);
       if (unsubscribeAuth) unsubscribeAuth();
     };
   }, [runVerification]);

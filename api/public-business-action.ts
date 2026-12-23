@@ -51,6 +51,10 @@ const FORBIDDEN_CUSTOM_FIELD_KEYS = new Set([
 
 const ACTION_RATE_BUCKETS = new Map<string, { count: number; resetAt: number }>();
 
+export function resetPublicBusinessActionRateLimitsForTests(): void {
+  ACTION_RATE_BUCKETS.clear();
+}
+
 function sendJson(res: ServerResponse, statusCode: number, payload: Record<string, unknown>) {
   const isOk = payload.ok === true || payload.success === true;
   res.statusCode = statusCode;
@@ -111,19 +115,19 @@ function getClientIp(req: IncomingMessage): string {
   return String(req.socket?.remoteAddress || 'unknown').slice(0, 64);
 }
 
-async function checkRateLimit(
-  ip: string
+async function consumePublicActionBucket(
+  bucketKey: string,
+  maxReq: number,
+  windowSec = 60
 ): Promise<{ allowed: boolean; retryAfterSec: number; unavailable?: boolean }> {
-  const bucketKey = `rl:pub-action:${ip}`;
-  const windowSec = 60;
-  const maxReq = 20;
-
   const upstashUrl = String(process.env.UPSTASH_REDIS_REST_URL || '').trim().replace(/\/+$/, '');
   const upstashToken = String(process.env.UPSTASH_REDIS_REST_TOKEN || '').trim();
   if (upstashUrl || upstashToken) {
     if (!upstashUrl.startsWith('https://') || !upstashToken) {
       return { allowed: false, retryAfterSec: 15, unavailable: true };
     }
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 3000) : null;
     try {
       const resp = await fetch(`${upstashUrl}/pipeline`, {
         method: 'POST',
@@ -136,19 +140,20 @@ async function checkRateLimit(
           ['EXPIRE', bucketKey, String(windowSec), 'NX'],
           ['TTL', bucketKey],
         ]),
+        signal: controller?.signal,
       });
-      if (!resp.ok) {
-        return { allowed: false, retryAfterSec: 15, unavailable: true };
+      if (resp.ok) {
+        const resArr = (await resp.json()) as Array<{ result?: number }>;
+        const count = Number(resArr?.[0]?.result || 0);
+        const ttl = Math.max(1, Number(resArr?.[2]?.result || windowSec));
+        if (Number.isFinite(count) && count > 0) {
+          return { allowed: count <= maxReq, retryAfterSec: ttl };
+        }
       }
-      const resArr = (await resp.json()) as Array<{ result?: number }>;
-      const count = Number(resArr?.[0]?.result || 0);
-      const ttl = Math.max(1, Number(resArr?.[2]?.result || windowSec));
-      if (!Number.isFinite(count) || count <= 0) {
-        return { allowed: false, retryAfterSec: 15, unavailable: true };
-      }
-      return { allowed: count <= maxReq, retryAfterSec: ttl };
     } catch {
-      return { allowed: false, retryAfterSec: 15, unavailable: true };
+      // Fallback to bounded local sliding bucket on transient Upstash timeout/network issue
+    } finally {
+      if (timer) clearTimeout(timer);
     }
   }
 
@@ -282,9 +287,10 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
     return;
   }
 
-  const rl = await checkRateLimit(getClientIp(req));
-  if (rl.unavailable) {
-    res.setHeader('Retry-After', String(rl.retryAfterSec));
+  const clientIp = getClientIp(req);
+  const ipRl = await consumePublicActionBucket(`rl:pub-action:ip:${clientIp}`, 60, 60);
+  if (ipRl.unavailable) {
+    res.setHeader('Retry-After', String(ipRl.retryAfterSec));
     sendJson(res, 503, {
       ok: false,
       code: 'RATE_LIMITER_UNAVAILABLE',
@@ -292,9 +298,14 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
     });
     return;
   }
-  if (!rl.allowed) {
-    res.setHeader('Retry-After', String(rl.retryAfterSec));
-    sendJson(res, 429, { ok: false, code: 'RATE_LIMITED', error: 'Too many requests. Please wait a moment.' });
+  if (!ipRl.allowed) {
+    res.setHeader('Retry-After', String(ipRl.retryAfterSec));
+    sendJson(res, 429, {
+      ok: false,
+      code: 'RATE_LIMITED',
+      retryAfterSec: ipRl.retryAfterSec,
+      error: `Too many requests. Please wait ${ipRl.retryAfterSec}s.`,
+    });
     return;
   }
 
@@ -320,6 +331,31 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
     const recordType = String(body.recordType || '').trim();
     if (!ALLOWED_PUBLIC_ACTIONS.has(recordType)) {
       sendJson(res, 400, { ok: false, error: 'Unsupported submission type.' });
+      return;
+    }
+
+    const scopedRl = await consumePublicActionBucket(
+      `rl:pub-action:${clientIp}:${subdomain}:${recordType}`,
+      20,
+      60
+    );
+    if (scopedRl.unavailable) {
+      res.setHeader('Retry-After', String(scopedRl.retryAfterSec));
+      sendJson(res, 503, {
+        ok: false,
+        code: 'RATE_LIMITER_UNAVAILABLE',
+        error: 'Storefront request throttling is temporarily unavailable. Please try again shortly.',
+      });
+      return;
+    }
+    if (!scopedRl.allowed) {
+      res.setHeader('Retry-After', String(scopedRl.retryAfterSec));
+      sendJson(res, 429, {
+        ok: false,
+        code: 'RATE_LIMITED',
+        retryAfterSec: scopedRl.retryAfterSec,
+        error: `Too many requests. Please wait ${scopedRl.retryAfterSec}s.`,
+      });
       return;
     }
 

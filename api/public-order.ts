@@ -216,6 +216,10 @@ function isAllowedStorefrontOrigin(originRaw: string): boolean {
 
 const ORDER_RATE_BUCKETS = new Map<string, { count: number; resetAt: number }>();
 
+export function resetPublicOrderRateLimitsForTests(): void {
+  ORDER_RATE_BUCKETS.clear();
+}
+
 function getClientIp(req: IncomingMessage): string {
   const rawVercel = String(req.headers['x-vercel-forwarded-for'] || '').split(',')[0].trim();
   if (rawVercel) return rawVercel.slice(0, 64);
@@ -235,11 +239,14 @@ async function checkOrderRateLimit(ip: string): Promise<{ allowed: boolean; retr
   const upstashUrl = String(process.env.UPSTASH_REDIS_REST_URL || '').trim().replace(/\/+$/, '');
   const upstashToken = String(process.env.UPSTASH_REDIS_REST_TOKEN || '').trim();
   if (upstashUrl.startsWith('https://') && upstashToken) {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 3000) : null;
     try {
       const resp = await fetch(`${upstashUrl}/pipeline`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${upstashToken}`, 'Content-Type': 'application/json' },
         body: JSON.stringify([['INCR', bucketKey], ['EXPIRE', bucketKey, String(windowSec), 'NX'], ['TTL', bucketKey]]),
+        signal: controller?.signal,
       });
       if (resp.ok) {
         const resArr = (await resp.json()) as Array<{ result?: number }>;
@@ -247,7 +254,9 @@ async function checkOrderRateLimit(ip: string): Promise<{ allowed: boolean; retr
         const ttl = Math.max(1, Number(resArr?.[2]?.result || windowSec));
         if (count > 0) return { allowed: count <= maxReq, retryAfterSec: ttl };
       }
-    } catch {}
+    } catch {} finally {
+      if (timer) clearTimeout(timer);
+    }
   }
 
   const now = Date.now();
@@ -393,7 +402,12 @@ export default async function handler(req: RequestWithBody, res: ServerResponse)
   const rl = await checkOrderRateLimit(getClientIp(req));
   if (!rl.allowed) {
     res.setHeader('Retry-After', String(rl.retryAfterSec));
-    sendJson(res, 429, { ok: false, code: 'RATE_LIMITED', error: 'Too many order requests. Please wait before retrying.' });
+    sendJson(res, 429, {
+      ok: false,
+      code: 'RATE_LIMITED',
+      retryAfterSec: rl.retryAfterSec,
+      error: `Too many order requests. Please wait ${rl.retryAfterSec}s before retrying.`,
+    });
     return;
   }
 

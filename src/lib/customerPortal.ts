@@ -10,6 +10,12 @@ import {
   SubscribedWebsite,
   WebsiteProductItem,
 } from '../types';
+import {
+  HttpStatusError,
+  formatRateLimitWaitMessage,
+  parseRetryAfterSeconds as parseSharedRetryAfterSeconds,
+  retryWithBackoff,
+} from './requestCoordinator';
 
 const GUEST_CART_STORAGE_PREFIX = 'goamaas_storefront_guest_cart_v1:';
 const CUSTOMER_CART_STORAGE_PREFIX = 'goamaas_storefront_customer_cart_v1:';
@@ -416,12 +422,8 @@ function invalidatePortalCacheByAction(subdomain: string, action: string): void 
   }
 }
 
-function parseRetryAfterSeconds(headerValue: string | null, fallback = 5): number {
-  const numeric = Number(headerValue);
-  if (Number.isFinite(numeric) && numeric > 0) {
-    return Math.min(60, Math.max(1, Math.ceil(numeric)));
-  }
-  return fallback;
+function parseRetryAfterSeconds(headerValue: string | number | null | undefined, fallback = 5): number {
+  return parseSharedRetryAfterSeconds(headerValue, fallback, 120);
 }
 
 async function callCustomerPortalApi<T>(
@@ -456,83 +458,107 @@ async function callCustomerPortalApi<T>(
     }
   }
 
+  const performFetchAttempt = async (): Promise<PortalApiCallResult<T>> => {
+    const { forceRefresh: _ignored, ...fetchInit } = init || {};
+    const resp = await fetch(path, {
+      ...fetchInit,
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        Authorization: `Bearer ${accessToken}`,
+        ...(fetchInit?.headers || {}),
+      },
+      cache: 'no-store',
+    });
+
+    if (resp.status === 429) {
+      let bodyRetryAfter: unknown;
+      const contentType = (resp.headers.get('content-type') || '').toLowerCase();
+      let message = '';
+      if (contentType.includes('application/json')) {
+        try {
+          const errBody = (await resp.json()) as {
+            error?: string;
+            message?: string;
+            retryAfterSec?: number;
+          };
+          bodyRetryAfter = errBody?.retryAfterSec;
+          if (errBody.message || errBody.error) {
+            message = errBody.message || errBody.error || '';
+          }
+        } catch {
+          // Keep default friendly message
+        }
+      }
+      const rawRetry = resp.headers.get('retry-after') ?? (bodyRetryAfter as number | undefined);
+      const retryAfterSec = parseRetryAfterSeconds(rawRetry, 5);
+      portalCooldownUntil.set(cooldownKey, Date.now() + retryAfterSec * 1000);
+      return {
+        data: null,
+        statusCode: 429,
+        retryAfterSec,
+        error: new Error(message || formatRateLimitWaitMessage(retryAfterSec, 'portal requests')),
+      };
+    }
+
+    if (method === 'GET' && (resp.status === 502 || resp.status === 503 || resp.status === 504)) {
+      throw new HttpStatusError('Temporary portal backend error.', resp.status);
+    }
+
+    const contentType = (resp.headers.get('content-type') || '').toLowerCase();
+    if (!contentType.includes('application/json')) {
+      return {
+        data: null,
+        statusCode: resp.status,
+        error: new Error('Customer portal service is currently unavailable.'),
+      };
+    }
+
+    const body = (await resp.json()) as {
+      ok?: boolean;
+      success?: boolean;
+      error?: string;
+      message?: string;
+    } & T;
+
+    if (!resp.ok || (body.ok !== true && body.success !== true)) {
+      return {
+        data: null,
+        statusCode: resp.status,
+        error: new Error(body.message || body.error || 'Request failed.'),
+      };
+    }
+
+    portalCooldownUntil.delete(cooldownKey);
+    const successResult: PortalApiCallResult<T> = {
+      data: body,
+      error: null,
+      statusCode: resp.status,
+    };
+    if (method === 'GET') {
+      portalGetResponseCache.set(cacheKey, {
+        expiresAt: Date.now() + PORTAL_GET_CACHE_TTL_MS,
+        result: successResult,
+      });
+    }
+    return successResult;
+  };
+
   const executeRequest = async (): Promise<PortalApiCallResult<T>> => {
     try {
-      const { forceRefresh: _ignored, ...fetchInit } = init || {};
-      const resp = await fetch(path, {
-        ...fetchInit,
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-          Authorization: `Bearer ${accessToken}`,
-          ...(fetchInit?.headers || {}),
-        },
-        cache: 'no-store',
-      });
-
-      if (resp.status === 429) {
-        const retryAfterSec = parseRetryAfterSeconds(resp.headers.get('retry-after'), 5);
-        portalCooldownUntil.set(cooldownKey, Date.now() + retryAfterSec * 1000);
-        const contentType = (resp.headers.get('content-type') || '').toLowerCase();
-        let message = `Too many portal requests. Please wait ${retryAfterSec}s before trying again.`;
-        if (contentType.includes('application/json')) {
-          try {
-            const errBody = (await resp.json()) as { error?: string; message?: string };
-            if (errBody.message || errBody.error) {
-              message = errBody.message || errBody.error || message;
-            }
-          } catch {
-            // Keep default friendly message
-          }
-        }
-        return {
-          data: null,
-          statusCode: 429,
-          retryAfterSec,
-          error: new Error(message),
-        };
-      }
-
-      const contentType = (resp.headers.get('content-type') || '').toLowerCase();
-      if (!contentType.includes('application/json')) {
-        return {
-          data: null,
-          statusCode: resp.status,
-          error: new Error('Customer portal service is currently unavailable.'),
-        };
-      }
-
-      const body = (await resp.json()) as {
-        ok?: boolean;
-        success?: boolean;
-        error?: string;
-        message?: string;
-      } & T;
-
-      if (!resp.ok || (body.ok !== true && body.success !== true)) {
-        return {
-          data: null,
-          statusCode: resp.status,
-          error: new Error(body.message || body.error || 'Request failed.'),
-        };
-      }
-
-      portalCooldownUntil.delete(cooldownKey);
-      const successResult: PortalApiCallResult<T> = {
-        data: body,
-        error: null,
-        statusCode: resp.status,
-      };
       if (method === 'GET') {
-        portalGetResponseCache.set(cacheKey, {
-          expiresAt: Date.now() + PORTAL_GET_CACHE_TTL_MS,
-          result: successResult,
+        return await retryWithBackoff(() => performFetchAttempt(), {
+          maxRetries: 1,
+          baseDelayMs: 350,
+          maxDelayMs: 1500,
+          retryOn429: false,
         });
       }
-      return successResult;
+      return await performFetchAttempt();
     } catch (err: unknown) {
       return {
         data: null,
+        statusCode: err instanceof HttpStatusError ? err.statusCode : undefined,
         error: err instanceof Error ? err : new Error('Network error contacting customer portal.'),
       };
     }

@@ -60,6 +60,10 @@ function isAllowedCorsOrigin(originRaw: string): boolean {
 
 const RATE_LIMIT_BUCKETS = new Map<string, { count: number; resetAt: number }>();
 
+export function resetResolveTenantRateLimitsForTests(): void {
+  RATE_LIMIT_BUCKETS.clear();
+}
+
 function getClientIp(req: IncomingMessage): string {
   const rawVercel = String(req.headers['x-vercel-forwarded-for'] || '').split(',')[0].trim();
   if (rawVercel) return rawVercel.slice(0, 64);
@@ -77,11 +81,14 @@ async function checkRateLimit(scope: string, ip: string, maxReq: number, windowS
   const upstashUrl = String(process.env.UPSTASH_REDIS_REST_URL || '').trim().replace(/\/+$/, '');
   const upstashToken = String(process.env.UPSTASH_REDIS_REST_TOKEN || '').trim();
   if (upstashUrl.startsWith('https://') && upstashToken) {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 3000) : null;
     try {
       const resp = await fetch(`${upstashUrl}/pipeline`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${upstashToken}`, 'Content-Type': 'application/json' },
         body: JSON.stringify([['INCR', bucketKey], ['EXPIRE', bucketKey, String(windowSec), 'NX'], ['TTL', bucketKey]]),
+        signal: controller?.signal,
       });
       if (resp.ok) {
         const resArr = (await resp.json()) as Array<{ result?: number }>;
@@ -89,7 +96,9 @@ async function checkRateLimit(scope: string, ip: string, maxReq: number, windowS
         const ttl = Math.max(1, Number(resArr?.[2]?.result || windowSec));
         if (count > 0) return { allowed: count <= maxReq, retryAfterSec: ttl };
       }
-    } catch {}
+    } catch {} finally {
+      if (timer) clearTimeout(timer);
+    }
   }
 
   const now = Date.now();
@@ -359,13 +368,26 @@ export default async function handler(req: RequestWithQuery, res: ServerResponse
     return;
   }
 
-  const rl = await checkRateLimit('resolve-tenant', getClientIp(req), 120, 60);
+  const isMapResolveReq = String(req.url || '').includes('resolveMapUrl=');
+  const rl = await checkRateLimit(
+    isMapResolveReq ? 'map-resolve' : 'resolve-tenant',
+    getClientIp(req),
+    isMapResolveReq ? 30 : 120,
+    60
+  );
   if (!rl.allowed) {
     res.statusCode = 429;
     res.setHeader('Retry-After', String(rl.retryAfterSec));
     res.setHeader('Content-Type', 'application/json');
     res.setHeader('Cache-Control', 'private, no-cache, no-store, max-age=0, must-revalidate');
-    res.end(JSON.stringify({ found: false, code: 'RATE_LIMITED', error: 'Too many requests. Please slow down.' }));
+    res.end(
+      JSON.stringify({
+        found: false,
+        code: 'RATE_LIMITED',
+        retryAfterSec: rl.retryAfterSec,
+        error: `Too many requests. Please wait ${rl.retryAfterSec}s.`,
+      })
+    );
     return;
   }
 

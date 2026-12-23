@@ -5,6 +5,10 @@ import {
 } from '../lib/storageCleanupFeedback';
 import { purgeLocalWebsiteCaches } from '../lib/websiteErasure';
 import {
+  createDebouncedFocusVisibilityHandler,
+  getCooldownRemainingSec,
+} from '../lib/requestCoordinator';
+import {
   Product,
   Order,
   ServiceTrialRecord,
@@ -469,24 +473,30 @@ interface AppContextType {
     confirm?: { confirmSubdomain?: string; explicitConfirmed?: boolean; reason?: string }
   ) => Promise<AdminWebsiteDeleteResult>;
   pendingStorageCleanups: WebsiteStorageCleanupJob[];
-  refreshPendingStorageCleanups: () => Promise<void>;
+  refreshPendingStorageCleanups: (options?: { forceRefresh?: boolean }) => Promise<void>;
   retryWebsiteStorageCleanup: (websiteId: string) => Promise<AdminStorageCleanupRetryResult>;
   fetchAllWebsiteErasureJobs: (
     statusFilter?: string,
-    limit?: number
+    limit?: number,
+    options?: { forceRefresh?: boolean }
   ) => Promise<{
     jobs: ErasureJobSummary[];
     schemaAudit: ErasureSchemaAudit;
     storageBuckets?: import('../lib/websiteErasure').WebsiteErasureReport['storageBuckets'];
+    statusCode?: number;
+    retryAfterSec?: number;
     error: string | null;
   }>;
-  fetchWebsiteErasureDiagnostics: (websiteId: string) => Promise<ErasureJobDiagnosticsResult>;
+  fetchWebsiteErasureDiagnostics: (
+    websiteId: string,
+    options?: { forceRefresh?: boolean }
+  ) => Promise<ErasureJobDiagnosticsResult>;
   reverifyWebsiteErasureJob: (
     websiteId: string,
     options?: { objectPaths?: string[]; reason?: string; autoRetryCleanup?: boolean }
   ) => Promise<AdminErasureReverifyResult>;
   websiteLifecycleAuditLogs: WebsiteLifecycleAuditLog[];
-  refreshWebsiteLifecycleAuditLogs: () => Promise<void>;
+  refreshWebsiteLifecycleAuditLogs: (options?: { forceRefresh?: boolean }) => Promise<void>;
   servicePricingCatalog: ServicePricingCatalogEntry[];
   isPricingCatalogLoading: boolean;
   isPricingCatalogLoaded: boolean;
@@ -494,7 +504,7 @@ interface AppContextType {
   refreshServicePricingCatalog: () => Promise<ServicePricingCatalogEntry[] | null>;
   checkSubdomainAvailability: (subdomain: string, excludeId?: string) => { available: boolean; reason?: string };
   checkSubdomainAvailabilityAsync: (subdomain: string, excludeId?: string) => Promise<{ available: boolean; reason?: string }>;
-  refreshSubscribedWebsites: () => Promise<void>;
+  refreshSubscribedWebsites: (options?: { forceRefresh?: boolean }) => Promise<void>;
   requestWebsiteContentUpdate: (websiteId: string, details: string) => void;
 
   // Subscriptions & Billing
@@ -539,7 +549,7 @@ interface AppContextType {
   ) => Promise<ApproveAndPublishResult>;
   adminRetryPublishForPayment: (requestId: string) => Promise<ApproveAndPublishResult>;
   adminRejectPayment: (requestId: string, reason: string) => Promise<{ success: boolean; message: string }>;
-  refreshPaymentRequests: (options?: { asAdmin?: boolean }) => Promise<void>;
+  refreshPaymentRequests: (options?: { asAdmin?: boolean; forceRefresh?: boolean }) => Promise<void>;
   updatePaymentGatewayConfig: (id: string, updates: Partial<PaymentGatewayConfig>) => Promise<boolean>;
   publishWebsite: (websiteId: string) => Promise<{ success: boolean; message: string }>;
   unpublishWebsite: (websiteId: string) => Promise<{ success: boolean; message: string }>;
@@ -679,13 +689,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [storeInitError, setStoreInitError] = useState<string | null>(null);
 
   const userRef = useRef<User | null>(user);
+  const roleRef = useRef<UserRole>(role);
   const isAuthLoadingRef = useRef<boolean>(isAuthLoading);
   const storesRef = useRef<Store[]>(stores);
   const activeStoreIdRef = useRef<string>(activeStoreId);
+  const lastWebsitesFetchAtRef = useRef<number>(0);
+  const lastPaymentsFetchAtRef = useRef<number>(0);
+  const lastCleanupsFetchAtRef = useRef<number>(0);
+  const lastAuditLogsFetchAtRef = useRef<number>(0);
+  const lastOrdersFetchAtRef = useRef<number>(0);
+  const lastCustomersFetchAtRef = useRef<number>(0);
 
   useEffect(() => {
     userRef.current = user;
   }, [user]);
+  useEffect(() => {
+    roleRef.current = role;
+  }, [role]);
+  useEffect(() => {
+    sessionScopeRef.current = sessionScope;
+  }, [sessionScope]);
   useEffect(() => {
     isAuthLoadingRef.current = isAuthLoading;
   }, [isAuthLoading]);
@@ -3461,10 +3484,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const refreshStoreOrders = useCallback(
-    async (options?: { silent?: boolean }) => {
+    async (options?: { silent?: boolean; forceRefresh?: boolean }) => {
       if (!isSupabaseConfigured || !supabase || !user?.id || merchantStoreIds.length === 0) {
         return;
       }
+      if (!options?.forceRefresh && getCooldownRemainingSec('supabase:rest:orders') > 0) {
+        return;
+      }
+      const now = Date.now();
+      if (!options?.forceRefresh && now - lastOrdersFetchAtRef.current < 3000) {
+        return;
+      }
+      lastOrdersFetchAtRef.current = now;
       if (!options?.silent) {
         setIsOrdersLoading(true);
       }
@@ -3490,10 +3521,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const refreshStoreCustomers = useCallback(
-    async (_options?: { silent?: boolean }) => {
+    async (options?: { silent?: boolean; forceRefresh?: boolean }) => {
       if (!isSupabaseConfigured || !supabase || !user?.id || merchantStoreIds.length === 0) {
         return;
       }
+      if (!options?.forceRefresh && getCooldownRemainingSec('supabase:rest:customers') > 0) {
+        return;
+      }
+      const now = Date.now();
+      if (!options?.forceRefresh && now - lastCustomersFetchAtRef.current < 3000) {
+        return;
+      }
+      lastCustomersFetchAtRef.current = now;
       const res = await fetchCustomersForStoresFromDb(merchantStoreIds);
       if (!res.error && res.data) {
         setCustomers(res.data);
@@ -4486,26 +4525,40 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [isWebsitesLoading, setIsWebsitesLoading] = useState(false);
   const [websitesLoadError, setWebsitesLoadError] = useState<string | null>(null);
 
-  const refreshSubscribedWebsites = useCallback(async () => {
-    if (!isSupabaseConfigured || !supabase || !userRef.current?.id) return;
-    setIsWebsitesLoading(true);
-    try {
-      const { data, error } = await fetchUserSubscribedWebsitesFromDb();
-      if (!error && data) {
-        setWebsitesLoadError(null);
-        setSubscribedWebsites(data);
-      } else if (error) {
-        setWebsitesLoadError(error.message || 'Failed to load websites from database.');
-        console.warn('[GoAMAAS] Failed to load websites from database:', error);
+  const refreshSubscribedWebsites = useCallback(
+    async (options?: { forceRefresh?: boolean }) => {
+      if (!isSupabaseConfigured || !supabase || !userRef.current?.id) return;
+      if (
+        !options?.forceRefresh &&
+        getCooldownRemainingSec('supabase:rest:subscribed_websites') > 0
+      ) {
+        return;
       }
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Failed to load websites from database.';
-      setWebsitesLoadError(msg);
-      console.warn('[GoAMAAS] Error loading websites:', err);
-    } finally {
-      setIsWebsitesLoading(false);
-    }
-  }, []);
+      const now = Date.now();
+      if (!options?.forceRefresh && now - lastWebsitesFetchAtRef.current < 3000) {
+        return;
+      }
+      lastWebsitesFetchAtRef.current = now;
+      setIsWebsitesLoading(true);
+      try {
+        const { data, error } = await fetchUserSubscribedWebsitesFromDb();
+        if (!error && data) {
+          setWebsitesLoadError(null);
+          setSubscribedWebsites(data);
+        } else if (error) {
+          setWebsitesLoadError(error.message || 'Failed to load websites from database.');
+          console.warn('[GoAMAAS] Failed to load websites from database:', error);
+        }
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : 'Failed to load websites from database.';
+        setWebsitesLoadError(msg);
+        console.warn('[GoAMAAS] Error loading websites:', err);
+      } finally {
+        setIsWebsitesLoading(false);
+      }
+    },
+    []
+  );
 
   useEffect(() => {
     if (!isAuthLoading && user?.id && isSupabaseConfigured) {
@@ -5412,26 +5465,72 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, []);
 
-  const refreshWebsiteLifecycleAuditLogs = useCallback(async () => {
-    if (!isSupabaseConfigured || !supabase || !user?.id || role !== 'admin' || user.role !== 'admin') {
-      return;
-    }
-    const { data, error } = await fetchWebsiteLifecycleAuditLogsFromDb(100);
-    if (!error && data) {
-      setWebsiteLifecycleAuditLogs(data);
-    }
-  }, [user?.id, user?.role, role]);
+  const refreshWebsiteLifecycleAuditLogs = useCallback(
+    async (options?: { forceRefresh?: boolean }) => {
+      const currentUser = userRef.current;
+      const currentRole = roleRef.current;
+      if (
+        !isSupabaseConfigured ||
+        !supabase ||
+        !currentUser?.id ||
+        currentRole !== 'admin' ||
+        currentUser.role !== 'admin'
+      ) {
+        return;
+      }
+      if (
+        !options?.forceRefresh &&
+        getCooldownRemainingSec('supabase:rest:website_lifecycle_audit_logs') > 0
+      ) {
+        return;
+      }
+      const now = Date.now();
+      if (!options?.forceRefresh && now - lastAuditLogsFetchAtRef.current < 3000) {
+        return;
+      }
+      lastAuditLogsFetchAtRef.current = now;
+      const { data, error } = await fetchWebsiteLifecycleAuditLogsFromDb(100);
+      if (!error && data) {
+        setWebsiteLifecycleAuditLogs(data);
+      }
+    },
+    []
+  );
 
-  const refreshPendingStorageCleanups = useCallback(async () => {
-    if (!isSupabaseConfigured || !supabase || !user?.id || role !== 'admin' || user.role !== 'admin') {
-      setPendingStorageCleanups([]);
-      return;
-    }
-    const { data, error } = await fetchPendingWebsiteStorageCleanupsFromDb();
-    if (!error && Array.isArray(data)) {
-      setPendingStorageCleanups(data);
-    }
-  }, [user?.id, user?.role, role]);
+  const refreshPendingStorageCleanups = useCallback(
+    async (options?: { forceRefresh?: boolean }) => {
+      const currentUser = userRef.current;
+      const currentRole = roleRef.current;
+      if (
+        !isSupabaseConfigured ||
+        !supabase ||
+        !currentUser?.id ||
+        currentRole !== 'admin' ||
+        currentUser.role !== 'admin'
+      ) {
+        setPendingStorageCleanups([]);
+        return;
+      }
+      if (
+        !options?.forceRefresh &&
+        getCooldownRemainingSec('api:admin-action:read') > 0
+      ) {
+        return;
+      }
+      const now = Date.now();
+      if (!options?.forceRefresh && now - lastCleanupsFetchAtRef.current < 3000) {
+        return;
+      }
+      lastCleanupsFetchAtRef.current = now;
+      const { data, error } = await fetchPendingWebsiteStorageCleanupsFromDb({
+        forceRefresh: options?.forceRefresh,
+      });
+      if (!error && Array.isArray(data)) {
+        setPendingStorageCleanups(data);
+      }
+    },
+    []
+  );
 
   useEffect(() => {
     if (isSupabaseConfigured && user?.id && role === 'admin' && user.role === 'admin') {
@@ -5443,539 +5542,573 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [user?.id, user?.role, role, refreshWebsiteLifecycleAuditLogs, refreshPendingStorageCleanups]);
 
-  const renewSubscribedWebsite = async (
-    id: string,
-    reason?: string
-  ): Promise<{ success: boolean; message: string }> => {
-    const site = subscribedWebsites.find((w) => w.id === id);
-    if (!site) return { success: false, message: 'Website not found' };
+  const renewSubscribedWebsite = useCallback(
+    async (id: string, reason?: string): Promise<{ success: boolean; message: string }> => {
+      const site = subscribedWebsitesRef.current.find((w) => w.id === id);
+      if (!site) return { success: false, message: 'Website not found' };
 
-    if (site.paymentStatus !== 'paid') {
-      const msg = 'Cannot renew an unpaid website. Verify and approve a payment submission first.';
-      showToast(msg, 'error');
-      return { success: false, message: msg };
-    }
-
-    const cleanReason = (reason || '').trim();
-    if (!cleanReason) {
-      const msg = 'An explicit administrative reason is required to renew a website.';
-      showToast(msg, 'warning');
-      return { success: false, message: msg };
-    }
-
-    if (isSupabaseConfigured) {
-      const serverCheck = await verifyServerAdminSession();
-      if (
-        serverCheck.status !== 'authorized' ||
-        !serverCheck.admin ||
-        !isAuthorizedAdminEmail(serverCheck.admin.email)
-      ) {
-        const msg =
-          serverCheck.message ||
-          'Unauthorized: Verified platform administrator role with TOTP MFA is required to renew subscriptions.';
+      if (site.paymentStatus !== 'paid') {
+        const msg = 'Cannot renew an unpaid website. Verify and approve a payment submission first.';
         showToast(msg, 'error');
         return { success: false, message: msg };
       }
-      const res = await adminUpdateWebsiteLifecycleInDb(id, 'renew', cleanReason);
-      if (!res.success) {
-        showToast(res.message || 'Failed to renew website subscription', 'error');
-        return { success: false, message: res.message || 'Failed to renew website subscription' };
-      }
-      await Promise.all([refreshSubscribedWebsites(), refreshWebsiteLifecycleAuditLogs()]);
-      const msg = res.message || 'Subscription renewed for 30 days.';
-      showToast(msg, 'success');
-      return { success: true, message: msg };
-    }
 
-    const nextDate = new Date();
-    nextDate.setDate(nextDate.getDate() + 30);
-    const formattedNext = nextDate.toISOString().split('T')[0];
-
-    await updateSubscribedWebsite(id, {
-      subscriptionStatus: 'active',
-      nextBillingDate: formattedNext,
-      gracePeriodEndsAt: undefined,
-      notes: cleanReason,
-    });
-    setWebsiteLifecycleAuditLogs((prev) => [
-      {
-        id: `audit-${Date.now()}`,
-        websiteId: id,
-        adminId: user?.id || 'admin',
-        action: 'renew',
-        reason: cleanReason,
-        previousStatus: site.subscriptionStatus,
-        newStatus: 'active',
-        previousDeploymentStatus: site.deploymentStatus,
-        newDeploymentStatus: site.deploymentStatus,
-        paymentStatusSnapshot: site.paymentStatus,
-        previousPeriodEnd: site.nextBillingDate,
-        newPeriodEnd: formattedNext,
-        createdAt: new Date().toISOString(),
-      },
-      ...prev,
-    ]);
-    const msg = `Subscription renewed for 30 days until ${formattedNext}`;
-    showToast(msg, 'success');
-    return { success: true, message: msg };
-  };
-
-  const suspendSubscribedWebsite = async (
-    id: string,
-    reason?: string
-  ): Promise<{ success: boolean; message: string }> => {
-    const site = subscribedWebsites.find((w) => w.id === id);
-    const cleanReason = (reason || '').trim();
-    if (!cleanReason) {
-      const msg = 'An explicit administrative reason is required to suspend a website.';
-      showToast(msg, 'warning');
-      return { success: false, message: msg };
-    }
-
-    if (isSupabaseConfigured) {
-      const serverCheck = await verifyServerAdminSession();
-      if (
-        serverCheck.status !== 'authorized' ||
-        !serverCheck.admin ||
-        !isAuthorizedAdminEmail(serverCheck.admin.email)
-      ) {
-        const msg =
-          serverCheck.message ||
-          'Unauthorized: Verified platform administrator role with TOTP MFA is required to suspend websites.';
-        showToast(msg, 'error');
+      const cleanReason = (reason || '').trim();
+      if (!cleanReason) {
+        const msg = 'An explicit administrative reason is required to renew a website.';
+        showToast(msg, 'warning');
         return { success: false, message: msg };
       }
-      const res = await adminUpdateWebsiteLifecycleInDb(id, 'suspend', cleanReason);
-      if (!res.success) {
-        showToast(res.message || 'Failed to suspend website', 'error');
-        return { success: false, message: res.message || 'Failed to suspend website' };
-      }
-      await Promise.all([refreshSubscribedWebsites(), refreshWebsiteLifecycleAuditLogs()]);
-      const msg = res.message || `Website has been suspended: ${cleanReason}`;
-      showToast(msg, 'warning');
-      return { success: true, message: msg };
-    }
 
-    await updateSubscribedWebsite(id, {
-      subscriptionStatus: 'suspended',
-      deploymentStatus: 'suspended',
-      notes: cleanReason,
-    });
-    setWebsiteLifecycleAuditLogs((prev) => [
-      {
-        id: `audit-${Date.now()}`,
-        websiteId: id,
-        adminId: user?.id || 'admin',
-        action: 'suspend',
-        reason: cleanReason,
-        previousStatus: site?.subscriptionStatus || null,
-        newStatus: 'suspended',
-        previousDeploymentStatus: site?.deploymentStatus || null,
-        newDeploymentStatus: 'suspended',
-        paymentStatusSnapshot: site?.paymentStatus || null,
-        createdAt: new Date().toISOString(),
-      },
-      ...prev,
-    ]);
-    const msg = `Website has been suspended: ${cleanReason}`;
-    showToast(msg, 'warning');
-    return { success: true, message: msg };
-  };
-
-  const reactivateSubscribedWebsite = async (
-    id: string,
-    reason?: string
-  ): Promise<{ success: boolean; message: string }> => {
-    const site = subscribedWebsites.find((w) => w.id === id);
-    if (site && site.paymentStatus !== 'paid') {
-      const msg = 'Cannot reactivate an unpaid website. Verify and approve a payment submission first.';
-      showToast(msg, 'error');
-      return { success: false, message: msg };
-    }
-
-    const cleanReason = (reason || '').trim();
-    if (!cleanReason) {
-      const msg = 'An explicit administrative reason is required to reactivate a website.';
-      showToast(msg, 'warning');
-      return { success: false, message: msg };
-    }
-
-    if (isSupabaseConfigured) {
-      const serverCheck = await verifyServerAdminSession();
-      if (
-        serverCheck.status !== 'authorized' ||
-        !serverCheck.admin ||
-        !isAuthorizedAdminEmail(serverCheck.admin.email)
-      ) {
-        const msg =
-          serverCheck.message ||
-          'Unauthorized: Verified platform administrator role with TOTP MFA is required to reactivate websites.';
-        showToast(msg, 'error');
-        return { success: false, message: msg };
-      }
-      const res = await adminUpdateWebsiteLifecycleInDb(id, 'reactivate', cleanReason);
-      if (!res.success) {
-        showToast(res.message || 'Failed to reactivate website', 'error');
-        return { success: false, message: res.message || 'Failed to reactivate website' };
-      }
-      await Promise.all([refreshSubscribedWebsites(), refreshWebsiteLifecycleAuditLogs()]);
-      const msg = res.message || 'Website has been reactivated and brought online';
-      showToast(msg, 'success');
-      return { success: true, message: msg };
-    }
-
-    await updateSubscribedWebsite(id, {
-      subscriptionStatus: 'active',
-      deploymentStatus: 'live',
-      notes: cleanReason,
-    });
-    setWebsiteLifecycleAuditLogs((prev) => [
-      {
-        id: `audit-${Date.now()}`,
-        websiteId: id,
-        adminId: user?.id || 'admin',
-        action: 'reactivate',
-        reason: cleanReason,
-        previousStatus: site?.subscriptionStatus || null,
-        newStatus: 'active',
-        previousDeploymentStatus: site?.deploymentStatus || null,
-        newDeploymentStatus: 'live',
-        paymentStatusSnapshot: site?.paymentStatus || null,
-        createdAt: new Date().toISOString(),
-      },
-      ...prev,
-    ]);
-    const msg = 'Website has been reactivated and brought online';
-    showToast(msg, 'success');
-    return { success: true, message: msg };
-  };
-
-  const retryWebsiteStorageCleanup = async (
-    websiteId: string
-  ): Promise<AdminStorageCleanupRetryResult> => {
-    if (!isSupabaseConfigured) {
-      if (role !== 'admin') {
-        const msg = 'Unauthorized: Only verified administrators can retry storage cleanup.';
-        showToast(msg, 'error');
-        return { success: false, message: msg };
-      }
-      const msg =
-        'Supabase is not configured. Storage cleanup retry requires a live server connection.';
-      showToast(msg, 'error');
-      return {
-        success: false,
-        code: 'SUPABASE_NOT_CONFIGURED',
-        message: msg,
-      };
-    }
-
-    const serverCheck = await verifyServerAdminSession();
-    if (
-      serverCheck.status !== 'authorized' ||
-      !serverCheck.admin ||
-      !isAuthorizedAdminEmail(serverCheck.admin.email)
-    ) {
-      const msg =
-        serverCheck.message ||
-        'Unauthorized: Verified platform administrator role with TOTP MFA is required.';
-      showToast(msg, 'error');
-      return { success: false, message: msg };
-    }
-
-    const res = await adminRetryWebsiteStorageCleanupInDb(websiteId);
-    await Promise.all([refreshPendingStorageCleanups(), refreshWebsiteLifecycleAuditLogs()]);
-
-    if (!res.success) {
-      const msg = res.message || res.error?.message || 'Storage cleanup retry failed.';
-      showToast(msg, 'error');
-      return {
-        ...res,
-        success: false,
-        message: msg,
-      };
-    }
-
-    const retryToastVariant = getRetryStorageCleanupToastVariant(res);
-    if (retryToastVariant === 'warning') {
-      showToast(
-        res.storageCleanupWarning || res.message || 'Storage cleanup result could not be recorded.',
-        'warning'
-      );
-    } else {
-      showToast(res.message || 'Storage asset cleanup completed.', 'success');
-    }
-    return res;
-  };
-
-  const fetchAllWebsiteErasureJobs = async (
-    statusFilter: string = 'all',
-    limit: number = 100
-  ): Promise<{
-    jobs: ErasureJobSummary[];
-    schemaAudit: ErasureSchemaAudit;
-    storageBuckets?: import('../lib/websiteErasure').WebsiteErasureReport['storageBuckets'];
-    error: string | null;
-  }> => {
-    const emptyAudit: ErasureSchemaAudit = { uninventoriedTables: [], uninventoriedCount: 0 };
-    if (!isSupabaseConfigured) {
-      return { jobs: [], schemaAudit: emptyAudit, error: null };
-    }
-    const serverCheck = await verifyServerAdminSession();
-    if (
-      serverCheck.status !== 'authorized' ||
-      !serverCheck.admin ||
-      !isAuthorizedAdminEmail(serverCheck.admin.email)
-    ) {
-      return {
-        jobs: [],
-        schemaAudit: emptyAudit,
-        error:
-          serverCheck.message ||
-          'Unauthorized: Verified platform administrator role with TOTP MFA is required.',
-      };
-    }
-    const res = await fetchAllWebsiteErasureJobsFromDb(statusFilter, limit);
-    return {
-      jobs: res.jobs,
-      schemaAudit: res.schemaAudit,
-      storageBuckets: res.storageBuckets,
-      error: res.error ? res.error.message : null,
-    };
-  };
-
-  const fetchWebsiteErasureDiagnostics = async (
-    websiteId: string
-  ): Promise<ErasureJobDiagnosticsResult> => {
-    const emptyAudit: ErasureSchemaAudit = { uninventoriedTables: [], uninventoriedCount: 0 };
-    if (!isSupabaseConfigured) {
-      return {
-        success: false,
-        code: 'SUPABASE_NOT_CONFIGURED',
-        message: 'Supabase is not configured. Live database diagnostics are unavailable.',
-        websiteId,
-        job: null,
-        objects: [],
-        blockingReferences: [],
-        schemaAudit: emptyAudit,
-      };
-    }
-    const serverCheck = await verifyServerAdminSession();
-    if (
-      serverCheck.status !== 'authorized' ||
-      !serverCheck.admin ||
-      !isAuthorizedAdminEmail(serverCheck.admin.email)
-    ) {
-      return {
-        success: false,
-        code: 'FORBIDDEN_ADMIN_REQUIRED',
-        message:
-          serverCheck.message ||
-          'Unauthorized: Verified platform administrator role with TOTP MFA is required.',
-        websiteId,
-        job: null,
-        objects: [],
-        blockingReferences: [],
-        schemaAudit: emptyAudit,
-      };
-    }
-    return fetchWebsiteErasureDiagnosticsFromDb(websiteId);
-  };
-
-  const reverifyWebsiteErasureJob = async (
-    websiteId: string,
-    options?: { objectPaths?: string[]; reason?: string; autoRetryCleanup?: boolean }
-  ): Promise<AdminErasureReverifyResult> => {
-    if (!isSupabaseConfigured) {
-      const msg = 'Supabase is not configured. Fresh verification requires a live connection.';
-      showToast(msg, 'error');
-      return {
-        success: false,
-        code: 'SUPABASE_NOT_CONFIGURED',
-        message: msg,
-        reverifiedPaths: [],
-        stillBlocked: [],
-      };
-    }
-    const serverCheck = await verifyServerAdminSession();
-    if (
-      serverCheck.status !== 'authorized' ||
-      !serverCheck.admin ||
-      !isAuthorizedAdminEmail(serverCheck.admin.email)
-    ) {
-      const msg =
-        serverCheck.message ||
-        'Unauthorized: Verified platform administrator role with TOTP MFA is required.';
-      showToast(msg, 'error');
-      return {
-        success: false,
-        code: 'FORBIDDEN_ADMIN_REQUIRED',
-        message: msg,
-        reverifiedPaths: [],
-        stillBlocked: [],
-      };
-    }
-
-    const res = await adminReverifyWebsiteErasureJobInDb(websiteId, options);
-    await Promise.all([refreshPendingStorageCleanups(), refreshWebsiteLifecycleAuditLogs()]);
-
-    if (!res.success) {
-      showToast(res.message || 'Fresh verification request failed.', 'error');
-      return res;
-    }
-
-    if (res.stillBlocked.length > 0 || res.manualReviewRequired || res.cleanupStatus === 'partial_failed') {
-      showToast(
-        res.storageCleanupWarning ||
-          res.message ||
-          `${res.stillBlocked.length} object(s) remain preserved pending reference clearance.`,
-        'warning'
-      );
-    } else {
-      showToast(res.message || 'Objects re-verified and erased cleanly.', 'success');
-    }
-    return res;
-  };
-
-  const adminDeleteSubscribedWebsite = async (
-    id: string,
-    confirm?: { confirmSubdomain?: string; explicitConfirmed?: boolean; reason?: string }
-  ): Promise<AdminWebsiteDeleteResult> => {
-    if (isSupabaseConfigured) {
-      const serverCheck = await verifyServerAdminSession();
-      if (
-        serverCheck.status !== 'authorized' ||
-        !serverCheck.admin ||
-        !isAuthorizedAdminEmail(serverCheck.admin.email)
-      ) {
-        const msg =
-          serverCheck.message ||
-          'Unauthorized: Verified platform administrator role with TOTP MFA is required to delete websites.';
-        showToast(msg, 'error');
-        return { success: false, message: msg };
-      }
-    } else if (role !== 'admin') {
-      const msg = 'Unauthorized: Only verified administrators can delete websites.';
-      showToast(msg, 'error');
-      return { success: false, message: msg };
-    }
-
-    if (inFlightWebsiteDeletionIdsRef.current.has(id)) {
-      const msg = 'Permanent deletion for this website is already in progress.';
-      return { success: false, message: msg };
-    }
-
-    const targetSite = subscribedWebsites.find((w) => w.id === id);
-    const effectiveConfirm = {
-      confirmSubdomain: confirm?.confirmSubdomain || '',
-      explicitConfirmed: confirm?.explicitConfirmed === true,
-      ...(confirm?.reason ? { reason: confirm.reason } : {}),
-    };
-
-    inFlightWebsiteDeletionIdsRef.current.add(id);
-    try {
       if (isSupabaseConfigured) {
-        const res = await adminDeleteSubscribedWebsiteInDb(id, effectiveConfirm);
-        if (!res.success) {
-          const msg = res.message || res.error?.message || 'Failed to permanently delete website';
+        const serverCheck = await verifyServerAdminSession();
+        if (
+          serverCheck.status !== 'authorized' ||
+          !serverCheck.admin ||
+          !isAuthorizedAdminEmail(serverCheck.admin.email)
+        ) {
+          const msg =
+            serverCheck.message ||
+            'Unauthorized: Verified platform administrator role with TOTP MFA is required to renew subscriptions.';
           showToast(msg, 'error');
-          return {
-            ...res,
-            success: false,
-            message: msg,
-          };
+          return { success: false, message: msg };
         }
-
-        const deletedStoreId = res.deletedStoreId || null;
-        const hasServerDeletedProdList = Array.isArray(res.deletedProductIds);
-        const deletedProdIdSet = new Set(
-          hasServerDeletedProdList
-            ? res.deletedProductIds!
-            : products
-                .filter(
-                  (p) =>
-                    (deletedStoreId !== null && p.storeId === deletedStoreId) ||
-                    (p.websiteId === id && res.isSharedStore !== true && res.storePreserved !== true)
-                )
-                .map((p) => p.id)
-        );
-        const preservedSharedSet = new Set(
-          Array.isArray(res.preservedSharedProductIds) ? res.preservedSharedProductIds : []
-        );
-
-        setSubscribedWebsites((prev) => prev.filter((w) => w.id !== id));
-
-        if (deletedStoreId !== null) {
-          setProducts((prev) =>
-            prev.filter((p) => p.storeId !== deletedStoreId && !deletedProdIdSet.has(p.id))
-          );
-          setStores((prev) => prev.filter((s) => s.id !== deletedStoreId));
-          setOrders((prev) => prev.filter((o) => o.storeId !== deletedStoreId));
-          setCustomers((prev) => prev.filter((c) => c.storeId !== deletedStoreId));
-          setInventoryLogs((prev) =>
-            prev.filter((l) => l.storeId !== deletedStoreId && !deletedProdIdSet.has(l.productId))
-          );
-          if (activeStoreId === deletedStoreId) {
-            setTeamMembers([]);
-            setActiveStoreIdState('');
-          }
-        } else {
-          setProducts((prev) =>
-            prev
-              .filter((p) => !deletedProdIdSet.has(p.id))
-              .map((p) =>
-                p.websiteId === id || preservedSharedSet.has(p.id)
-                  ? { ...p, websiteId: undefined }
-                  : p
-              )
-          );
-          if (deletedProdIdSet.size > 0) {
-            setInventoryLogs((prev) => prev.filter((l) => !deletedProdIdSet.has(l.productId)));
-          }
+        const res = await adminUpdateWebsiteLifecycleInDb(id, 'renew', cleanReason);
+        if (!res.success) {
+          showToast(res.message || 'Failed to renew website subscription', 'error');
+          return { success: false, message: res.message || 'Failed to renew website subscription' };
         }
-
-        purgeLocalWebsiteCaches(id, deletedStoreId);
-
         await Promise.all([
-          refreshSubscribedWebsites(),
-          refreshWebsiteLifecycleAuditLogs(),
-          refreshPendingStorageCleanups(),
+          refreshSubscribedWebsites({ forceRefresh: true }),
+          refreshWebsiteLifecycleAuditLogs({ forceRefresh: true }),
         ]);
-        const baseOkMsg =
-          res.message ||
-          'Website and all exclusively associated store data were permanently deleted.';
-        const recordingPrefix =
-          res.storageCleanupRecordingFailed === true
-            ? `Cleanup Executed — Result Not Recorded${
-                res.storageCleanupRecordingErrorCode
-                  ? ` (${res.storageCleanupRecordingErrorCode})`
-                  : ''
-              }: `
-            : '';
-        const okMsg = res.storageCleanupWarning
-          ? `${recordingPrefix}${baseOkMsg} Warning: ${res.storageCleanupWarning}`
-          : res.storageCleanupRecordingFailed === true
-          ? `${recordingPrefix}${baseOkMsg} Storage cleanup result was not recorded in the database.`
-          : baseOkMsg;
-        showToast(okMsg, getDeleteWebsiteToastVariant(res));
+        const msg = res.message || 'Subscription renewed for 30 days.';
+        showToast(msg, 'success');
+        return { success: true, message: msg };
+      }
+
+      const nextDate = new Date();
+      nextDate.setDate(nextDate.getDate() + 30);
+      const formattedNext = nextDate.toISOString().split('T')[0];
+
+      await updateSubscribedWebsite(id, {
+        subscriptionStatus: 'active',
+        nextBillingDate: formattedNext,
+        gracePeriodEndsAt: undefined,
+        notes: cleanReason,
+      });
+      setWebsiteLifecycleAuditLogs((prev) => [
+        {
+          id: `audit-${Date.now()}`,
+          websiteId: id,
+          adminId: userRef.current?.id || 'admin',
+          action: 'renew',
+          reason: cleanReason,
+          previousStatus: site.subscriptionStatus,
+          newStatus: 'active',
+          previousDeploymentStatus: site.deploymentStatus,
+          newDeploymentStatus: site.deploymentStatus,
+          paymentStatusSnapshot: site.paymentStatus,
+          previousPeriodEnd: site.nextBillingDate,
+          newPeriodEnd: formattedNext,
+          createdAt: new Date().toISOString(),
+        },
+        ...prev,
+      ]);
+      const msg = `Subscription renewed for 30 days until ${formattedNext}`;
+      showToast(msg, 'success');
+      return { success: true, message: msg };
+    },
+    [refreshSubscribedWebsites, refreshWebsiteLifecycleAuditLogs, showToast, updateSubscribedWebsite]
+  );
+
+  const suspendSubscribedWebsite = useCallback(
+    async (id: string, reason?: string): Promise<{ success: boolean; message: string }> => {
+      const site = subscribedWebsitesRef.current.find((w) => w.id === id);
+      const cleanReason = (reason || '').trim();
+      if (!cleanReason) {
+        const msg = 'An explicit administrative reason is required to suspend a website.';
+        showToast(msg, 'warning');
+        return { success: false, message: msg };
+      }
+
+      if (isSupabaseConfigured) {
+        const serverCheck = await verifyServerAdminSession();
+        if (
+          serverCheck.status !== 'authorized' ||
+          !serverCheck.admin ||
+          !isAuthorizedAdminEmail(serverCheck.admin.email)
+        ) {
+          const msg =
+            serverCheck.message ||
+            'Unauthorized: Verified platform administrator role with TOTP MFA is required to suspend websites.';
+          showToast(msg, 'error');
+          return { success: false, message: msg };
+        }
+        const res = await adminUpdateWebsiteLifecycleInDb(id, 'suspend', cleanReason);
+        if (!res.success) {
+          showToast(res.message || 'Failed to suspend website', 'error');
+          return { success: false, message: res.message || 'Failed to suspend website' };
+        }
+        await Promise.all([
+          refreshSubscribedWebsites({ forceRefresh: true }),
+          refreshWebsiteLifecycleAuditLogs({ forceRefresh: true }),
+        ]);
+        const msg = res.message || `Website has been suspended: ${cleanReason}`;
+        showToast(msg, 'warning');
+        return { success: true, message: msg };
+      }
+
+      await updateSubscribedWebsite(id, {
+        subscriptionStatus: 'suspended',
+        deploymentStatus: 'suspended',
+        notes: cleanReason,
+      });
+      setWebsiteLifecycleAuditLogs((prev) => [
+        {
+          id: `audit-${Date.now()}`,
+          websiteId: id,
+          adminId: userRef.current?.id || 'admin',
+          action: 'suspend',
+          reason: cleanReason,
+          previousStatus: site?.subscriptionStatus || null,
+          newStatus: 'suspended',
+          previousDeploymentStatus: site?.deploymentStatus || null,
+          newDeploymentStatus: 'suspended',
+          paymentStatusSnapshot: site?.paymentStatus || null,
+          createdAt: new Date().toISOString(),
+        },
+        ...prev,
+      ]);
+      const msg = `Website has been suspended: ${cleanReason}`;
+      showToast(msg, 'warning');
+      return { success: true, message: msg };
+    },
+    [refreshSubscribedWebsites, refreshWebsiteLifecycleAuditLogs, showToast, updateSubscribedWebsite]
+  );
+
+  const reactivateSubscribedWebsite = useCallback(
+    async (id: string, reason?: string): Promise<{ success: boolean; message: string }> => {
+      const site = subscribedWebsitesRef.current.find((w) => w.id === id);
+      if (site && site.paymentStatus !== 'paid') {
+        const msg = 'Cannot reactivate an unpaid website. Verify and approve a payment submission first.';
+        showToast(msg, 'error');
+        return { success: false, message: msg };
+      }
+
+      const cleanReason = (reason || '').trim();
+      if (!cleanReason) {
+        const msg = 'An explicit administrative reason is required to reactivate a website.';
+        showToast(msg, 'warning');
+        return { success: false, message: msg };
+      }
+
+      if (isSupabaseConfigured) {
+        const serverCheck = await verifyServerAdminSession();
+        if (
+          serverCheck.status !== 'authorized' ||
+          !serverCheck.admin ||
+          !isAuthorizedAdminEmail(serverCheck.admin.email)
+        ) {
+          const msg =
+            serverCheck.message ||
+            'Unauthorized: Verified platform administrator role with TOTP MFA is required to reactivate websites.';
+          showToast(msg, 'error');
+          return { success: false, message: msg };
+        }
+        const res = await adminUpdateWebsiteLifecycleInDb(id, 'reactivate', cleanReason);
+        if (!res.success) {
+          showToast(res.message || 'Failed to reactivate website', 'error');
+          return { success: false, message: res.message || 'Failed to reactivate website' };
+        }
+        await Promise.all([
+          refreshSubscribedWebsites({ forceRefresh: true }),
+          refreshWebsiteLifecycleAuditLogs({ forceRefresh: true }),
+        ]);
+        const msg = res.message || 'Website has been reactivated and brought online';
+        showToast(msg, 'success');
+        return { success: true, message: msg };
+      }
+
+      await updateSubscribedWebsite(id, {
+        subscriptionStatus: 'active',
+        deploymentStatus: 'live',
+        notes: cleanReason,
+      });
+      setWebsiteLifecycleAuditLogs((prev) => [
+        {
+          id: `audit-${Date.now()}`,
+          websiteId: id,
+          adminId: userRef.current?.id || 'admin',
+          action: 'reactivate',
+          reason: cleanReason,
+          previousStatus: site?.subscriptionStatus || null,
+          newStatus: 'active',
+          previousDeploymentStatus: site?.deploymentStatus || null,
+          newDeploymentStatus: 'live',
+          paymentStatusSnapshot: site?.paymentStatus || null,
+          createdAt: new Date().toISOString(),
+        },
+        ...prev,
+      ]);
+      const msg = 'Website has been reactivated and brought online';
+      showToast(msg, 'success');
+      return { success: true, message: msg };
+    },
+    [refreshSubscribedWebsites, refreshWebsiteLifecycleAuditLogs, showToast, updateSubscribedWebsite]
+  );
+
+  const retryWebsiteStorageCleanup = useCallback(
+    async (websiteId: string): Promise<AdminStorageCleanupRetryResult> => {
+      if (!isSupabaseConfigured) {
+        if (roleRef.current !== 'admin') {
+          const msg = 'Unauthorized: Only verified administrators can retry storage cleanup.';
+          showToast(msg, 'error');
+          return { success: false, message: msg };
+        }
+        const msg =
+          'Supabase is not configured. Storage cleanup retry requires a live server connection.';
+        showToast(msg, 'error');
         return {
-          ...res,
-          success: true,
-          message: okMsg,
+          success: false,
+          code: 'SUPABASE_NOT_CONFIGURED',
+          message: msg,
         };
       }
 
-      const offlineMsg =
-        'Supabase is not configured. Permanent website deletion requires a live database connection and cannot succeed offline.';
-      showToast(offlineMsg, 'error');
+      const serverCheck = await verifyServerAdminSession();
+      if (
+        serverCheck.status !== 'authorized' ||
+        !serverCheck.admin ||
+        !isAuthorizedAdminEmail(serverCheck.admin.email)
+      ) {
+        const msg =
+          serverCheck.message ||
+          'Unauthorized: Verified platform administrator role with TOTP MFA is required.';
+        showToast(msg, 'error');
+        return { success: false, message: msg };
+      }
+
+      const res = await adminRetryWebsiteStorageCleanupInDb(websiteId);
+      await Promise.all([
+        refreshPendingStorageCleanups({ forceRefresh: true }),
+        refreshWebsiteLifecycleAuditLogs({ forceRefresh: true }),
+      ]);
+
+      if (!res.success) {
+        const msg = res.message || res.error?.message || 'Storage cleanup retry failed.';
+        showToast(msg, 'error');
+        return {
+          ...res,
+          success: false,
+          message: msg,
+        };
+      }
+
+      const retryToastVariant = getRetryStorageCleanupToastVariant(res);
+      if (retryToastVariant === 'warning') {
+        showToast(
+          res.storageCleanupWarning || res.message || 'Storage cleanup result could not be recorded.',
+          'warning'
+        );
+      } else {
+        showToast(res.message || 'Storage asset cleanup completed.', 'success');
+      }
+      return res;
+    },
+    [refreshPendingStorageCleanups, refreshWebsiteLifecycleAuditLogs, showToast]
+  );
+
+  const fetchAllWebsiteErasureJobs = useCallback(
+    async (
+      statusFilter: string = 'all',
+      limit: number = 100,
+      options?: { forceRefresh?: boolean }
+    ): Promise<{
+      jobs: ErasureJobSummary[];
+      schemaAudit: ErasureSchemaAudit;
+      storageBuckets?: import('../lib/websiteErasure').WebsiteErasureReport['storageBuckets'];
+      statusCode?: number;
+      retryAfterSec?: number;
+      error: string | null;
+    }> => {
+      const emptyAudit: ErasureSchemaAudit = { uninventoriedTables: [], uninventoriedCount: 0 };
+      if (!isSupabaseConfigured) {
+        return { jobs: [], schemaAudit: emptyAudit, error: null };
+      }
+      const serverCheck = await verifyServerAdminSession();
+      if (
+        serverCheck.status !== 'authorized' ||
+        !serverCheck.admin ||
+        !isAuthorizedAdminEmail(serverCheck.admin.email)
+      ) {
+        return {
+          jobs: [],
+          schemaAudit: emptyAudit,
+          error:
+            serverCheck.message ||
+            'Unauthorized: Verified platform administrator role with TOTP MFA is required.',
+        };
+      }
+      const res = await fetchAllWebsiteErasureJobsFromDb(statusFilter, limit, options);
       return {
-        success: false,
-        code: 'SUPABASE_NOT_CONFIGURED',
-        message: offlineMsg,
+        jobs: res.jobs,
+        schemaAudit: res.schemaAudit,
+        storageBuckets: res.storageBuckets,
+        statusCode: res.statusCode,
+        retryAfterSec: res.retryAfterSec,
+        error: res.error ? res.error.message : null,
       };
-    } finally {
-      inFlightWebsiteDeletionIdsRef.current.delete(id);
-    }
-  };
+    },
+    []
+  );
+
+  const fetchWebsiteErasureDiagnostics = useCallback(
+    async (
+      websiteId: string,
+      options?: { forceRefresh?: boolean }
+    ): Promise<ErasureJobDiagnosticsResult> => {
+      const emptyAudit: ErasureSchemaAudit = { uninventoriedTables: [], uninventoriedCount: 0 };
+      if (!isSupabaseConfigured) {
+        return {
+          success: false,
+          code: 'SUPABASE_NOT_CONFIGURED',
+          message: 'Supabase is not configured. Live database diagnostics are unavailable.',
+          websiteId,
+          job: null,
+          objects: [],
+          blockingReferences: [],
+          schemaAudit: emptyAudit,
+        };
+      }
+      const serverCheck = await verifyServerAdminSession();
+      if (
+        serverCheck.status !== 'authorized' ||
+        !serverCheck.admin ||
+        !isAuthorizedAdminEmail(serverCheck.admin.email)
+      ) {
+        return {
+          success: false,
+          code: 'FORBIDDEN_ADMIN_REQUIRED',
+          message:
+            serverCheck.message ||
+            'Unauthorized: Verified platform administrator role with TOTP MFA is required.',
+          websiteId,
+          job: null,
+          objects: [],
+          blockingReferences: [],
+          schemaAudit: emptyAudit,
+        };
+      }
+      return fetchWebsiteErasureDiagnosticsFromDb(websiteId, options);
+    },
+    []
+  );
+
+  const reverifyWebsiteErasureJob = useCallback(
+    async (
+      websiteId: string,
+      options?: { objectPaths?: string[]; reason?: string; autoRetryCleanup?: boolean }
+    ): Promise<AdminErasureReverifyResult> => {
+      if (!isSupabaseConfigured) {
+        const msg = 'Supabase is not configured. Fresh verification requires a live connection.';
+        showToast(msg, 'error');
+        return {
+          success: false,
+          code: 'SUPABASE_NOT_CONFIGURED',
+          message: msg,
+          reverifiedPaths: [],
+          stillBlocked: [],
+        };
+      }
+      const serverCheck = await verifyServerAdminSession();
+      if (
+        serverCheck.status !== 'authorized' ||
+        !serverCheck.admin ||
+        !isAuthorizedAdminEmail(serverCheck.admin.email)
+      ) {
+        const msg =
+          serverCheck.message ||
+          'Unauthorized: Verified platform administrator role with TOTP MFA is required.';
+        showToast(msg, 'error');
+        return {
+          success: false,
+          code: 'FORBIDDEN_ADMIN_REQUIRED',
+          message: msg,
+          reverifiedPaths: [],
+          stillBlocked: [],
+        };
+      }
+
+      const res = await adminReverifyWebsiteErasureJobInDb(websiteId, options);
+      await Promise.all([
+        refreshPendingStorageCleanups({ forceRefresh: true }),
+        refreshWebsiteLifecycleAuditLogs({ forceRefresh: true }),
+      ]);
+
+      if (!res.success) {
+        showToast(res.message || 'Fresh verification request failed.', 'error');
+        return res;
+      }
+
+      if (res.stillBlocked.length > 0 || res.manualReviewRequired || res.cleanupStatus === 'partial_failed') {
+        showToast(
+          res.storageCleanupWarning ||
+            res.message ||
+            `${res.stillBlocked.length} object(s) remain preserved pending reference clearance.`,
+          'warning'
+        );
+      } else {
+        showToast(res.message || 'Objects re-verified and erased cleanly.', 'success');
+      }
+      return res;
+    },
+    [refreshPendingStorageCleanups, refreshWebsiteLifecycleAuditLogs, showToast]
+  );
+
+  const adminDeleteSubscribedWebsite = useCallback(
+    async (
+      id: string,
+      confirm?: { confirmSubdomain?: string; explicitConfirmed?: boolean; reason?: string }
+    ): Promise<AdminWebsiteDeleteResult> => {
+      if (isSupabaseConfigured) {
+        const serverCheck = await verifyServerAdminSession();
+        if (
+          serverCheck.status !== 'authorized' ||
+          !serverCheck.admin ||
+          !isAuthorizedAdminEmail(serverCheck.admin.email)
+        ) {
+          const msg =
+            serverCheck.message ||
+            'Unauthorized: Verified platform administrator role with TOTP MFA is required to delete websites.';
+          showToast(msg, 'error');
+          return { success: false, message: msg };
+        }
+      } else if (roleRef.current !== 'admin') {
+        const msg = 'Unauthorized: Only verified administrators can delete websites.';
+        showToast(msg, 'error');
+        return { success: false, message: msg };
+      }
+
+      if (inFlightWebsiteDeletionIdsRef.current.has(id)) {
+        const msg = 'Permanent deletion for this website is already in progress.';
+        return { success: false, message: msg };
+      }
+
+      const targetSite = subscribedWebsitesRef.current.find((w) => w.id === id);
+      const effectiveConfirm = {
+        confirmSubdomain: confirm?.confirmSubdomain || '',
+        explicitConfirmed: confirm?.explicitConfirmed === true,
+        ...(confirm?.reason ? { reason: confirm.reason } : {}),
+      };
+
+      inFlightWebsiteDeletionIdsRef.current.add(id);
+      try {
+        if (isSupabaseConfigured) {
+          const res = await adminDeleteSubscribedWebsiteInDb(id, effectiveConfirm);
+          if (!res.success) {
+            const msg = res.message || res.error?.message || 'Failed to permanently delete website';
+            showToast(msg, 'error');
+            return {
+              ...res,
+              success: false,
+              message: msg,
+            };
+          }
+
+          const deletedStoreId = res.deletedStoreId || null;
+          const hasServerDeletedProdList = Array.isArray(res.deletedProductIds);
+          const deletedProdIdSet = new Set(
+            hasServerDeletedProdList
+              ? res.deletedProductIds!
+              : productsRef.current
+                  .filter(
+                    (p) =>
+                      (deletedStoreId !== null && p.storeId === deletedStoreId) ||
+                      (p.websiteId === id && res.isSharedStore !== true && res.storePreserved !== true)
+                  )
+                  .map((p) => p.id)
+          );
+          const preservedSharedSet = new Set(
+            Array.isArray(res.preservedSharedProductIds) ? res.preservedSharedProductIds : []
+          );
+
+          setSubscribedWebsites((prev) => prev.filter((w) => w.id !== id));
+
+          if (deletedStoreId !== null) {
+            setProducts((prev) =>
+              prev.filter((p) => p.storeId !== deletedStoreId && !deletedProdIdSet.has(p.id))
+            );
+            setStores((prev) => prev.filter((s) => s.id !== deletedStoreId));
+            setOrders((prev) => prev.filter((o) => o.storeId !== deletedStoreId));
+            setCustomers((prev) => prev.filter((c) => c.storeId !== deletedStoreId));
+            setInventoryLogs((prev) =>
+              prev.filter((l) => l.storeId !== deletedStoreId && !deletedProdIdSet.has(l.productId))
+            );
+            if (activeStoreIdRef.current === deletedStoreId) {
+              setTeamMembers([]);
+              setActiveStoreIdState('');
+            }
+          } else {
+            setProducts((prev) =>
+              prev
+                .filter((p) => !deletedProdIdSet.has(p.id))
+                .map((p) =>
+                  p.websiteId === id || preservedSharedSet.has(p.id)
+                    ? { ...p, websiteId: undefined }
+                    : p
+                )
+            );
+            if (deletedProdIdSet.size > 0) {
+              setInventoryLogs((prev) => prev.filter((l) => !deletedProdIdSet.has(l.productId)));
+            }
+          }
+
+          purgeLocalWebsiteCaches(id, deletedStoreId);
+
+          await Promise.all([
+            refreshSubscribedWebsites({ forceRefresh: true }),
+            refreshWebsiteLifecycleAuditLogs({ forceRefresh: true }),
+            refreshPendingStorageCleanups({ forceRefresh: true }),
+          ]);
+          const baseOkMsg =
+            res.message ||
+            'Website and all exclusively associated store data were permanently deleted.';
+          const recordingPrefix =
+            res.storageCleanupRecordingFailed === true
+              ? `Cleanup Executed — Result Not Recorded${
+                  res.storageCleanupRecordingErrorCode
+                    ? ` (${res.storageCleanupRecordingErrorCode})`
+                    : ''
+                }: `
+              : '';
+          const okMsg = res.storageCleanupWarning
+            ? `${recordingPrefix}${baseOkMsg} Warning: ${res.storageCleanupWarning}`
+            : res.storageCleanupRecordingFailed === true
+            ? `${recordingPrefix}${baseOkMsg} Storage cleanup result was not recorded in the database.`
+            : baseOkMsg;
+          showToast(okMsg, getDeleteWebsiteToastVariant(res));
+          return {
+            ...res,
+            success: true,
+            message: okMsg,
+          };
+        }
+
+        const offlineMsg =
+          'Supabase is not configured. Permanent website deletion requires a live database connection and cannot succeed offline.';
+        showToast(offlineMsg, 'error');
+        return {
+          success: false,
+          code: 'SUPABASE_NOT_CONFIGURED',
+          message: offlineMsg,
+        };
+      } finally {
+        inFlightWebsiteDeletionIdsRef.current.delete(id);
+      }
+    },
+    [refreshSubscribedWebsites, refreshWebsiteLifecycleAuditLogs, refreshPendingStorageCleanups, showToast]
+  );
 
   const requestWebsiteContentUpdate = (websiteId: string, details: string) => {
     const site = subscribedWebsites.find((w) => w.id === idOrFallback(websiteId));
@@ -6175,10 +6308,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [user?.id]);
 
   useEffect(() => {
-    if (user?.id && isSupabaseConfigured) {
+    if (
+      user?.id &&
+      isSupabaseConfigured &&
+      sessionScope !== 'customer' &&
+      !isCustomerPortalSessionActive(user.id) &&
+      !isOnStorefrontCustomerPath()
+    ) {
       void refreshPaymentGatewayConfigs();
     }
-  }, [user?.id, refreshPaymentGatewayConfigs]);
+  }, [user?.id, sessionScope, refreshPaymentGatewayConfigs]);
 
   useEffect(() => {
     return () => {
@@ -6515,8 +6654,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   });
 
   const refreshPaymentRequests = useCallback(
-    async (options?: { asAdmin?: boolean }) => {
-      if (!user?.id || !isSupabaseConfigured) return;
+    async (options?: { asAdmin?: boolean; forceRefresh?: boolean }) => {
+      const currentUser = userRef.current;
+      const currentRole = roleRef.current;
+      if (!currentUser?.id || !isSupabaseConfigured) return;
+      if (!options?.forceRefresh && getCooldownRemainingSec('supabase:rest:payment_requests') > 0) {
+        return;
+      }
+      const now = Date.now();
+      if (!options?.forceRefresh && now - lastPaymentsFetchAtRef.current < 3000) {
+        return;
+      }
+      lastPaymentsFetchAtRef.current = now;
       setIsPaymentsLoading(true);
       try {
         const isOnAdminSurface =
@@ -6525,12 +6674,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             window.location.pathname.startsWith('/admin/'));
         const isAdminQueue =
           Boolean(options?.asAdmin) ||
-          (role === 'admin' && user.role === 'admin') ||
-          verifiedAdminUserIdRef.current === user.id ||
-          (isOnAdminSurface && isAuthorizedAdminEmail(user.email));
+          (currentRole === 'admin' && currentUser.role === 'admin') ||
+          verifiedAdminUserIdRef.current === currentUser.id ||
+          (isOnAdminSurface && isAuthorizedAdminEmail(currentUser.email));
 
         const { data, error } = await fetchUserPaymentRequests(
-          isAdminQueue ? undefined : user.id,
+          isAdminQueue ? undefined : currentUser.id,
           { isAdminQueue }
         );
         if (error) {
@@ -6548,17 +6697,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setIsPaymentsLoading(false);
       }
     },
-    [user?.id, user?.role, user?.email, role]
+    []
   );
 
   useEffect(() => {
     if (user?.id) {
+      if (
+        sessionScope === 'customer' ||
+        isCustomerPortalSessionActive(user.id) ||
+        isOnStorefrontCustomerPath()
+      ) {
+        return;
+      }
       void refreshPaymentRequests();
     } else if (isSupabaseConfigured) {
       setPaymentRequests([]);
       setPaymentsLoadError(null);
     }
-  }, [user?.id, role, refreshPaymentRequests]);
+  }, [user?.id, role, sessionScope, refreshPaymentRequests]);
 
   // Keep client dashboard synchronized when a payment request is pending verification
   // or approved while website publishing is transitioning to live.
@@ -6574,7 +6730,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   });
 
   useEffect(() => {
-    if (!isSupabaseConfigured || !user?.id || !hasActiveVerificationSyncNeed) return;
+    if (
+      !isSupabaseConfigured ||
+      !user?.id ||
+      !hasActiveVerificationSyncNeed ||
+      sessionScope === 'customer' ||
+      isCustomerPortalSessionActive(user.id) ||
+      isOnStorefrontCustomerPath()
+    ) {
+      return;
+    }
 
     const syncNow = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
@@ -6582,16 +6747,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       void refreshSubscribedWebsites();
     };
 
+    const debouncedFocusVisibilitySync = createDebouncedFocusVisibilityHandler(syncNow, {
+      minIntervalMs: 4000,
+    });
+
     const intervalId = window.setInterval(syncNow, 15000);
-    window.addEventListener('focus', syncNow);
-    document.addEventListener('visibilitychange', syncNow);
+    window.addEventListener('focus', debouncedFocusVisibilitySync);
+    document.addEventListener('visibilitychange', debouncedFocusVisibilitySync);
 
     return () => {
       window.clearInterval(intervalId);
-      window.removeEventListener('focus', syncNow);
-      document.removeEventListener('visibilitychange', syncNow);
+      window.removeEventListener('focus', debouncedFocusVisibilitySync);
+      document.removeEventListener('visibilitychange', debouncedFocusVisibilitySync);
     };
-  }, [user?.id, hasActiveVerificationSyncNeed, refreshPaymentRequests, refreshSubscribedWebsites]);
+  }, [user?.id, sessionScope, hasActiveVerificationSyncNeed, refreshPaymentRequests, refreshSubscribedWebsites]);
 
   const submitPaymentRequest = async (params: {
     expectedUserId?: string;
@@ -7590,10 +7759,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   useEffect(() => {
-    if (user?.id) {
+    if (
+      user?.id &&
+      sessionScope !== 'customer' &&
+      !isCustomerPortalSessionActive(user.id) &&
+      !isOnStorefrontCustomerPath()
+    ) {
       refreshServiceTrials();
     }
-  }, [user?.id]);
+  }, [user?.id, sessionScope]);
 
   // Evaluates real-time access status for any individual service module
   const getServiceAccess = (
@@ -8265,11 +8439,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       void refreshStoreCustomers({ silent: true });
     }, pollIntervalMs);
 
-    const handleVisibilityOrFocus = () => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-      void refreshStoreOrders({ silent: true });
-      void refreshStoreCustomers({ silent: true });
-    };
+    const handleVisibilityOrFocus = createDebouncedFocusVisibilityHandler(
+      () => {
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+        void refreshStoreOrders({ silent: true });
+        void refreshStoreCustomers({ silent: true });
+      },
+      { minIntervalMs: 4000 }
+    );
 
     window.addEventListener('focus', handleVisibilityOrFocus);
     window.addEventListener('online', handleVisibilityOrFocus);

@@ -1,4 +1,17 @@
 import { supabase, isSupabaseConfigured, getUserProfile, UserProfileRecord } from './supabase';
+import {
+  coalesceInFlight,
+  getCachedValue,
+  setCachedValue,
+  invalidateCacheKey,
+} from './requestCoordinator';
+
+const ADMIN_SESSION_VERIFICATION_CACHE_KEY = 'admin:session:verification';
+const ADMIN_SESSION_CACHE_TTL_MS = 8_000;
+
+export function clearAdminSessionVerificationCache(): void {
+  invalidateCacheKey(ADMIN_SESSION_VERIFICATION_CACHE_KEY);
+}
 
 export const AUTHORIZED_ADMIN_EMAIL = 'official.amaas.dev@gmail.com';
 
@@ -256,6 +269,7 @@ export function recordAdminSessionEvent(
 }
 
 export function clearAdminSessionEvents(): void {
+  clearAdminSessionVerificationCache();
   adminSessionEvents = [];
   sessionAuditListeners.forEach((fn) => fn());
 }
@@ -590,7 +604,8 @@ export async function refreshAndInspectAdminMfaState(
  * 5. Enforces AAL2 MFA step-up when a verified TOTP factor is enrolled on the admin account.
  */
 export async function verifyServerAdminSession(
-  deps?: AdminVerificationDependencies
+  deps?: AdminVerificationDependencies,
+  options?: { forceFresh?: boolean }
 ): Promise<AdminVerificationResult> {
   const configured = deps?.isConfigured ?? Boolean(isSupabaseConfigured && supabase);
   if (!configured) {
@@ -602,6 +617,34 @@ export async function verifyServerAdminSession(
         'Administrative access is unavailable because Supabase backend credentials are not configured.',
     };
   }
+
+  if (!deps) {
+    if (!options?.forceFresh) {
+      const cached = getCachedValue<AdminVerificationResult>(ADMIN_SESSION_VERIFICATION_CACHE_KEY);
+      if (cached && cached.status === 'authorized') {
+        return cached;
+      }
+    } else {
+      clearAdminSessionVerificationCache();
+    }
+
+    return coalesceInFlight(ADMIN_SESSION_VERIFICATION_CACHE_KEY, async () => {
+      const fresh = await executeVerifyServerAdminSession(undefined);
+      if (fresh.status === 'authorized') {
+        setCachedValue(ADMIN_SESSION_VERIFICATION_CACHE_KEY, fresh, ADMIN_SESSION_CACHE_TTL_MS);
+      } else {
+        clearAdminSessionVerificationCache();
+      }
+      return fresh;
+    });
+  }
+
+  return executeVerifyServerAdminSession(deps);
+}
+
+async function executeVerifyServerAdminSession(
+  deps?: AdminVerificationDependencies
+): Promise<AdminVerificationResult> {
 
   const getAuthUser =
     deps?.getAuthUser ||
@@ -816,7 +859,7 @@ export async function revalidateAdminBeforeAction(params: {
     };
   }
 
-  const verification = await verifyServerAdminSession();
+  const verification = await verifyServerAdminSession(undefined, { forceFresh: true });
 
   if (
     verification.status !== 'authorized' ||
@@ -979,6 +1022,7 @@ export async function verifyAdminTotpChallenge(
     };
   }
 
+  clearAdminSessionVerificationCache();
   return { success: true, currentLevel: 'aal2', error: null };
 }
 
@@ -1238,6 +1282,7 @@ export async function unenrollAdminTotpFactor(
   if (error) {
     return { success: false, error: error.message || 'Failed to remove authenticator factor.' };
   }
+  clearAdminSessionVerificationCache();
   return { success: true, error: null };
 }
 

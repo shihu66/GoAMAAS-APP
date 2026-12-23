@@ -26,6 +26,76 @@ const FORBIDDEN_SECRET_KEY_SET = new Set([
   'gatewaysecrets',
   'credentials',
 ]);
+const MERCHANT_PAYMENT_RATE_BUCKETS = new Map<string, { count: number; resetAt: number }>();
+
+export function resetMerchantPaymentRateLimitsForTests(): void {
+  MERCHANT_PAYMENT_RATE_BUCKETS.clear();
+}
+
+function getClientIp(req: IncomingMessage): string {
+  const rawVercel = String(req.headers['x-vercel-forwarded-for'] || '').split(',')[0].trim();
+  if (rawVercel) return rawVercel.slice(0, 64);
+  const rawCf = String(req.headers['cf-connecting-ip'] || '').trim();
+  if (rawCf) return rawCf.slice(0, 64);
+  const rawReal = String(req.headers['x-real-ip'] || '').trim();
+  if (rawReal) return rawReal.slice(0, 64);
+  const rawFwd = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+  if (rawFwd) return rawFwd.slice(0, 64);
+  return String(req.socket?.remoteAddress || 'unknown').slice(0, 64);
+}
+
+async function consumeMerchantPaymentRateBucket(
+  bucketKey: string,
+  maxReq: number,
+  windowSec = 60
+): Promise<{ allowed: boolean; retryAfterSec: number }> {
+  const upstashUrl = String(process.env.UPSTASH_REDIS_REST_URL || '').trim().replace(/\/+$/, '');
+  const upstashToken = String(process.env.UPSTASH_REDIS_REST_TOKEN || '').trim();
+  if (upstashUrl.startsWith('https://') && upstashToken) {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 3000) : null;
+    try {
+      const resp = await fetch(`${upstashUrl}/pipeline`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${upstashToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify([['INCR', bucketKey], ['EXPIRE', bucketKey, String(windowSec), 'NX'], ['TTL', bucketKey]]),
+        signal: controller?.signal,
+      });
+      if (resp.ok) {
+        const resArr = (await resp.json()) as Array<{ result?: number }>;
+        const count = Number(resArr?.[0]?.result || 0);
+        const ttl = Math.max(1, Number(resArr?.[2]?.result || windowSec));
+        if (count > 0) return { allowed: count <= maxReq, retryAfterSec: ttl };
+      }
+    } catch {
+      // Fallback to bounded per-instance bucket
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  const now = Date.now();
+  const windowMs = windowSec * 1000;
+  if (MERCHANT_PAYMENT_RATE_BUCKETS.size >= 5000) {
+    for (const [k, v] of MERCHANT_PAYMENT_RATE_BUCKETS.entries()) {
+      if (v.resetAt <= now) MERCHANT_PAYMENT_RATE_BUCKETS.delete(k);
+    }
+    if (MERCHANT_PAYMENT_RATE_BUCKETS.size >= 5000) {
+      const oldestKey = MERCHANT_PAYMENT_RATE_BUCKETS.keys().next().value;
+      if (oldestKey) MERCHANT_PAYMENT_RATE_BUCKETS.delete(oldestKey);
+    }
+  }
+  const existing = MERCHANT_PAYMENT_RATE_BUCKETS.get(bucketKey);
+  if (!existing || existing.resetAt <= now) {
+    MERCHANT_PAYMENT_RATE_BUCKETS.set(bucketKey, { count: 1, resetAt: now + windowMs });
+    return { allowed: true, retryAfterSec: windowSec };
+  }
+  existing.count += 1;
+  return {
+    allowed: existing.count <= maxReq,
+    retryAfterSec: Math.max(1, Math.ceil((existing.resetAt - now) / 1000)),
+  };
+}
 
 function sendJson(res: ServerResponse, statusCode: number, payload: Record<string, unknown>) {
   const isOk = payload.ok === true;
@@ -424,6 +494,26 @@ export default async function handler(req: RequestWithQuery, res: ServerResponse
       return;
     }
 
+    const clientIp = getClientIp(req);
+    const preAuthHeader = String(req.headers.authorization || '').trim();
+    const hasBearerShape =
+      preAuthHeader.toLowerCase().startsWith('bearer ') && preAuthHeader.slice(7).trim().length >= 20;
+    const preAuthRl = await consumeMerchantPaymentRateBucket(
+      hasBearerShape ? `rl:merchant-payment:ip:${clientIp}` : `rl:merchant-payment:unauth:${clientIp}`,
+      hasBearerShape ? 120 : 25,
+      60
+    );
+    if (!preAuthRl.allowed) {
+      res.setHeader('Retry-After', String(preAuthRl.retryAfterSec));
+      sendJson(res, 429, {
+        ok: false,
+        code: 'RATE_LIMITED',
+        retryAfterSec: preAuthRl.retryAfterSec,
+        error: `Too many payment settings requests. Please wait ${preAuthRl.retryAfterSec}s.`,
+      });
+      return;
+    }
+
     const { supabaseUrl, supabaseAnonKey, serviceRoleKey } = getSupabaseServerEnv();
     if (!supabaseUrl.startsWith('https://') || !supabaseAnonKey) {
       sendJson(res, 503, { ok: false, error: 'Backend configuration is incomplete.' });
@@ -451,6 +541,23 @@ export default async function handler(req: RequestWithQuery, res: ServerResponse
     const authUserId = String(authUser?.id || '').trim();
     if (!UUID_REGEX.test(authUserId)) {
       sendJson(res, 401, { ok: false, error: 'Invalid authenticated session.' });
+      return;
+    }
+
+    const opBucket = method === 'GET' ? 'read' : 'write';
+    const userRl = await consumeMerchantPaymentRateBucket(
+      `rl:merchant-payment:user:${authUserId}:${opBucket}`,
+      opBucket === 'read' ? 60 : 25,
+      60
+    );
+    if (!userRl.allowed) {
+      res.setHeader('Retry-After', String(userRl.retryAfterSec));
+      sendJson(res, 429, {
+        ok: false,
+        code: 'RATE_LIMITED',
+        retryAfterSec: userRl.retryAfterSec,
+        error: `Too many payment settings ${opBucket} requests. Please wait ${userRl.retryAfterSec}s.`,
+      });
       return;
     }
 
