@@ -22,6 +22,8 @@ import {
   Clock,
   Package,
   ShieldCheck,
+  Loader2,
+  MapPin,
 } from 'lucide-react';
 
 export const SpecializedWorkspaces: React.FC<WorkspaceModuleProps & { niche: string }> = ({
@@ -91,33 +93,51 @@ export const SpecializedWorkspaces: React.FC<WorkspaceModuleProps & { niche: str
             <Calendar className="w-4 h-4 text-blue-600" />
             <span>Events &amp; Ticket Management</span>
           </h2>
-          {saving && <span className="text-xs text-blue-600 animate-pulse">Saving...</span>}
+          {saving && (
+            <span className="inline-flex items-center gap-1.5 text-xs text-blue-600 dark:text-blue-400 font-medium">
+              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" strokeWidth={1.75} />
+              Saving…
+            </span>
+          )}
         </div>
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <div className="lg:col-span-2 space-y-3">
             {events.length === 0 ? (
-              <div className="p-8 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-center">
-                <Calendar className="w-10 h-10 text-slate-400 mx-auto mb-2" />
-                <p className="text-xs text-slate-500">No events created yet. Add your first event on the right.</p>
+              <div className="ui-card p-8 rounded-2xl text-center">
+                <Calendar className="w-8 h-8 text-slate-400 mx-auto mb-2.5" strokeWidth={1.5} aria-hidden="true" />
+                <p className="text-xs text-slate-500 dark:text-slate-400">No events created yet. Add your first event on the right.</p>
               </div>
             ) : (
               events.map((ev) => (
-                <div key={ev.id} className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-between shadow-sm">
-                  <div>
-                    <h3 className="text-sm font-bold text-slate-900 dark:text-white">{ev.title}</h3>
-                    <p className="text-xs text-blue-600 font-medium">{ev.category} • 📅 {ev.eventDate} @ {ev.location}</p>
-                    <p className="text-xs text-slate-500 mt-1">Ticket: ৳{Number(ev.ticketPrice || 0).toLocaleString()} • Capacity: {ev.registeredCount}/{ev.capacity} registered</p>
+                <div key={ev.id} className="ui-card ui-card-interactive p-4 rounded-2xl flex items-center justify-between gap-4">
+                  <div className="min-w-0">
+                    <h3 className="text-sm font-semibold text-slate-900 dark:text-white truncate">{ev.title}</h3>
+                    <p className="text-xs text-blue-600 dark:text-blue-400 font-medium mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                      <span>{ev.category}</span>
+                      <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+                      <span className="inline-flex items-center gap-1 tabular-nums">
+                        <Calendar className="w-3 h-3 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+                        {ev.eventDate}
+                      </span>
+                      <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+                      <span className="inline-flex items-center gap-1">
+                        <MapPin className="w-3 h-3 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+                        {ev.location}
+                      </span>
+                    </p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 tabular-nums">Ticket: ৳{Number(ev.ticketPrice || 0).toLocaleString()} · Capacity: {ev.registeredCount}/{ev.capacity} registered</p>
                   </div>
                   <button
                     type="button"
+                    aria-label={`Delete ${ev.title}`}
                     onClick={async () => {
                       const updated = events.filter((x) => x.id !== ev.id);
                       setEvents(updated);
                       await persistWorkspace({ events: updated });
                     }}
-                    className="p-2 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                    className="ui-press p-2 rounded-xl text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer shrink-0"
                   >
-                    <Trash2 className="w-4 h-4" />
+                    <Trash2 className="w-4 h-4" strokeWidth={1.75} />
                   </button>
                 </div>
               ))
@@ -206,39 +226,45 @@ export const SpecializedWorkspaces: React.FC<WorkspaceModuleProps & { niche: str
             <Download className="w-4 h-4 text-blue-600" />
             <span>Digital Products &amp; Secure Downloads</span>
           </h2>
-          {saving && <span className="text-xs text-blue-600 animate-pulse">Saving...</span>}
+          {saving && (
+            <span className="inline-flex items-center gap-1.5 text-xs text-blue-600 dark:text-blue-400 font-medium">
+              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" strokeWidth={1.75} />
+              Saving…
+            </span>
+          )}
         </div>
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <div className="lg:col-span-2 space-y-3">
             {digitalProducts.length === 0 ? (
-              <div className="p-8 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-center">
-                <Download className="w-10 h-10 text-slate-400 mx-auto mb-2" />
-                <p className="text-xs text-slate-500">No digital products added. Create your first downloadable asset on the right.</p>
+              <div className="ui-card p-8 text-center">
+                <Download className="w-8 h-8 text-slate-400 mx-auto mb-2.5" strokeWidth={1.5} />
+                <p className="text-xs text-slate-500 dark:text-slate-400">No digital products added. Create your first downloadable asset on the right.</p>
               </div>
             ) : (
               digitalProducts.map((dig) => (
-                <div key={dig.id} className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-between shadow-sm">
+                <div key={dig.id} className="ui-card ui-card-interactive p-4 flex items-center justify-between gap-3">
                   <div>
                     <h3 className="text-sm font-bold text-slate-900 dark:text-white">{dig.title}</h3>
-                    <p className="text-xs text-blue-600 font-medium">{dig.category} • Size: {dig.fileSize || 'N/A'}</p>
-                    <p className="text-xs text-slate-500 mt-1">Price: ৳{Number(dig.price || 0).toLocaleString()} • Sales: {dig.salesCount}</p>
+                    <p className="text-xs text-blue-600 dark:text-blue-400 font-medium">{dig.category} • Size: {dig.fileSize || 'N/A'}</p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 tabular-nums">Price: ৳{Number(dig.price || 0).toLocaleString()} • Sales: {dig.salesCount}</p>
                   </div>
                   <button
                     type="button"
+                    aria-label={`Delete ${dig.title}`}
                     onClick={async () => {
                       const updated = digitalProducts.filter((x) => x.id !== dig.id);
                       setDigitalProducts(updated);
                       await persistWorkspace({ digitalProducts: updated });
                     }}
-                    className="p-2 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                    className="p-2 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:text-rose-400 dark:hover:bg-rose-950/30 transition-colors ui-press cursor-pointer"
                   >
-                    <Trash2 className="w-4 h-4" />
+                    <Trash2 className="w-4 h-4" strokeWidth={1.75} />
                   </button>
                 </div>
               ))
             )}
           </div>
-          <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4 shadow-sm h-fit">
+          <div className="ui-card p-5 space-y-4 h-fit">
             <h3 className="text-xs font-bold uppercase tracking-wider text-slate-950 dark:text-white">Add Digital Asset</h3>
             <form onSubmit={handleAddDigi} className="space-y-3">
               <input
@@ -265,7 +291,7 @@ export const SpecializedWorkspaces: React.FC<WorkspaceModuleProps & { niche: str
                 onChange={(e) => setNewDigi({ ...newDigi, downloadUrl: e.target.value })}
                 className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white"
               />
-              <button type="submit" className="w-full py-2.5 rounded-xl bg-blue-600 text-white text-xs font-semibold shadow-sm hover:bg-blue-500">
+              <button type="submit" className="w-full py-2.5 rounded-xl bg-blue-600 text-white text-xs font-semibold shadow-sm hover:bg-blue-500 transition-colors ui-press cursor-pointer">
                 Save Digital Product
               </button>
             </form>
@@ -305,39 +331,45 @@ export const SpecializedWorkspaces: React.FC<WorkspaceModuleProps & { niche: str
             <Truck className="w-4 h-4 text-blue-600" />
             <span>Shipment &amp; Logistics Tracking</span>
           </h2>
-          {saving && <span className="text-xs text-blue-600 animate-pulse">Saving...</span>}
+          {saving && (
+            <span className="inline-flex items-center gap-1.5 text-xs text-blue-600 dark:text-blue-400 font-medium">
+              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" strokeWidth={1.75} />
+              Saving…
+            </span>
+          )}
         </div>
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <div className="lg:col-span-2 space-y-3">
             {shipments.length === 0 ? (
-              <div className="p-8 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-center">
-                <Truck className="w-10 h-10 text-slate-400 mx-auto mb-2" />
-                <p className="text-xs text-slate-500">No shipments registered. Create a tracking entry on the right.</p>
+              <div className="ui-card p-8 text-center">
+                <Truck className="w-8 h-8 text-slate-400 mx-auto mb-2.5" strokeWidth={1.5} />
+                <p className="text-xs text-slate-500 dark:text-slate-400">No shipments registered. Create a tracking entry on the right.</p>
               </div>
             ) : (
               shipments.map((shp) => (
-                <div key={shp.id} className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-between shadow-sm">
+                <div key={shp.id} className="ui-card ui-card-interactive p-4 flex items-center justify-between gap-3">
                   <div>
-                    <h3 className="text-sm font-bold text-slate-900 dark:text-white">{shp.trackingNumber} — {shp.recipientName}</h3>
-                    <p className="text-xs text-blue-600 font-medium">Destination: {shp.destination} • Status: <span className="uppercase text-emerald-600 font-bold">{shp.status}</span></p>
-                    <p className="text-xs text-slate-500 mt-1">Courier: {shp.courierName} • ETA: {shp.estimatedDelivery}</p>
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-white tabular-nums">{shp.trackingNumber} — {shp.recipientName}</h3>
+                    <p className="text-xs text-blue-600 dark:text-blue-400 font-medium">Destination: {shp.destination} • Status: <span className="uppercase text-emerald-600 dark:text-emerald-400 font-bold">{shp.status}</span></p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 tabular-nums">Courier: {shp.courierName} • ETA: {shp.estimatedDelivery}</p>
                   </div>
                   <button
                     type="button"
+                    aria-label={`Delete shipment ${shp.trackingNumber}`}
                     onClick={async () => {
                       const updated = shipments.filter((x) => x.id !== shp.id);
                       setShipments(updated);
                       await persistWorkspace({ shipments: updated });
                     }}
-                    className="p-2 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                    className="p-2 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:text-rose-400 dark:hover:bg-rose-950/30 transition-colors ui-press cursor-pointer"
                   >
-                    <Trash2 className="w-4 h-4" />
+                    <Trash2 className="w-4 h-4" strokeWidth={1.75} />
                   </button>
                 </div>
               ))
             )}
           </div>
-          <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4 shadow-sm h-fit">
+          <div className="ui-card p-5 space-y-4 h-fit">
             <h3 className="text-xs font-bold uppercase tracking-wider text-slate-950 dark:text-white">Create Shipment</h3>
             <form onSubmit={handleAddShipment} className="space-y-3">
               <input
@@ -356,7 +388,7 @@ export const SpecializedWorkspaces: React.FC<WorkspaceModuleProps & { niche: str
                 onChange={(e) => setNewShip({ ...newShip, destination: e.target.value })}
                 className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white"
               />
-              <button type="submit" className="w-full py-2.5 rounded-xl bg-blue-600 text-white text-xs font-semibold shadow-sm hover:bg-blue-500">
+              <button type="submit" className="w-full py-2.5 rounded-xl bg-blue-600 text-white text-xs font-semibold shadow-sm hover:bg-blue-500 transition-colors ui-press cursor-pointer">
                 Dispatch Shipment
               </button>
             </form>
@@ -394,39 +426,45 @@ export const SpecializedWorkspaces: React.FC<WorkspaceModuleProps & { niche: str
             <HeartHandshake className="w-4 h-4 text-blue-600" />
             <span>Non-Profit Campaigns &amp; Donations</span>
           </h2>
-          {saving && <span className="text-xs text-blue-600 animate-pulse">Saving...</span>}
+          {saving && (
+            <span className="inline-flex items-center gap-1.5 text-xs text-blue-600 dark:text-blue-400 font-medium">
+              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" strokeWidth={1.75} />
+              Saving…
+            </span>
+          )}
         </div>
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <div className="lg:col-span-2 space-y-3">
             {campaigns.length === 0 ? (
-              <div className="p-8 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-center">
-                <HeartHandshake className="w-10 h-10 text-slate-400 mx-auto mb-2" />
-                <p className="text-xs text-slate-500">No campaigns created. Start a fundraising cause on the right.</p>
+              <div className="ui-card p-8 text-center">
+                <HeartHandshake className="w-8 h-8 text-slate-400 mx-auto mb-2.5" strokeWidth={1.5} />
+                <p className="text-xs text-slate-500 dark:text-slate-400">No campaigns created. Start a fundraising cause on the right.</p>
               </div>
             ) : (
               campaigns.map((cmp) => (
-                <div key={cmp.id} className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-between shadow-sm">
+                <div key={cmp.id} className="ui-card ui-card-interactive p-4 flex items-center justify-between gap-3">
                   <div>
                     <h3 className="text-sm font-bold text-slate-900 dark:text-white">{cmp.title}</h3>
-                    <p className="text-xs text-blue-600 font-medium">{cmp.category}</p>
-                    <p className="text-xs text-slate-500 mt-1">Raised: ৳{Number(cmp.raisedAmount || 0).toLocaleString()} / ৳{Number(cmp.targetAmount || 0).toLocaleString()} ({cmp.donorCount} donors)</p>
+                    <p className="text-xs text-blue-600 dark:text-blue-400 font-medium">{cmp.category}</p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 tabular-nums">Raised: ৳{Number(cmp.raisedAmount || 0).toLocaleString()} / ৳{Number(cmp.targetAmount || 0).toLocaleString()} ({cmp.donorCount} donors)</p>
                   </div>
                   <button
                     type="button"
+                    aria-label={`Delete ${cmp.title}`}
                     onClick={async () => {
                       const updated = campaigns.filter((x) => x.id !== cmp.id);
                       setCampaigns(updated);
                       await persistWorkspace({ campaigns: updated });
                     }}
-                    className="p-2 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                    className="p-2 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:text-rose-400 dark:hover:bg-rose-950/30 transition-colors ui-press cursor-pointer"
                   >
-                    <Trash2 className="w-4 h-4" />
+                    <Trash2 className="w-4 h-4" strokeWidth={1.75} />
                   </button>
                 </div>
               ))
             )}
           </div>
-          <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4 shadow-sm h-fit">
+          <div className="ui-card p-5 space-y-4 h-fit">
             <h3 className="text-xs font-bold uppercase tracking-wider text-slate-950 dark:text-white">Create Campaign</h3>
             <form onSubmit={handleAddCamp} className="space-y-3">
               <input
@@ -445,7 +483,7 @@ export const SpecializedWorkspaces: React.FC<WorkspaceModuleProps & { niche: str
                 onChange={(e) => setNewCamp({ ...newCamp, targetAmount: Math.max(0, Number(e.target.value) || 0) })}
                 className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white"
               />
-              <button type="submit" className="w-full py-2.5 rounded-xl bg-blue-600 text-white text-xs font-semibold shadow-sm hover:bg-blue-500">
+              <button type="submit" className="w-full py-2.5 rounded-xl bg-blue-600 text-white text-xs font-semibold shadow-sm hover:bg-blue-500 transition-colors ui-press cursor-pointer">
                 Launch Campaign
               </button>
             </form>
@@ -480,38 +518,44 @@ export const SpecializedWorkspaces: React.FC<WorkspaceModuleProps & { niche: str
             <Dumbbell className="w-4 h-4 text-blue-600" />
             <span>Membership Plans &amp; Facility Access</span>
           </h2>
-          {saving && <span className="text-xs text-blue-600 animate-pulse">Saving...</span>}
+          {saving && (
+            <span className="inline-flex items-center gap-1.5 text-xs text-blue-600 dark:text-blue-400 font-medium">
+              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" strokeWidth={1.75} />
+              Saving…
+            </span>
+          )}
         </div>
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <div className="lg:col-span-2 space-y-3">
             {membershipPlans.length === 0 ? (
-              <div className="p-8 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-center">
-                <Dumbbell className="w-10 h-10 text-slate-400 mx-auto mb-2" />
-                <p className="text-xs text-slate-500">No membership plans configured. Add your first plan on the right.</p>
+              <div className="ui-card p-8 text-center">
+                <Dumbbell className="w-8 h-8 text-slate-400 mx-auto mb-2.5" strokeWidth={1.5} />
+                <p className="text-xs text-slate-500 dark:text-slate-400">No membership plans configured. Add your first plan on the right.</p>
               </div>
             ) : (
               membershipPlans.map((pln) => (
-                <div key={pln.id} className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-between shadow-sm">
+                <div key={pln.id} className="ui-card ui-card-interactive p-4 flex items-center justify-between gap-3">
                   <div>
                     <h3 className="text-sm font-bold text-slate-900 dark:text-white">{pln.name}</h3>
-                    <p className="text-xs text-blue-600 font-medium">Duration: {pln.durationMonths} Months • Price: ৳{Number(pln.price || 0).toLocaleString()}</p>
+                    <p className="text-xs text-blue-600 dark:text-blue-400 font-medium tabular-nums">Duration: {pln.durationMonths} Months • Price: ৳{Number(pln.price || 0).toLocaleString()}</p>
                   </div>
                   <button
                     type="button"
+                    aria-label={`Delete ${pln.name}`}
                     onClick={async () => {
                       const updated = membershipPlans.filter((x) => x.id !== pln.id);
                       setMembershipPlans(updated);
                       await persistWorkspace({ membershipPlans: updated });
                     }}
-                    className="p-2 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                    className="p-2 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:text-rose-400 dark:hover:bg-rose-950/30 transition-colors ui-press cursor-pointer"
                   >
-                    <Trash2 className="w-4 h-4" />
+                    <Trash2 className="w-4 h-4" strokeWidth={1.75} />
                   </button>
                 </div>
               ))
             )}
           </div>
-          <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4 shadow-sm h-fit">
+          <div className="ui-card p-5 space-y-4 h-fit">
             <h3 className="text-xs font-bold uppercase tracking-wider text-slate-950 dark:text-white">Add Membership Plan</h3>
             <form onSubmit={handleAddPlan} className="space-y-3">
               <input
@@ -530,7 +574,7 @@ export const SpecializedWorkspaces: React.FC<WorkspaceModuleProps & { niche: str
                 onChange={(e) => setNewPlan({ ...newPlan, price: Math.max(0, Number(e.target.value) || 0) })}
                 className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white"
               />
-              <button type="submit" className="w-full py-2.5 rounded-xl bg-blue-600 text-white text-xs font-semibold shadow-sm hover:bg-blue-500">
+              <button type="submit" className="w-full py-2.5 rounded-xl bg-blue-600 text-white text-xs font-semibold shadow-sm hover:bg-blue-500 transition-colors ui-press cursor-pointer">
                 Save Plan
               </button>
             </form>

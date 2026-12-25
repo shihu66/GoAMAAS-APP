@@ -1,5 +1,6 @@
 import React, { Suspense, lazy, useEffect } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useLocation, useParams } from 'react-router-dom';
+import { MotionConfig } from 'motion/react';
 import { AppProvider } from './context/AppContext';
 import { LanguageProvider, useLanguage } from './context/LanguageContext';
 import {
@@ -71,9 +72,13 @@ const AdminDashboardPage = lazy(() => import('./pages/admin/AdminDashboardPage')
 
 function RouteLoadingFallback() {
   return (
-    <div className="min-h-[60vh] flex items-center justify-center p-6">
+    <div
+      role="status"
+      aria-live="polite"
+      className="min-h-[60vh] flex items-center justify-center p-6"
+    >
       <div className="flex flex-col items-center gap-3 text-slate-500 dark:text-slate-400">
-        <div className="w-7 h-7 rounded-full border-2 border-slate-200 dark:border-slate-700 border-t-blue-600 animate-spin" />
+        <div className="w-6 h-6 rounded-full border-2 border-slate-200 dark:border-slate-700 border-t-blue-600 animate-spin" />
         <span className="text-xs font-medium tracking-wide">Loading workspace…</span>
       </div>
     </div>
@@ -192,6 +197,7 @@ export default function App() {
   })();
 
   return (
+    <MotionConfig reducedMotion="user">
     <LanguageProvider>
       <AppProvider>
         <BrowserRouter>
@@ -317,5 +323,6 @@ export default function App() {
       </BrowserRouter>
       </AppProvider>
     </LanguageProvider>
+    </MotionConfig>
   );
 }

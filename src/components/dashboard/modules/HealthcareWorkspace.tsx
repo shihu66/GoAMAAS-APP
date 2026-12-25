@@ -23,6 +23,7 @@ import {
   User,
   AlertCircle,
   Save,
+  Loader2,
 } from 'lucide-react';
 
 export const HealthcareWorkspace: React.FC<WorkspaceModuleProps> = ({
@@ -269,7 +270,12 @@ export const HealthcareWorkspace: React.FC<WorkspaceModuleProps> = ({
           <div className="lg:col-span-2 space-y-4">
             <div className="flex items-center justify-between">
               <h2 className="text-sm font-bold text-slate-900 dark:text-white">Active Medical Staff &amp; Doctors</h2>
-              {saving && <span className="text-xs text-blue-600 animate-pulse font-medium">Saving changes...</span>}
+              {saving && (
+                <span className="inline-flex items-center gap-1.5 text-xs text-blue-600 dark:text-blue-400 font-medium">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" strokeWidth={1.75} />
+                  Saving changes…
+                </span>
+              )}
             </div>
             {doctors.length === 0 ? (
               <div className="p-8 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-center space-y-3">
@@ -633,7 +639,12 @@ export const HealthcareWorkspace: React.FC<WorkspaceModuleProps> = ({
                       <p className="text-xs text-slate-600 dark:text-slate-400 font-medium">{app.title}</p>
                       <div className="flex items-center gap-3 text-xs text-slate-500">
                         <span className="flex items-center gap-1 font-semibold text-slate-700 dark:text-slate-300"><Phone className="w-3 h-3 text-emerald-500" />{app.customerName} ({app.customerPhone})</span>
-                        {app.scheduledAt && <span>📅 {new Date(app.scheduledAt).toLocaleString()}</span>}
+                        {app.scheduledAt && (
+                          <span className="inline-flex items-center gap-1.5 tabular-nums">
+                            <CalendarDays className="w-3.5 h-3.5 text-slate-400 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+                            <span>{new Date(app.scheduledAt).toLocaleString()}</span>
+                          </span>
+                        )}
                       </div>
                     </div>
                     <div className="flex items-center gap-2">

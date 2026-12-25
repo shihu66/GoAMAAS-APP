@@ -91,6 +91,7 @@ import {
   Sliders,
   Star,
   BookOpen,
+  Check,
 } from 'lucide-react';
 import {
   formatSubscriptionDateDisplay,
@@ -2573,15 +2574,20 @@ export const SubscribedWebsitePage: React.FC = () => {
                         handleAddSection('banner');
                       }
                     }}
-                    className={`px-3 py-1.5 rounded-lg font-semibold text-xs transition-colors cursor-pointer ${
+                    className={`ui-press inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium text-xs cursor-pointer ${
                       editSections.some((s) => s.type === 'banner' && s.enabled)
-                        ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-300'
-                        : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border border-slate-200'
+                        ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-300/80 dark:border-emerald-800'
+                        : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border border-slate-200 dark:border-slate-700'
                     }`}
                   >
-                    {editSections.some((s) => s.type === 'banner' && s.enabled)
-                      ? '✓ Banner Enabled'
-                      : 'Enable Banner'}
+                    {editSections.some((s) => s.type === 'banner' && s.enabled) ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 shrink-0" strokeWidth={2} aria-hidden="true" />
+                        <span>Banner Enabled</span>
+                      </>
+                    ) : (
+                      'Enable Banner'
+                    )}
                   </button>
                 </div>
 
@@ -5268,9 +5274,9 @@ export const SubscribedWebsitePage: React.FC = () => {
                 <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 flex items-center justify-between text-xs">
                   <div className="flex items-center gap-2">
                     <span
-                      className={`w-2.5 h-2.5 rounded-full ${
+                      className={`w-2 h-2 rounded-full shrink-0 ${
                         isDirty
-                          ? 'bg-amber-500 animate-pulse'
+                          ? 'bg-amber-500'
                           : activeWebsite.hasUnpublishedDraft
                           ? 'bg-blue-500'
                           : 'bg-emerald-500'

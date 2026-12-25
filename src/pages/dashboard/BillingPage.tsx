@@ -19,6 +19,7 @@ import {
   Truck,
   ExternalLink,
   FileText,
+  Star,
 } from 'lucide-react';
 import {
   FREE_MERCHANT_DASHBOARD_PLAN,
@@ -875,9 +876,10 @@ export const BillingPage: React.FC = () => {
           ) : null}
 
           {/* Featured Plan Card */}
-          <div className="p-8 rounded-3xl bg-white dark:bg-slate-900 border-2 border-emerald-500 dark:border-emerald-600 shadow-xl relative overflow-hidden space-y-6">
-            <div className="absolute top-0 right-8 px-4 py-1 rounded-b-xl bg-gradient-to-r from-emerald-600 to-teal-600 text-white font-extrabold text-xs uppercase tracking-wider shadow-sm">
-              ★ {websiteSubscriptionPlan.badge}
+          <div className="p-6 sm:p-8 rounded-2xl bg-white dark:bg-[#111827] border border-emerald-500/60 dark:border-emerald-600/60 shadow-sm relative overflow-hidden space-y-6">
+            <div className="absolute top-0 right-6 sm:right-8 px-3.5 py-1 rounded-b-xl bg-emerald-600 text-white font-semibold text-xs tracking-wide shadow-xs inline-flex items-center gap-1.5">
+              <Star className="w-3 h-3 fill-current shrink-0" strokeWidth={1.75} aria-hidden="true" />
+              <span>{websiteSubscriptionPlan.badge}</span>
             </div>
 
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">

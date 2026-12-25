@@ -1,7 +1,9 @@
-import React from 'react';
+import React, { useId } from 'react';
+import { motion, useReducedMotion } from 'motion/react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useLanguage } from '../../context/LanguageContext';
 import { isPrivatePath, isTenantPath, localizedPath, stripLanguagePrefix } from '../../seo/seoConfig';
+import { PREMIUM_EASE } from './MotionPrimitives';
 
 interface LanguageSwitcherProps {
   size?: 'xs' | 'sm' | 'md';
@@ -17,6 +19,8 @@ export const LanguageSwitcher: React.FC<LanguageSwitcherProps> = ({
   const { lang, setLang, t } = useLanguage();
   const location = useLocation();
   const navigate = useNavigate();
+  const prefersReducedMotion = useReducedMotion();
+  const pillId = useId();
 
   const handleSelect = (next: 'en' | 'bn') => {
     setLang(next);
@@ -33,47 +37,56 @@ export const LanguageSwitcher: React.FC<LanguageSwitcherProps> = ({
 
   const btnPadding =
     size === 'md'
-      ? 'min-h-[44px] px-3.5 py-2 text-xs'
+      ? 'min-h-[42px] px-3.5 py-2 text-xs'
       : size === 'xs'
       ? 'min-h-[34px] px-2 py-1 text-[11px]'
-      : 'min-h-[36px] px-2.5 py-1 text-xs';
+      : 'min-h-[34px] px-2.5 py-1 text-xs';
+
+  const options: Array<{ value: 'en' | 'bn'; label: string }> = [
+    { value: 'en', label: compactLabels ? 'EN' : 'English' },
+    { value: 'bn', label: 'বাংলা' },
+  ];
 
   return (
     <div
       role="group"
       aria-label={t.nav.languageAria}
-      className={`inline-flex items-center p-0.5 rounded-xl bg-slate-100/90 dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700/80 ${
+      className={`inline-flex items-center p-0.5 rounded-lg bg-slate-100/90 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-700/70 ${
         fullWidth ? 'w-full' : ''
       }`}
     >
-      <button
-        type="button"
-        onClick={() => handleSelect('en')}
-        aria-pressed={lang === 'en'}
-        className={`${btnPadding} ${
-          fullWidth ? 'flex-1' : ''
-        } rounded-lg font-semibold transition-all cursor-pointer whitespace-nowrap ${
-          lang === 'en'
-            ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
-            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-        }`}
-      >
-        {compactLabels ? 'EN' : 'English'}
-      </button>
-      <button
-        type="button"
-        onClick={() => handleSelect('bn')}
-        aria-pressed={lang === 'bn'}
-        className={`${btnPadding} ${
-          fullWidth ? 'flex-1' : ''
-        } rounded-lg font-semibold transition-all cursor-pointer whitespace-nowrap ${
-          lang === 'bn'
-            ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
-            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-        }`}
-      >
-        বাংলা
-      </button>
+      {options.map((opt) => {
+        const active = lang === opt.value;
+        return (
+          <button
+            key={opt.value}
+            type="button"
+            onClick={() => handleSelect(opt.value)}
+            aria-pressed={active}
+            className={`relative ${btnPadding} ${
+              fullWidth ? 'flex-1' : ''
+            } rounded-md font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+              active
+                ? 'text-slate-900 dark:text-white'
+                : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            {active && (
+              <motion.span
+                layoutId={`lang-pill-${pillId}`}
+                transition={
+                  prefersReducedMotion
+                    ? { duration: 0 }
+                    : { duration: 0.2, ease: PREMIUM_EASE }
+                }
+                aria-hidden="true"
+                className="absolute inset-0 rounded-md bg-white dark:bg-slate-900 shadow-xs border border-slate-200/70 dark:border-slate-700/80"
+              />
+            )}
+            <span className="relative z-10">{opt.label}</span>
+          </button>
+        );
+      })}
     </div>
   );
 };

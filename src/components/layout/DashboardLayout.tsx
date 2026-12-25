@@ -1,10 +1,12 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { Link, useLocation, useNavigate, Outlet } from 'react-router-dom';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { useApp } from '../../context/AppContext';
 import { useLanguage, usePageSeo } from '../../context/LanguageContext';
 import { isWebsiteTrulyLive } from '../../lib/paymentWorkflow';
 import { ThemeSelector } from '../ui/ThemeSelector';
 import { StatusBadge } from '../ui/StatusBadge';
+import { PageTransition, PREMIUM_EASE } from '../ui/MotionPrimitives';
 import {
   CapabilityNavItem,
   resolveBusinessCapabilities,
@@ -96,6 +98,7 @@ export const DashboardLayout: React.FC = () => {
     skipHreflang: true,
   });
   const navText = t.workspace.nav;
+  const prefersReducedMotion = useReducedMotion();
 
   const location = useLocation();
   const navigate = useNavigate();
@@ -560,13 +563,25 @@ export const DashboardLayout: React.FC = () => {
         </aside>
 
         {/* Mobile Navigation Drawer */}
+        <AnimatePresence>
         {mobileMenuOpen && (
           <div className="fixed inset-0 z-50 md:hidden flex">
-            <div
-              className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs"
+            <motion.div
+              initial={prefersReducedMotion ? { opacity: 1 } : { opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.16, ease: PREMIUM_EASE }}
+              className="fixed inset-0 bg-slate-950/55 backdrop-blur-[2px]"
               onClick={() => setMobileMenuOpen(false)}
+              aria-hidden="true"
             />
-            <div className="relative w-80 max-w-[85vw] bg-white dark:bg-[#111827] border-r border-slate-200 dark:border-slate-800 flex flex-col h-full shadow-2xl z-10">
+            <motion.div
+              initial={prefersReducedMotion ? { x: 0 } : { x: '-100%' }}
+              animate={{ x: 0 }}
+              exit={prefersReducedMotion ? { opacity: 0 } : { x: '-100%' }}
+              transition={{ duration: 0.24, ease: PREMIUM_EASE }}
+              className="relative w-80 max-w-[85vw] bg-white dark:bg-[#111827] border-r border-slate-200 dark:border-slate-800 flex flex-col h-full shadow-2xl z-10"
+            >
               <div className="h-16 flex items-center justify-between px-4 border-b border-slate-100 dark:border-slate-800">
                 <div className="flex items-center gap-2.5">
                   <span className="w-8 h-8 rounded-xl bg-blue-600 text-white flex items-center justify-center font-bold text-xs">
@@ -671,9 +686,10 @@ export const DashboardLayout: React.FC = () => {
                   <span>{navText.signOut}</span>
                 </button>
               </div>
-            </div>
+            </motion.div>
           </div>
         )}
+        </AnimatePresence>
 
         {/* Main Content Area */}
         <div className="flex-1 flex flex-col min-w-0">
@@ -759,7 +775,7 @@ export const DashboardLayout: React.FC = () => {
                 </button>
 
                 {notifDropdownOpen && (
-                  <div className="absolute right-0 mt-2 w-80 sm:w-96 bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl py-2 z-50 text-xs">
+                  <div className="ui-popover absolute right-0 mt-2 w-80 sm:w-96 rounded-2xl py-2 z-50 text-xs">
                     <div className="px-4 py-2 flex items-center justify-between border-b border-slate-100 dark:border-slate-800">
                       <span className="font-semibold text-slate-900 dark:text-white">
                         Notifications ({unreadNotifCount})
@@ -835,7 +851,7 @@ export const DashboardLayout: React.FC = () => {
                 </button>
 
                 {userMenuOpen && (
-                  <div className="absolute right-0 mt-2 w-64 bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl py-2 z-50 text-xs">
+                  <div className="ui-popover absolute right-0 mt-2 w-64 rounded-2xl py-2 z-50 text-xs">
                     <div className="px-4 py-2 border-b border-slate-100 dark:border-slate-800">
                       <p className="font-semibold text-slate-900 dark:text-white truncate">
                         {user?.name}
@@ -888,7 +904,9 @@ export const DashboardLayout: React.FC = () => {
           {/* Main Content Viewport */}
           <main className="flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8 pb-24 md:pb-8">
             <div className="max-w-7xl mx-auto">
-              <Outlet />
+              <PageTransition routeKey={location.pathname}>
+                <Outlet />
+              </PageTransition>
             </div>
           </main>
         </div>
@@ -936,13 +954,28 @@ export const DashboardLayout: React.FC = () => {
       </nav>
 
       {/* Global Quick Search Modal */}
+      <AnimatePresence>
       {showSearchModal && (
         <div className="fixed inset-0 z-50 flex items-start justify-center pt-16 sm:pt-20 p-4">
-          <div
-            className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs"
+          <motion.div
+            initial={prefersReducedMotion ? { opacity: 1 } : { opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.14, ease: PREMIUM_EASE }}
+            className="fixed inset-0 bg-slate-950/55 backdrop-blur-[2px]"
             onClick={() => setShowSearchModal(false)}
+            aria-hidden="true"
           />
-          <div className="relative w-full max-w-xl bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl overflow-hidden z-10">
+          <motion.div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Quick search"
+            initial={prefersReducedMotion ? { opacity: 1 } : { opacity: 0, y: -8, scale: 0.98 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: -6, scale: 0.98 }}
+            transition={{ duration: 0.18, ease: PREMIUM_EASE }}
+            className="relative w-full max-w-xl bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl overflow-hidden z-10"
+          >
             <div className="p-3.5 border-b border-slate-100 dark:border-slate-800 flex items-center gap-3">
               <Search className="w-4 h-4 text-slate-400 shrink-0" />
               <input
@@ -1098,9 +1131,10 @@ export const DashboardLayout: React.FC = () => {
                   </div>
                 )}
             </div>
-          </div>
+          </motion.div>
         </div>
       )}
+      </AnimatePresence>
     </div>
   );
 };

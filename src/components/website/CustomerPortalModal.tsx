@@ -572,7 +572,10 @@ export const CustomerPortalModal: React.FC<CustomerPortalModalProps> = ({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-2xl bg-white text-slate-900 rounded-2xl border border-slate-200 shadow-2xl overflow-hidden my-auto max-h-[90vh] flex flex-col"
+        role="dialog"
+        aria-modal="true"
+        aria-label={user ? user.name : businessName}
+        className="ui-popover w-full max-w-2xl bg-white text-slate-900 rounded-2xl border border-slate-200 shadow-2xl overflow-hidden my-auto max-h-[90vh] flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Merchant-themed Header */}
@@ -606,9 +609,10 @@ export const CustomerPortalModal: React.FC<CustomerPortalModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 cursor-pointer"
+            aria-label="Close"
+            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 transition-colors ui-press cursor-pointer"
           >
-            <X className="w-4 h-4" />
+            <X className="w-4 h-4" strokeWidth={1.75} />
           </button>
         </div>
 

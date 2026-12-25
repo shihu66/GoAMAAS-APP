@@ -8,7 +8,8 @@ import {
   Truck,
   PackageCheck,
   XCircle,
-  Sparkles,
+  CircleDot,
+  Info,
 } from 'lucide-react';
 
 export type SemanticTone =
@@ -33,7 +34,7 @@ interface StatusBadgeProps {
 
 const TONE_STYLES: Record<
   SemanticTone,
-  { wrapper: string; Icon: React.FC<{ className?: string }> }
+  { wrapper: string; Icon: React.FC<{ className?: string; strokeWidth?: number }> }
 > = {
   live: {
     wrapper:
@@ -58,7 +59,7 @@ const TONE_STYLES: Record<
   neutral: {
     wrapper:
       'bg-slate-100 text-slate-700 border-slate-200/90 dark:bg-slate-800/80 dark:text-slate-300 dark:border-slate-700',
-    Icon: Sparkles,
+    Icon: CircleDot,
   },
   pending: {
     wrapper:
@@ -73,7 +74,7 @@ const TONE_STYLES: Record<
   info: {
     wrapper:
       'bg-blue-50 text-blue-700 border-blue-200/80 dark:bg-blue-950/50 dark:text-blue-300 dark:border-blue-800/70',
-    Icon: Sparkles,
+    Icon: Info,
   },
   shipped: {
     wrapper:
@@ -105,9 +106,9 @@ export const StatusBadge: React.FC<StatusBadgeProps> = ({
   const { wrapper, Icon } = TONE_STYLES[tone] || TONE_STYLES.neutral;
   return (
     <span
-      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-xs font-medium leading-none whitespace-nowrap ${wrapper} ${className}`}
+      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-xs font-medium leading-none whitespace-nowrap transition-colors ${wrapper} ${className}`}
     >
-      <Icon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+      <Icon className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
       <span>{label}</span>
     </span>
   );

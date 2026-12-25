@@ -54,13 +54,21 @@ export const Navbar: React.FC = () => {
             <Link
               key={link.path}
               to={toLocal(link.path)}
-              className={`py-1 transition-colors whitespace-nowrap shrink-0 ${
+              className={`relative py-1 transition-colors whitespace-nowrap shrink-0 ${
                 isActive(link.path)
                   ? 'text-slate-950 dark:text-white font-semibold'
                   : 'hover:text-slate-950 dark:hover:text-white'
               }`}
             >
               {link.label}
+              {isActive(link.path) && (
+                <motion.span
+                  layoutId="public-nav-active"
+                  transition={prefersReducedMotion ? { duration: 0 } : { duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+                  aria-hidden="true"
+                  className="absolute inset-x-0 -bottom-[19px] h-[2px] rounded-full bg-blue-600 dark:bg-blue-400"
+                />
+              )}
             </Link>
           ))}
         </nav>
@@ -108,10 +116,10 @@ export const Navbar: React.FC = () => {
               </Link>
               <Link
                 to={toLocal('/create-website')}
-                className="min-h-[38px] inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-500 rounded-xl shadow-xs transition-colors whitespace-nowrap shrink-0"
+                className="ui-press min-h-[38px] inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-500 rounded-xl shadow-xs whitespace-nowrap shrink-0"
               >
                 <span>{t.nav.createWebsite}</span>
-                <ArrowRight className="w-3.5 h-3.5" />
+                <ArrowRight className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
               </Link>
             </div>
           )}

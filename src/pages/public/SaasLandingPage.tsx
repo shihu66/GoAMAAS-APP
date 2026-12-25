@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowRight, CheckCircle2, ChevronDown } from 'lucide-react';
 import { useLanguage, usePageSeo } from '../../context/LanguageContext';
+import { AnimatedAccordionPanel } from '../../components/ui/MotionPrimitives';
 import {
   getLocalizedLanding,
   getSaasLandingPage,
@@ -177,7 +178,7 @@ export const SaasLandingPage: React.FC<SaasLandingPageProps> = ({ slug }) => {
             {content.pricingItems.map((item, idx) => (
               <div
                 key={idx}
-                className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900 p-6 sm:p-7 space-y-3"
+                className="ui-card ui-card-interactive rounded-2xl p-6 sm:p-7 space-y-3"
               >
                 <h3 className="text-base font-bold text-slate-950 dark:text-white">{item.label}</h3>
                 <div className="flex items-baseline gap-2">
@@ -217,16 +218,17 @@ export const SaasLandingPage: React.FC<SaasLandingPageProps> = ({ slug }) => {
                   >
                     <span>{faq.q}</span>
                     <ChevronDown
-                      className={`w-4 h-4 shrink-0 text-slate-500 transition-transform ${
+                      className={`w-4 h-4 shrink-0 text-slate-500 transition-transform duration-200 ${
                         isOpen ? 'rotate-180' : ''
                       }`}
+                      strokeWidth={1.75}
                     />
                   </button>
-                  {isOpen && (
+                  <AnimatedAccordionPanel isOpen={isOpen}>
                     <div className="px-6 pb-5 text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed border-t border-slate-100 dark:border-slate-800 pt-3">
                       {faq.a}
                     </div>
-                  )}
+                  </AnimatedAccordionPanel>
                 </div>
               );
             })}

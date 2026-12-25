@@ -912,7 +912,7 @@ export const BlogPage: React.FC = () => {
                   )}
 
                   {formData.excerpt && (
-                    <p className="text-base font-medium text-slate-700 dark:text-slate-300 italic border-l-4 border-blue-500 pl-4 py-1">
+                    <p className="text-sm sm:text-base font-medium text-slate-700 dark:text-slate-300 bg-slate-50 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-700/80 rounded-xl px-4 py-3 leading-relaxed">
                       {formData.excerpt}
                     </p>
                   )}
@@ -1299,7 +1299,7 @@ export const BlogPage: React.FC = () => {
               )}
 
               {previewPost.excerpt && (
-                <p className="text-sm font-medium text-slate-600 dark:text-slate-300 italic border-l-4 border-blue-500 pl-3">
+                <p className="text-sm font-medium text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-700/80 rounded-xl px-4 py-3 leading-relaxed">
                   {previewPost.excerpt}
                 </p>
               )}

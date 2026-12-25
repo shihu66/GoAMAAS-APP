@@ -662,7 +662,7 @@ export const WebsiteErasureCenter: React.FC<{ isOnline: boolean }> = ({ isOnline
             {[0, 1, 2, 3].map((row) => (
               <div
                 key={row}
-                className="h-12 rounded-xl bg-slate-100 dark:bg-slate-800/70 animate-pulse"
+                className="h-12 rounded-xl skeleton-shimmer"
               />
             ))}
           </div>

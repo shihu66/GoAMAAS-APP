@@ -6,7 +6,7 @@ import { useLanguage, usePageSeo } from '../../context/LanguageContext';
 import { FREE_MERCHANT_DASHBOARD_PLAN } from '../../data/pricingConfig';
 import { CORE_MARKETING_SEO } from '../../seo/seoConfig';
 import { buildFaqPageSchema, buildPageJsonLdGraph } from '../../seo/schemaBuilders';
-import { Reveal, StaggerGroup, StaggerItem } from '../../components/ui/MotionPrimitives';
+import { AnimatedAccordionPanel, Reveal, StaggerGroup, StaggerItem } from '../../components/ui/MotionPrimitives';
 import {
   ArrowRight,
   Check,
@@ -1049,13 +1049,14 @@ export const HomePage: React.FC = () => {
                       className={`w-4 h-4 text-slate-400 shrink-0 transition-transform duration-200 ${
                         isOpen ? 'rotate-180 text-blue-600 dark:text-blue-400' : ''
                       }`}
+                      strokeWidth={1.75}
                     />
                   </button>
-                  {isOpen && (
-                    <div className="px-5 pb-5 pt-1 text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed border-t border-slate-100 dark:border-slate-800/80">
+                  <AnimatedAccordionPanel isOpen={isOpen}>
+                    <div className="px-5 pb-5 pt-2 text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed border-t border-slate-100 dark:border-slate-800/80">
                       {item.a}
                     </div>
-                  )}
+                  </AnimatedAccordionPanel>
                 </div>
               );
             })}

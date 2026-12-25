@@ -19,6 +19,7 @@ import {
 } from '../admin/AdminPWAInstallBanner';
 import { ToastContainer } from '../ui/Toast';
 import { ThemeSelector } from '../ui/ThemeSelector';
+import { PageTransition } from '../ui/MotionPrimitives';
 
 export const AdminLayout: React.FC = () => {
   const location = useLocation();
@@ -140,14 +141,14 @@ export const AdminLayout: React.FC = () => {
               <Link
                 key={item.path}
                 to={item.path}
-                className={`min-h-[42px] px-3 py-2 rounded-xl text-xs font-medium flex items-center justify-between gap-2 transition-colors whitespace-nowrap ${
+                className={`ui-press min-h-[40px] px-3 py-2 rounded-xl text-xs font-medium flex items-center justify-between gap-2 whitespace-nowrap ${
                   active
-                    ? 'bg-blue-600 text-white font-semibold'
-                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white'
+                    ? 'bg-blue-600 text-white font-semibold shadow-xs'
+                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/80 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
                 <span className="flex items-center gap-2.5 truncate">
-                  <Icon className="w-4 h-4 shrink-0" />
+                  <Icon className="w-4 h-4 shrink-0" strokeWidth={1.75} />
                   <span className="truncate">{item.label}</span>
                 </span>
                 {item.badge > 0 && (
@@ -262,7 +263,9 @@ export const AdminLayout: React.FC = () => {
 
         {/* Main Viewport Content (pb-24 on mobile leaves generous room above 56px bottom tab bar) */}
         <main className="flex-1 max-w-7xl w-full mx-auto px-3 py-4 pb-24 sm:px-6 sm:py-6 lg:px-8 lg:pb-10">
-          <Outlet />
+          <PageTransition routeKey={location.pathname}>
+            <Outlet />
+          </PageTransition>
         </main>
       </div>
 

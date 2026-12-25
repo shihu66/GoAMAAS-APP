@@ -103,7 +103,7 @@ export const LoginPage: React.FC = () => {
       </header>
 
       {/* Main Centered Auth Card */}
-      <main className="flex-1 flex flex-col justify-center py-8 sm:py-12 px-4 sm:px-6 lg:px-8">
+      <main className="ui-page-enter flex-1 flex flex-col justify-center py-8 sm:py-12 px-4 sm:px-6 lg:px-8">
         <div className="sm:mx-auto sm:w-full sm:max-w-md text-center space-y-2.5">
           <Link to="/" className="inline-flex items-center gap-2.5">
             <span className="w-9 h-9 rounded-xl bg-blue-600 text-white flex items-center justify-center font-black text-sm tracking-wider shadow-xs">
