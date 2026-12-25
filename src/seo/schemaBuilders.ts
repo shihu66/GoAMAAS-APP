@@ -1,4 +1,4 @@
-import { COMPANY_INFO, OG_IMAGE_URL, SITE_ORIGIN } from './seoConfig';
+import { COMPANY_INFO, OG_IMAGE_URL, SITE_ORIGIN, type SeoLanguage } from './seoConfig';
 
 export type JsonLdNode = Record<string, unknown>;
 
@@ -86,15 +86,8 @@ export function buildWebSiteSchema(): JsonLdNode {
   };
 }
 
-export function buildSoftwareApplicationSchema(): JsonLdNode {
-  return {
-    '@type': 'SoftwareApplication',
-    '@id': `${SITE_ORIGIN}/#software`,
-    name: COMPANY_INFO.brandName,
-    applicationCategory: 'BusinessApplication',
-    operatingSystem: 'Web',
-    url: SITE_ORIGIN,
-    image: OG_IMAGE_URL,
+const SOFTWARE_APP_COPY: Record<SeoLanguage, { description: string; featureList: string[] }> = {
+  en: {
     description:
       '100% free Merchant Dashboard for products, inventory, orders, customer directory CRM, COD landing pages, and sales analytics, plus optional ৳600/month website hosting with a free .amaas.xyz subdomain by AMAAS Technologies.',
     featureList: [
@@ -113,6 +106,45 @@ export function buildSoftwareApplicationSchema(): JsonLdNode {
       'AI business automation configuration',
       'Team settings and merchant support ticketing',
     ],
+  },
+  bn: {
+    description:
+      'AMAAS Technologies-এর ১০০% ফ্রি মার্চেন্ট ড্যাশবোর্ডে পণ্য, ইনভেন্টরি, অর্ডার, কাস্টমার ডিরেক্টরি CRM, COD ল্যান্ডিং পেজ ও সেলস অ্যানালিটিক্স পরিচালনা করুন; সাথে ঐচ্ছিক ৳৬০০/মাস ওয়েবসাইট হোস্টিং ও ফ্রি .amaas.xyz সাবডোমেইন।'.normalize(
+        'NFC'
+      ),
+    featureList: [
+      'ফ্রি .amaas.xyz সাবডোমেইনসহ ভিজ্যুয়াল ব্যবসার ওয়েবসাইট বিল্ডার',
+      'কমার্স ও ব্যবসা পরিচালনার জন্য ফ্রি মার্চেন্ট ড্যাশবোর্ড (৳০/মাস)',
+      'পণ্য ক্যাটালগ, ক্যাটাগরি এবং ক্রয়মূল্য (COGS) ট্র্যাকিং',
+      'মাল্টি-চ্যানেল অর্ডার ম্যানেজমেন্ট, প্রিন্টেবল ইনভয়েস এবং CSV এক্সপোর্ট',
+      'ওয়্যারহাউস ইনভেন্টরি ম্যানেজমেন্ট, লো-স্টক অ্যালার্ট এবং অডিট লগ',
+      'কাস্টমার ডিরেক্টরি CRM এবং স্টোরফ্রন্ট কাস্টমার পোর্টাল',
+      'ক্যাশ অন ডেলিভারি (COD) ল্যান্ডিং পেজ বিল্ডার',
+      'সেলস অ্যানালিটিক্স এবং মাসিক আয়ের তুলনামূলক বিশ্লেষণ',
+      'স্টোরফ্রন্ট ব্লগ প্রকাশের সুবিধা',
+      'পেমেন্ট ও ডেলিভারি সেটিংস (COD, বিকাশ, নগদ, রকেট, SSLCommerz — মার্চেন্ট ক্রেডেনশিয়াল প্রয়োজন)',
+      'কুরিয়ার ইন্টিগ্রেশন সেটিংস (Steadfast, Pathao, RedX — মার্চেন্ট ক্রেডেনশিয়াল প্রয়োজন)',
+      'ব্যবসার ধরন অনুযায়ী আলাদা ওয়ার্কস্পেস',
+      'AI বিজনেস অটোমেশন কনফিগারেশন',
+      'টিম সেটিংস এবং মার্চেন্ট সাপোর্ট টিকেটিং',
+    ].map((item) => item.normalize('NFC')),
+  },
+};
+
+export function buildSoftwareApplicationSchema(lang: SeoLanguage = 'en'): JsonLdNode {
+  const copy = SOFTWARE_APP_COPY[lang] || SOFTWARE_APP_COPY.en;
+  return {
+    '@type': 'SoftwareApplication',
+    '@id': `${SITE_ORIGIN}/#software`,
+    name: COMPANY_INFO.brandName,
+    applicationCategory: 'BusinessApplication',
+    operatingSystem: 'Web',
+    url: SITE_ORIGIN,
+    image: OG_IMAGE_URL,
+    inLanguage: lang,
+    areaServed: ['BD', 'Worldwide'],
+    description: copy.description,
+    featureList: [...copy.featureList],
     provider: {
       '@id': `${SITE_ORIGIN}/#organization`,
     },
@@ -212,13 +244,16 @@ export function buildArticleSchema(input: ArticleSchemaInput): JsonLdNode {
   };
 }
 
-export function buildPageJsonLdGraph(extraNodes: JsonLdNode[] = []): JsonLdNode {
+export function buildPageJsonLdGraph(
+  extraNodes: JsonLdNode[] = [],
+  lang: SeoLanguage = 'en'
+): JsonLdNode {
   return {
     '@context': 'https://schema.org',
     '@graph': [
       buildOrganizationSchema(),
       buildWebSiteSchema(),
-      buildSoftwareApplicationSchema(),
+      buildSoftwareApplicationSchema(lang),
       ...extraNodes,
     ],
   };

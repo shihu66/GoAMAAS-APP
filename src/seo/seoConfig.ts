@@ -6,7 +6,11 @@ export const OG_IMAGE_PATH = '/og-banner.png';
 export const OG_IMAGE_URL = `${SITE_ORIGIN}${OG_IMAGE_PATH}`;
 export const OG_IMAGE_WIDTH = 1200;
 export const OG_IMAGE_HEIGHT = 630;
-export const OG_IMAGE_ALT = 'GoAMAAS — Business Website Builder & Order Management by AMAAS Technologies';
+export const OG_IMAGE_ALT_BY_LANG: Record<SeoLanguage, string> = {
+  en: 'GoAMAAS — Website Builder & Business Platform in Bangladesh by AMAAS Technologies',
+  bn: 'GoAMAAS — বাংলাদেশের ওয়েবসাইট বিল্ডার ও বিজনেস প্ল্যাটফর্ম — AMAAS Technologies'.normalize('NFC'),
+};
+export const OG_IMAGE_ALT = OG_IMAGE_ALT_BY_LANG.en;
 
 export const SITE_LASTMOD_DEFAULT = '2026-12-23';
 
@@ -164,14 +168,16 @@ export const CORE_MARKETING_SEO: Record<string, RouteSeoEntry> = {
     lastmod: SITE_LASTMOD_DEFAULT,
     ogType: 'website',
     en: {
-      title: 'GoAMAAS — Business Website Builder & Order Management',
+      title: 'GoAMAAS — Website Builder & Business Platform in Bangladesh',
       description:
-        'Launch your business website for ৳600/mo with free cloud hosting and .amaas.xyz subdomain. Manage products, orders, inventory, and customers free.',
+        'Launch a business website in Bangladesh for ৳600/mo with free hosting and .amaas.xyz subdomain. Manage ecommerce orders, stock, and customers free.',
     },
     bn: {
-      title: 'GoAMAAS — ব্যবসার ওয়েবসাইট বিল্ডার ও অর্ডার ম্যানেজমেন্ট',
+      title: 'GoAMAAS — বাংলাদেশের ওয়েবসাইট বিল্ডার ও বিজনেস প্ল্যাটফর্ম'.normalize('NFC'),
       description:
-        'মাসে ৳৬০০-এ ফ্রি ক্লাউড হোস্টিং ও .amaas.xyz সাবডোমেইনসহ ব্যবসার ওয়েবসাইট চালু করুন। পণ্য, অর্ডার, স্টক ও কাস্টমার পরিচালনা করুন বিনামূল্যে।',
+        'বাংলাদেশে মাসে ৳৬০০-এ ফ্রি হোস্টিং ও .amaas.xyz সাবডোমেইনসহ ব্যবসার ওয়েবসাইট চালু করুন। ই-কমার্স অর্ডার, স্টক ও কাস্টমার পরিচালনা করুন বিনামূল্যে।'.normalize(
+          'NFC'
+        ),
     },
   },
   '/features': {

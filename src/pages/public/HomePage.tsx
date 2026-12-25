@@ -33,8 +33,12 @@ export const HomePage: React.FC = () => {
 
   const homeSeoMeta = CORE_MARKETING_SEO['/'][lang];
   const homeJsonLd = useMemo(
-    () => buildPageJsonLdGraph(h.faq.items.length > 0 ? [buildFaqPageSchema(h.faq.items)] : []),
-    [h.faq.items]
+    () =>
+      buildPageJsonLdGraph(
+        h.faq.items.length > 0 ? [buildFaqPageSchema(h.faq.items)] : [],
+        lang
+      ),
+    [h.faq.items, lang]
   );
 
   usePageSeo({
@@ -609,11 +613,28 @@ export const HomePage: React.FC = () => {
                 </ul>
                 <div className="pt-2">
                   <Link
-                    to={localizedPath(activeFeature.id === 'builder' ? '/create-website' : '/features', lang)}
+                    to={localizedPath(
+                      activeFeature.id === 'builder'
+                        ? '/website-builder'
+                        : activeFeature.id === 'orders'
+                        ? '/ecommerce-website-builder'
+                        : activeFeature.id === 'inventory'
+                        ? '/business-management-platform'
+                        : '/ai-automation',
+                      lang
+                    )}
                     className="inline-flex items-center gap-1.5 text-xs font-bold text-blue-600 dark:text-blue-400 hover:underline"
                   >
                     <span>
-                      {activeFeature.id === 'builder' ? h.hero.primaryCta : h.hero.secondaryCta}
+                      {h.featureShowcase.solutionLinks.find((item) =>
+                        activeFeature.id === 'builder'
+                          ? item.path === '/website-builder'
+                          : activeFeature.id === 'orders'
+                          ? item.path === '/ecommerce-website-builder'
+                          : activeFeature.id === 'inventory'
+                          ? item.path === '/business-management-platform'
+                          : item.path === '/ai-automation'
+                      )?.label || h.hero.secondaryCta}
                     </span>
                     <ArrowRight className="w-3.5 h-3.5" />
                   </Link>
@@ -653,6 +674,32 @@ export const HomePage: React.FC = () => {
               </div>
             </motion.div>
           </AnimatePresence>
+
+          {/* Always-visible contextual links to dedicated GoAMAAS capability pages */}
+          <div className="pt-2 space-y-4">
+            <h3 className="text-xs font-bold tracking-widest uppercase text-slate-500 dark:text-slate-400">
+              {h.featureShowcase.exploreHeading}
+            </h3>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+              {h.featureShowcase.solutionLinks.map((item) => (
+                <Link
+                  key={item.path}
+                  to={localizedPath(item.path, lang)}
+                  className="group p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 hover:border-blue-500/50 dark:hover:border-blue-400/50 transition-colors flex flex-col justify-between gap-2"
+                >
+                  <div className="space-y-1.5">
+                    <span className="text-xs font-bold text-slate-950 dark:text-white group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors flex items-center justify-between gap-2">
+                      <span>{item.label}</span>
+                      <ArrowRight className="w-3.5 h-3.5 shrink-0 text-slate-400 group-hover:text-blue-600 dark:group-hover:text-blue-400 group-hover:translate-x-0.5 transition-all" />
+                    </span>
+                    <p className="text-[11px] leading-relaxed text-slate-600 dark:text-slate-400">
+                      {item.description}
+                    </p>
+                  </div>
+                </Link>
+              ))}
+            </div>
+          </div>
         </div>
       </section>
 

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   CORE_MARKETING_SEO,
-  OG_IMAGE_ALT,
+  OG_IMAGE_ALT_BY_LANG,
   OG_IMAGE_HEIGHT,
   OG_IMAGE_URL,
   OG_IMAGE_WIDTH,
@@ -106,15 +106,70 @@ function collectAllPages(): PrerenderPageEntry[] {
       let mainHtml = `<h1>${escapeHtml(meta.title)}</h1><p>${escapeHtml(meta.description)}</p>`;
 
       if (basePath === '/') {
-        const faqs = tDict.home.faq.items;
+        const h = tDict.home;
+        const faqs = h.faq.items;
         if (faqs.length > 0) extraNodes.push(buildFaqPageSchema(faqs));
-        mainHtml = `<h1>${escapeHtml(tDict.home.hero.headline)} ${escapeHtml(
-          tDict.home.hero.headlineAccent
-        )}</h1><p>${escapeHtml(meta.description)}</p><section><h2>${escapeHtml(
-          tDict.home.faq.title
-        )}</h2>${faqs
-          .map((f) => `<h3>${escapeHtml(f.q)}</h3><p>${escapeHtml(f.a)}</p>`)
-          .join('')}</section>`;
+
+        const solutionLinksHtml = h.featureShowcase.solutionLinks
+          .map(
+            (item) =>
+              `<li><a href="${escapeHtml(localizedPath(item.path, lang))}">${escapeHtml(
+                item.label
+              )}</a> — ${escapeHtml(item.description)}</li>`
+          )
+          .join('');
+
+        mainHtml = [
+          `<section>`,
+          `<h1>${escapeHtml(h.hero.headline)} ${escapeHtml(h.hero.headlineAccent)}</h1>`,
+          `<p><strong>${escapeHtml(h.hero.leadBold)}</strong> ${escapeHtml(h.hero.subheadline)}</p>`,
+          `<p>${escapeHtml(h.hero.pricingTeaserPrefix)}: ${escapeHtml(
+            h.hero.pricingTeaserHighlight
+          )} · ${escapeHtml(h.hero.pricingTeaserSubdomain)}</p>`,
+          `<p><a href="${escapeHtml(localizedPath('/create-website', lang))}">${escapeHtml(
+            h.hero.primaryCta
+          )}</a> · <a href="${escapeHtml(localizedPath('/features', lang))}">${escapeHtml(
+            h.hero.secondaryCta
+          )}</a></p>`,
+          `</section>`,
+          `<section><h2>${escapeHtml(h.valueProp.title)}</h2><p>${escapeHtml(
+            h.valueProp.subtitle
+          )}</p>${h.valueProp.pillars
+            .map((p) => `<h3>${escapeHtml(p.title)}</h3><p>${escapeHtml(p.desc)}</p>`)
+            .join('')}</section>`,
+          `<section><h2>${escapeHtml(h.howItWorks.title)}</h2><p>${escapeHtml(
+            h.howItWorks.subtitle
+          )}</p>${h.howItWorks.steps
+            .map((s) => `<h3>${escapeHtml(s.step)} — ${escapeHtml(s.title)}</h3><p>${escapeHtml(s.desc)}</p>`)
+            .join('')}</section>`,
+          `<section><h2>${escapeHtml(h.featureShowcase.title)}</h2><p>${escapeHtml(
+            h.featureShowcase.subtitle
+          )}</p><h3>${escapeHtml(h.featureShowcase.exploreHeading)}</h3><ul>${solutionLinksHtml}</ul></section>`,
+          `<section><h2>${escapeHtml(h.management.title)}</h2><p>${escapeHtml(
+            h.management.subtitle
+          )}</p>${h.management.cards
+            .map((c) => `<h3>${escapeHtml(c.title)}</h3><p>${escapeHtml(c.desc)}</p>`)
+            .join('')}</section>`,
+          `<section><h2>${escapeHtml(h.pricing.title)}</h2><p>${escapeHtml(
+            h.pricing.subtitle
+          )}</p><h3>${escapeHtml(h.pricing.websiteCard.name)} — ${escapeHtml(
+            h.hero.pricingTeaserHighlight
+          )}</h3><p>${escapeHtml(h.pricing.websiteCard.description)}</p><h3>${escapeHtml(
+            h.pricing.dashboardSection.label
+          )} — ${escapeHtml(h.pricing.dashboardSection.trialBadge)}</h3><p><a href="${escapeHtml(
+            localizedPath('/pricing', lang)
+          )}">${escapeHtml(h.pricing.dashboardSection.compareAllCta)}</a></p></section>`,
+          `<section><h2>${escapeHtml(h.faq.title)}</h2>${faqs
+            .map((f) => `<h3>${escapeHtml(f.q)}</h3><p>${escapeHtml(f.a)}</p>`)
+            .join('')}</section>`,
+          `<section><h2>${escapeHtml(h.finalCta.title)}</h2><p>${escapeHtml(
+            h.finalCta.subtitle
+          )}</p><p><a href="${escapeHtml(localizedPath('/create-website', lang))}">${escapeHtml(
+            h.finalCta.primaryCta
+          )}</a> · <a href="${escapeHtml(localizedPath('/contact', lang))}">${escapeHtml(
+            h.finalCta.secondaryCta
+          )}</a></p></section>`,
+        ].join('');
       } else if (basePath === '/pricing') {
         const faqs = tDict.pricingPage.faqs;
         extraNodes.push(
@@ -204,7 +259,7 @@ function collectAllPages(): PrerenderPageEntry[] {
         description: meta.description,
         ogType: entry.ogType,
         lastmod: entry.lastmod,
-        jsonLd: buildPageJsonLdGraph(extraNodes),
+        jsonLd: buildPageJsonLdGraph(extraNodes, lang),
         bodyHtml: wrapSemanticShell(lang, mainHtml),
       });
     }
@@ -269,7 +324,7 @@ function collectAllPages(): PrerenderPageEntry[] {
         description: content.seoDescription,
         ogType: 'website',
         lastmod: cfg.lastmod,
-        jsonLd: buildPageJsonLdGraph(extraNodes),
+        jsonLd: buildPageJsonLdGraph(extraNodes, lang),
         bodyHtml: wrapSemanticShell(lang, mainHtml),
       });
     }
@@ -301,12 +356,15 @@ function collectAllPages(): PrerenderPageEntry[] {
       description,
       ogType: 'website',
       lastmod: SITE_LASTMOD_DEFAULT,
-      jsonLd: buildPageJsonLdGraph([
-        buildBreadcrumbSchema([
-          { name: lang === 'bn' ? 'হোম' : 'Home', url: homeUrl },
-          { name: lang === 'bn' ? 'ব্লগ' : 'Blog', url: canonicalUrl },
-        ]),
-      ]),
+      jsonLd: buildPageJsonLdGraph(
+        [
+          buildBreadcrumbSchema([
+            { name: lang === 'bn' ? 'হোম' : 'Home', url: homeUrl },
+            { name: lang === 'bn' ? 'ব্লগ' : 'Blog', url: canonicalUrl },
+          ]),
+        ],
+        lang
+      ),
       bodyHtml: wrapSemanticShell(lang, `<h1>${escapeHtml(title)}</h1><p>${escapeHtml(description)}</p>${listHtml}`),
     });
   }
@@ -345,23 +403,26 @@ function collectAllPages(): PrerenderPageEntry[] {
         description: article.seoDescription,
         ogType: 'article',
         lastmod: post.dateModified,
-        jsonLd: buildPageJsonLdGraph([
-          buildBreadcrumbSchema([
-            { name: lang === 'bn' ? 'হোম' : 'Home', url: homeUrl },
-            { name: lang === 'bn' ? 'ব্লগ' : 'Blog', url: blogUrl },
-            { name: article.title, url: canonicalUrl },
-          ]),
-          buildArticleSchema({
-            url: canonicalUrl,
-            headline: article.title,
-            description: article.seoDescription,
-            datePublished: post.datePublished,
-            dateModified: post.dateModified,
-            authorName: post.authorName,
-            inLanguage: lang,
-            keywords: post.keywords,
-          }),
-        ]),
+        jsonLd: buildPageJsonLdGraph(
+          [
+            buildBreadcrumbSchema([
+              { name: lang === 'bn' ? 'হোম' : 'Home', url: homeUrl },
+              { name: lang === 'bn' ? 'ব্লগ' : 'Blog', url: blogUrl },
+              { name: article.title, url: canonicalUrl },
+            ]),
+            buildArticleSchema({
+              url: canonicalUrl,
+              headline: article.title,
+              description: article.seoDescription,
+              datePublished: post.datePublished,
+              dateModified: post.dateModified,
+              authorName: post.authorName,
+              inLanguage: lang,
+              keywords: post.keywords,
+            }),
+          ],
+          lang
+        ),
         bodyHtml: wrapSemanticShell(lang, mainHtml),
       });
     }
@@ -402,12 +463,15 @@ function collectAllPages(): PrerenderPageEntry[] {
         description: content.seoDescription,
         ogType: 'website',
         lastmod: cfg.lastmod,
-        jsonLd: buildPageJsonLdGraph([
-          buildBreadcrumbSchema([
-            { name: lang === 'bn' ? 'হোম' : 'Home', url: homeUrl },
-            { name: content.h1, url: canonicalUrl },
-          ]),
-        ]),
+        jsonLd: buildPageJsonLdGraph(
+          [
+            buildBreadcrumbSchema([
+              { name: lang === 'bn' ? 'হোম' : 'Home', url: homeUrl },
+              { name: content.h1, url: canonicalUrl },
+            ]),
+          ],
+          lang
+        ),
         bodyHtml: wrapSemanticShell(lang, mainHtml),
       });
     }
@@ -483,9 +547,10 @@ function renderHtmlFromTemplate(template: string, page: PrerenderPageEntry): str
     /<meta property="og:image:height" content="[^"]*"\s*\/>/,
     `<meta property="og:image:height" content="${OG_IMAGE_HEIGHT}" />`
   );
+  const ogImageAlt = OG_IMAGE_ALT_BY_LANG[page.lang];
   html = html.replace(
     /<meta property="og:image:alt" content="[^"]*"\s*\/>/,
-    `<meta property="og:image:alt" content="${escapeHtml(OG_IMAGE_ALT)}" />`
+    `<meta property="og:image:alt" content="${escapeHtml(ogImageAlt)}" />`
   );
   html = html.replace(
     /<meta name="twitter:title" content="[^"]*"\s*\/>/,
@@ -501,7 +566,7 @@ function renderHtmlFromTemplate(template: string, page: PrerenderPageEntry): str
   );
   html = html.replace(
     /<meta name="twitter:image:alt" content="[^"]*"\s*\/>/,
-    `<meta name="twitter:image:alt" content="${escapeHtml(OG_IMAGE_ALT)}" />`
+    `<meta name="twitter:image:alt" content="${escapeHtml(ogImageAlt)}" />`
   );
 
   const safeJsonLd = JSON.stringify(page.jsonLd, null, 2).replace(/<\//g, '<\\/');

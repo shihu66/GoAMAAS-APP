@@ -1,10 +1,11 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
 import { Language, TRANSLATIONS, TranslationDictionary } from '../data/translations';
 import {
-  OG_IMAGE_ALT,
+  OG_IMAGE_ALT_BY_LANG,
   OG_IMAGE_HEIGHT,
   OG_IMAGE_URL,
   OG_IMAGE_WIDTH,
+  SITE_ORIGIN,
   getCanonicalUrl,
   getHreflangLinks,
   isAppHost,
@@ -12,7 +13,7 @@ import {
   isTenantPath,
   stripLanguagePrefix,
 } from '../seo/seoConfig';
-import type { JsonLdNode } from '../seo/schemaBuilders';
+import { buildSoftwareApplicationSchema, type JsonLdNode } from '../seo/schemaBuilders';
 
 export const LANGUAGE_STORAGE_KEY = 'goamaas_lang';
 
@@ -194,7 +195,7 @@ export function usePageSeo(params: PageSeoParams): void {
     upsertMeta('meta[property="og:type"]', { property: 'og:type' }, params.ogType || 'website');
 
     const imgUrl = params.ogImage || OG_IMAGE_URL;
-    const imgAlt = params.ogImageAlt || OG_IMAGE_ALT;
+    const imgAlt = params.ogImageAlt || OG_IMAGE_ALT_BY_LANG[pathLang];
     upsertMeta('meta[property="og:image"]', { property: 'og:image' }, imgUrl);
     upsertMeta('meta[property="og:image:type"]', { property: 'og:image:type' }, 'image/png');
     upsertMeta('meta[property="og:image:width"]', { property: 'og:image:width' }, String(OG_IMAGE_WIDTH));
@@ -217,6 +218,15 @@ export function usePageSeo(params: PageSeoParams): void {
     }
 
     if (jsonLdString && !privateOrApp && !tenantRoute) {
+      let serialized = jsonLdString;
+      if (pathLang === 'bn' && params.jsonLd && Array.isArray(params.jsonLd['@graph'])) {
+        const localizedGraph = (params.jsonLd['@graph'] as JsonLdNode[]).map((node) =>
+          node['@type'] === 'SoftwareApplication' && node['@id'] === `${SITE_ORIGIN}/#software`
+            ? buildSoftwareApplicationSchema('bn')
+            : node
+        );
+        serialized = JSON.stringify({ ...params.jsonLd, '@graph': localizedGraph });
+      }
       let scriptEl = document.getElementById('goamaas-jsonld') as HTMLScriptElement | null;
       if (!scriptEl) {
         scriptEl = document.createElement('script');
@@ -224,7 +234,7 @@ export function usePageSeo(params: PageSeoParams): void {
         scriptEl.type = 'application/ld+json';
         document.head.appendChild(scriptEl);
       }
-      scriptEl.textContent = jsonLdString;
+      scriptEl.textContent = serialized;
     }
   }, [
     params.title,
