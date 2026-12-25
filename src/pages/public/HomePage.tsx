@@ -4,7 +4,7 @@ import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { useApp } from '../../context/AppContext';
 import { useLanguage, usePageSeo } from '../../context/LanguageContext';
 import { FREE_MERCHANT_DASHBOARD_PLAN } from '../../data/pricingConfig';
-import { CORE_MARKETING_SEO } from '../../seo/seoConfig';
+import { CORE_MARKETING_SEO, localizedPath } from '../../seo/seoConfig';
 import { buildFaqPageSchema, buildPageJsonLdGraph } from '../../seo/schemaBuilders';
 import { AnimatedAccordionPanel, Reveal, StaggerGroup, StaggerItem } from '../../components/ui/MotionPrimitives';
 import {
@@ -108,14 +108,14 @@ export const HomePage: React.FC = () => {
               <Reveal delay={0.14} y={16}>
                 <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-center lg:justify-start gap-3 pt-1">
                   <Link
-                    to="/create-website"
+                    to={localizedPath('/create-website', lang)}
                     className="min-h-[48px] inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold text-sm shadow-sm transition-all group"
                   >
                     <span>{h.hero.primaryCta}</span>
                     <ArrowRight className="w-4 h-4 group-hover:translate-x-0.5 transition-transform" />
                   </Link>
                   <Link
-                    to="/features"
+                    to={localizedPath('/features', lang)}
                     className="min-h-[48px] inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-white hover:bg-slate-50 dark:bg-slate-900 dark:hover:bg-slate-800 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-800 font-semibold text-sm transition-colors"
                   >
                     <span>{h.hero.secondaryCta}</span>
@@ -347,7 +347,7 @@ export const HomePage: React.FC = () => {
                               </span>
                             </div>
                             <Link
-                              to="/create-website"
+                              to={localizedPath('/create-website', lang)}
                               className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold transition-colors whitespace-nowrap"
                             >
                               {h.hero.mockup.orderNowBtn}
@@ -423,7 +423,7 @@ export const HomePage: React.FC = () => {
                           {h.hero.mockup.mobileReadyLabel}
                         </span>
                         <Link
-                          to="/create-website"
+                          to={localizedPath('/create-website', lang)}
                           className="px-2.5 py-1.5 rounded-lg bg-slate-900 dark:bg-blue-600 text-white text-[10px] font-semibold hover:opacity-90 transition-opacity whitespace-nowrap"
                         >
                           {h.hero.mockup.orderNowBtn}
@@ -496,7 +496,7 @@ export const HomePage: React.FC = () => {
 
             <Reveal delay={0.08}>
               <Link
-                to="/create-website"
+                to={localizedPath('/create-website', lang)}
                 className="min-h-[44px] inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-blue-600 dark:hover:bg-blue-500 text-white text-xs font-semibold transition-colors shrink-0"
               >
                 <span>{h.howItWorks.cta}</span>
@@ -609,7 +609,7 @@ export const HomePage: React.FC = () => {
                 </ul>
                 <div className="pt-2">
                   <Link
-                    to={activeFeature.id === 'builder' ? '/create-website' : '/features'}
+                    to={localizedPath(activeFeature.id === 'builder' ? '/create-website' : '/features', lang)}
                     className="inline-flex items-center gap-1.5 text-xs font-bold text-blue-600 dark:text-blue-400 hover:underline"
                   >
                     <span>
@@ -740,7 +740,7 @@ export const HomePage: React.FC = () => {
                   https://{activeNiche.subdomain}
                 </div>
                 <Link
-                  to="/create-website"
+                  to={localizedPath('/create-website', lang)}
                   className="text-[11px] font-semibold text-slate-700 dark:text-slate-300 hover:text-blue-600 dark:hover:text-blue-400 whitespace-nowrap"
                 >
                   {h.storefrontPreview.launchThisStyle} →
@@ -791,7 +791,7 @@ export const HomePage: React.FC = () => {
                           {prod.price}
                         </span>
                         <Link
-                          to="/create-website"
+                          to={localizedPath('/create-website', lang)}
                           className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-semibold transition-colors"
                         >
                           {h.storefrontPreview.whatsappBtn}
@@ -928,7 +928,7 @@ export const HomePage: React.FC = () => {
                 </div>
 
                 <Link
-                  to="/create-website"
+                  to={localizedPath('/create-website', lang)}
                   className="w-full min-h-[48px] inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs sm:text-sm transition-colors"
                 >
                   <span>{h.pricing.websiteCard.cta}</span>
@@ -1001,7 +1001,7 @@ export const HomePage: React.FC = () => {
                     </Link>
 
                     <Link
-                      to="/pricing"
+                      to={localizedPath('/pricing', lang)}
                       className="inline-flex items-center gap-1.5 text-xs font-bold text-blue-600 dark:text-blue-400 hover:underline whitespace-nowrap shrink-0"
                     >
                       <span>{h.pricing.dashboardSection.compareAllCta}</span>
@@ -1083,14 +1083,14 @@ export const HomePage: React.FC = () => {
 
               <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-3 pt-2">
                 <Link
-                  to="/create-website"
+                  to={localizedPath('/create-website', lang)}
                   className="min-h-[48px] inline-flex items-center justify-center gap-2 px-7 py-3.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-sm transition-colors"
                 >
                   <span>{h.finalCta.primaryCta}</span>
                   <ArrowRight className="w-4 h-4" />
                 </Link>
                 <Link
-                  to="/contact"
+                  to={localizedPath('/contact', lang)}
                   className="min-h-[48px] inline-flex items-center justify-center px-7 py-3.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-slate-200 border border-slate-700 font-semibold text-sm transition-colors"
                 >
                   {h.finalCta.secondaryCta}

@@ -97,6 +97,22 @@ export function buildSoftwareApplicationSchema(): JsonLdNode {
     image: OG_IMAGE_URL,
     description:
       '100% free Merchant Dashboard for products, inventory, orders, customer directory CRM, COD landing pages, and sales analytics, plus optional ৳600/month website hosting with a free .amaas.xyz subdomain by AMAAS Technologies.',
+    featureList: [
+      'Visual business website builder with free .amaas.xyz subdomain',
+      'Free Merchant Dashboard for commerce operations (৳0/month)',
+      'Product catalog, categories, and cost-of-goods (COGS) tracking',
+      'Multi-channel order management, printable invoices, and CSV export',
+      'Warehouse inventory management, low-stock alerts, and audit logs',
+      'Customer directory CRM and storefront customer portal',
+      'Cash-on-Delivery (COD) landing page builder',
+      'Sales analytics and month-over-month revenue comparison',
+      'Storefront blog publishing',
+      'Payment and delivery settings (COD, bKash, Nagad, Rocket, SSLCommerz — merchant credentials required)',
+      'Courier integration settings (Steadfast, Pathao, RedX — merchant credentials required)',
+      'Industry-specific business workspaces',
+      'AI business automation configuration',
+      'Team settings and merchant support ticketing',
+    ],
     provider: {
       '@id': `${SITE_ORIGIN}/#organization`,
     },

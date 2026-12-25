@@ -134,7 +134,7 @@ export const SolutionsPage: React.FC = () => {
                     <ArrowRight className="w-4 h-4 group-hover:translate-x-0.5 transition-transform" />
                   </Link>
                   <Link
-                    to="/pricing"
+                    to={localizedPath('/pricing', lang)}
                     className="min-h-[46px] inline-flex items-center justify-center px-6 py-3 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-slate-950 dark:hover:bg-slate-800 text-slate-200 font-semibold text-xs sm:text-sm border border-slate-700 transition-colors whitespace-nowrap"
                   >
                     {sp.bannerSecondaryCta}

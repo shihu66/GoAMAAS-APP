@@ -141,7 +141,25 @@
       ]
     },
     {
+      "source": "/login/",
+      "headers": [
+        {
+          "key": "X-Robots-Tag",
+          "value": "noindex, nofollow, noarchive"
+        }
+      ]
+    },
+    {
       "source": "/register",
+      "headers": [
+        {
+          "key": "X-Robots-Tag",
+          "value": "noindex, nofollow, noarchive"
+        }
+      ]
+    },
+    {
+      "source": "/register/",
       "headers": [
         {
           "key": "X-Robots-Tag",
@@ -159,7 +177,25 @@
       ]
     },
     {
+      "source": "/forgot-password/",
+      "headers": [
+        {
+          "key": "X-Robots-Tag",
+          "value": "noindex, nofollow, noarchive"
+        }
+      ]
+    },
+    {
       "source": "/reset-password",
+      "headers": [
+        {
+          "key": "X-Robots-Tag",
+          "value": "noindex, nofollow, noarchive"
+        }
+      ]
+    },
+    {
+      "source": "/reset-password/",
       "headers": [
         {
           "key": "X-Robots-Tag",
@@ -277,11 +313,101 @@
   ],
   "rewrites": [
     {
-      "source": "/api/(.*)",
-      "destination": "/api/$1"
+      "source": "/s/:subdomain",
+      "missing": [
+        {
+          "type": "host",
+          "value": "www.amaas.xyz"
+        }
+      ],
+      "destination": "/index.html"
+    },
+    {
+      "source": "/s/:subdomain/(.*)",
+      "missing": [
+        {
+          "type": "host",
+          "value": "www.amaas.xyz"
+        }
+      ],
+      "destination": "/index.html"
+    },
+    {
+      "source": "/login",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/login/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/register",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/register/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/forgot-password",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/forgot-password/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/reset-password",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/reset-password/",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/auth/(.*)",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/onboarding",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/onboarding/(.*)",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/dashboard",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/dashboard/(.*)",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/admin",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/admin/(.*)",
+      "destination": "/index.html"
     },
     {
       "source": "/((?!api/|assets/|admin-head-init\\.js|theme-init\\.js|admin-sw\\.js|admin-manifest\\.webmanifest|admin-offline\\.html|admin-icon\\.svg|admin-pwa-|admin-apple-touch-icon\\.png|robots\\.txt|sitemap\\.xml|404\\.html|favicon\\.ico|favicon\\.svg|og-banner\\.svg|og-banner\\.png).*)",
+      "missing": [
+        {
+          "type": "host",
+          "value": "www.amaas.xyz"
+        },
+        {
+          "type": "host",
+          "value": "amaas.xyz"
+        },
+        {
+          "type": "host",
+          "value": "app.amaas.xyz"
+        }
+      ],
       "destination": "/index.html"
     }
   ]

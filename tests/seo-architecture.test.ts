@@ -19,7 +19,11 @@ import {
 import { SAAS_LANDING_PAGES } from '../src/seo/landingPagesData.ts';
 import { LEGAL_PAGES } from '../src/seo/legalPagesData.ts';
 import { GOAMAAS_BLOG_POSTS } from '../src/seo/blogPosts.ts';
-import { buildOrganizationSchema, buildPageJsonLdGraph } from '../src/seo/schemaBuilders.ts';
+import {
+  buildOrganizationSchema,
+  buildPageJsonLdGraph,
+  buildSoftwareApplicationSchema,
+} from '../src/seo/schemaBuilders.ts';
 
 test('SEO config enforces www.amaas.xyz canonical and isolates app.amaas.xyz', () => {
   assert.equal(SITE_ORIGIN, 'https://www.amaas.xyz');
@@ -195,4 +199,157 @@ test('All metadata titles, descriptions, landing pages, legal pages, and blog po
   assert.equal(org.sameAs, undefined, 'Organization schema must omit empty/unverified sameAs');
   const graph = buildPageJsonLdGraph();
   assert.ok(Array.isArray(graph['@graph']) && (graph['@graph'] as unknown[]).length >= 3);
+});
+
+test('Phase 2 SEO: localized public links, AuthCallback noindex, admin PWA title parity, featureList, and soft-404 rewrite isolation', () => {
+  // 1. Public marketing pages must not hardcode English-only internal public route strings
+  const publicPages = [
+    'src/pages/public/HomePage.tsx',
+    'src/pages/public/FeaturesPage.tsx',
+    'src/pages/public/SolutionsPage.tsx',
+    'src/pages/public/AboutPage.tsx',
+  ];
+  const publicPaths = [
+    '/create-website',
+    '/features',
+    '/solutions',
+    '/pricing',
+    '/about',
+    '/contact',
+    '/blog',
+  ];
+  for (const rel of publicPages) {
+    const src = fs.readFileSync(path.resolve(rel), 'utf8');
+    for (const p of publicPaths) {
+      assert.equal(
+        src.includes(`to="${p}"`),
+        false,
+        `${rel} still contains hardcoded English internal link to="${p}"`
+      );
+    }
+    assert.ok(src.includes('localizedPath('), `${rel} must use localizedPath`);
+  }
+
+  // 2. AuthCallbackPage applies explicit noindex, nofollow, noarchive via usePageSeo
+  const authCallbackSrc = fs.readFileSync(
+    path.resolve('src/pages/auth/AuthCallbackPage.tsx'),
+    'utf8'
+  );
+  assert.match(authCallbackSrc, /usePageSeo\([\s\S]*noindex,\s*nofollow,\s*noarchive[\s\S]*skipHreflang:\s*true/);
+
+  // 3. useAdminPWA fallback title aligns with canonical homepage SEO title
+  const adminPwaSrc = fs.readFileSync(path.resolve('src/hooks/useAdminPWA.ts'), 'utf8');
+  assert.match(adminPwaSrc, /CORE_MARKETING_SEO\['\/'\]\.en\.title/);
+  assert.equal(
+    adminPwaSrc.includes('GoAMAAS — All-in-One Business Growth Platform'),
+    false,
+    'Outdated fallback document title must not remain in useAdminPWA.ts'
+  );
+
+  // 4. SoftwareApplication schema exposes accurate implemented featureList
+  const sw = buildSoftwareApplicationSchema();
+  assert.ok(Array.isArray(sw.featureList) && (sw.featureList as unknown[]).length >= 8);
+  assert.equal(
+    COMPANY_INFO.logoUrl,
+    'https://www.amaas.xyz/favicon.svg',
+    'Must not substitute admin-only shield PNG as the public Organization logo'
+  );
+
+  // 5. vercel.json prevents soft-404 catch-all on www.amaas.xyz, amaas.xyz, and app.amaas.xyz
+  const cfg = JSON.parse(fs.readFileSync(path.resolve('vercel.json'), 'utf8'));
+  const rewrites: Array<any> = cfg.rewrites || [];
+  const unconditionalCatchAll = rewrites.find(
+    (r) =>
+      typeof r.source === 'string' &&
+      r.source.startsWith('/((?!') &&
+      !Array.isArray(r.missing)
+  );
+  assert.equal(
+    unconditionalCatchAll,
+    undefined,
+    'vercel.json must not have an unconditional catch-all SPA rewrite causing soft-404s on www/app hosts'
+  );
+
+  const tenantFallback = rewrites.find(
+    (r) =>
+      typeof r.source === 'string' &&
+      r.source.startsWith('/((?!') &&
+      Array.isArray(r.missing)
+  );
+  assert.ok(tenantFallback, 'Missing host-isolated tenant/custom-domain fallback rewrite');
+  for (const host of ['www.amaas.xyz', 'amaas.xyz', 'app.amaas.xyz']) {
+    assert.ok(
+      tenantFallback.missing.some((m: any) => m.type === 'host' && m.value === host),
+      `Tenant fallback rewrite must exclude ${host}`
+    );
+  }
+
+  // Verify trailing-slash auth X-Robots-Tag headers are present
+  const headerEntries: Array<any> = cfg.headers || [];
+  for (const authSlash of ['/login/', '/register/', '/forgot-password/', '/reset-password/']) {
+    const hdr = headerEntries.find((h) => h.source === authSlash);
+    const robotsHdr = hdr?.headers?.find((x: any) => x.key === 'X-Robots-Tag');
+    assert.ok(
+      robotsHdr?.value?.includes('noindex'),
+      `Missing X-Robots-Tag noindex header on ${authSlash}`
+    );
+  }
+
+  // Verify redundant /api/(.*) -> /api/$1 self-rewrite is removed while api/ remains excluded
+  assert.equal(
+    rewrites.some((r) => r.source === '/api/(.*)' && r.destination === '/api/$1'),
+    false,
+    'Redundant /api/(.*) -> /api/$1 self-rewrite should be removed'
+  );
+  assert.ok(
+    tenantFallback.source.includes('api/'),
+    'Negative-lookahead fallback must preserve api/ exclusion'
+  );
+
+  // Verify both /s/:subdomain rewrites exclude www.amaas.xyz while remaining active for other hosts
+  for (const tenantPathRule of ['/s/:subdomain', '/s/:subdomain/(.*)']) {
+    const rule = rewrites.find((r) => r.source === tenantPathRule);
+    assert.ok(rule, `Missing explicit rewrite for ${tenantPathRule}`);
+    assert.ok(
+      Array.isArray(rule.missing) &&
+        rule.missing.some((m: any) => m.type === 'host' && m.value === 'www.amaas.xyz'),
+      `${tenantPathRule} rewrite must exclude www.amaas.xyz`
+    );
+    assert.equal(
+      rule.missing.some((m: any) => m.type === 'host' && m.value === 'app.amaas.xyz'),
+      false,
+      `${tenantPathRule} rewrite must keep working on app.amaas.xyz`
+    );
+  }
+
+  for (const requiredRewrite of [
+    '/login',
+    '/login/',
+    '/register',
+    '/register/',
+    '/forgot-password',
+    '/forgot-password/',
+    '/reset-password',
+    '/reset-password/',
+    '/auth/(.*)',
+    '/onboarding',
+    '/onboarding/(.*)',
+    '/dashboard',
+    '/dashboard/(.*)',
+    '/admin',
+    '/admin/(.*)',
+  ]) {
+    assert.ok(
+      rewrites.some((r) => r.source === requiredRewrite),
+      `Missing explicit rewrite for ${requiredRewrite}`
+    );
+  }
+
+  // Verify prerender script sets 404-specific OG/Twitter tags and strips og:url
+  const prerenderSrc = fs.readFileSync(path.resolve('scripts/prerender-seo.ts'), 'utf8');
+  assert.match(prerenderSrc, /og:title/);
+  assert.match(prerenderSrc, /og:description/);
+  assert.match(prerenderSrc, /twitter:title/);
+  assert.match(prerenderSrc, /twitter:description/);
+  assert.match(prerenderSrc, /<meta property="og:url"/);
 });

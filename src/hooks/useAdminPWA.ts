@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { CORE_MARKETING_SEO } from '../seo/seoConfig';
 
 export interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -213,7 +214,7 @@ export function restorePublicDocumentHead(): void {
   ) {
     return;
   }
-  document.title = 'GoAMAAS — All-in-One Business Growth Platform';
+  document.title = CORE_MARKETING_SEO['/'].en.title;
   document.head
     .querySelectorAll('[data-admin-managed="true"]')
     .forEach((node) => node.parentNode?.removeChild(node));

@@ -136,7 +136,7 @@ export const FeaturesPage: React.FC = () => {
               </div>
               <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 w-full lg:w-auto shrink-0">
                 <Link
-                  to="/create-website"
+                  to={localizedPath('/create-website', lang)}
                   className="min-h-[46px] inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-blue-600 hover:bg-blue-500 font-semibold text-xs sm:text-sm text-white transition-colors whitespace-nowrap group"
                 >
                   <span>{fp.ctaPrimary}</span>

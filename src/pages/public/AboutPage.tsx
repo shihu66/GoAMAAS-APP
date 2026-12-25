@@ -160,7 +160,7 @@ export const AboutPage: React.FC = () => {
                   <ExternalLink className="w-4 h-4 text-blue-400" />
                 </a>
                 <Link
-                  to="/contact"
+                  to={localizedPath('/contact', lang)}
                   className="min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs sm:text-sm transition-colors whitespace-nowrap group"
                 >
                   <span>{ap.hqCta}</span>

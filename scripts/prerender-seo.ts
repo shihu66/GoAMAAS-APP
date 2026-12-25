@@ -518,18 +518,37 @@ function renderHtmlFromTemplate(template: string, page: PrerenderPageEntry): str
 }
 
 function renderNotFoundHtml(template: string): string {
+  const title = 'Page Not Found (404) — GoAMAAS';
+  const description = 'The requested page could not be found on GoAMAAS.';
   let html = template;
-  html = html.replace(/<title>[^<]*<\/title>/, '<title>Page Not Found (404) — GoAMAAS</title>');
+  html = html.replace(/<title>[^<]*<\/title>/, `<title>${title}</title>`);
   html = html.replace(
     /<meta name="description" content="[^"]*"\s*\/>/,
-    '<meta name="description" content="The requested page could not be found on GoAMAAS." />'
+    `<meta name="description" content="${description}" />`
   );
   html = html.replace(
     /<meta name="robots" content="[^"]*"\s*\/>/,
     '<meta name="robots" content="noindex, follow" />'
   );
-  html = html.replace(/\s*<link rel="canonical"[^>]*\/>\n?/g, '\n');
-  html = html.replace(/\s*<link rel="alternate" hreflang="[^"]*"[^>]*\/>\n?/g, '\n');
+  html = html.replace(/[ \t]*<link rel="canonical"[^>]*\/>\r?\n?/g, '');
+  html = html.replace(/[ \t]*<link rel="alternate" hreflang="[^"]*"[^>]*\/>\r?\n?/g, '');
+  html = html.replace(
+    /<meta property="og:title" content="[^"]*"\s*\/>/,
+    `<meta property="og:title" content="${title}" />`
+  );
+  html = html.replace(
+    /<meta property="og:description" content="[^"]*"\s*\/>/,
+    `<meta property="og:description" content="${description}" />`
+  );
+  html = html.replace(/[ \t]*<meta property="og:url"[^>]*\/>\r?\n?/g, '');
+  html = html.replace(
+    /<meta name="twitter:title" content="[^"]*"\s*\/>/,
+    `<meta name="twitter:title" content="${title}" />`
+  );
+  html = html.replace(
+    /<meta name="twitter:description" content="[^"]*"\s*\/>/,
+    `<meta name="twitter:description" content="${description}" />`
+  );
   html = html.replace(
     /<script id="goamaas-jsonld" type="application\/ld\+json">[\s\S]*?<\/script>/,
     ''

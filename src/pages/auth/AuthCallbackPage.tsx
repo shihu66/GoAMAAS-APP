@@ -34,6 +34,7 @@ import {
 } from '../../lib/adminSecurity';
 import { notifyAdminServiceWorkerSignOut } from '../../hooks/useAdminPWA';
 import { useApp } from '../../context/AppContext';
+import { usePageSeo } from '../../context/LanguageContext';
 import { Loader2, AlertCircle, CheckCircle2, ArrowRight } from 'lucide-react';
 
 // Module-level single-flight guard ensuring a single-use OAuth authorization code is never redeemed twice
@@ -98,6 +99,12 @@ export const AuthCallbackPage: React.FC = () => {
   const [searchParams] = useSearchParams();
   const { setAuthenticatedUser, logout, showToast } = useApp();
   const processedRef = useRef(false);
+
+  usePageSeo({
+    title: 'Completing Sign-In — GoAMAAS',
+    robots: 'noindex, nofollow, noarchive',
+    skipHreflang: true,
+  });
 
   const [status, setStatus] = useState<'loading' | 'success' | 'error'>('loading');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
