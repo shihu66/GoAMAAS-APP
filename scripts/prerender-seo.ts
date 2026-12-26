@@ -391,6 +391,20 @@ function collectAllPages(): PrerenderPageEntry[] {
                 : ''
             }</section>`
         ),
+        article.relatedLinks.length > 0
+          ? `<section><h2>${
+              lang === 'bn' ? 'পরবর্তী ধাপ' : 'Next Steps on GoAMAAS'
+            }</h2><ul>${article.relatedLinks
+              .map((link) => {
+                const href = /^https?:\/\//i.test(link.path)
+                  ? link.path
+                  : link.path.startsWith('/register')
+                  ? link.path
+                  : localizedPath(link.path, lang);
+                return `<li><a href="${escapeHtml(href)}">${escapeHtml(link.label)}</a></li>`;
+              })
+              .join('')}</ul></section>`
+          : '',
         `</article>`,
       ].join('');
 

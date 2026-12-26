@@ -124,20 +124,39 @@ export const MarketingBlogArticlePage: React.FC = () => {
             {lang === 'bn' ? 'পরবর্তী ধাপ' : 'Next Steps on GoAMAAS'}
           </h2>
           <div className="flex flex-wrap gap-3">
-            {content.relatedLinks.map((link, idx) => (
-              <Link
-                key={idx}
-                to={
-                  link.path.startsWith('/register')
-                    ? link.path
-                    : localizedPath(link.path, lang)
-                }
-                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-900 dark:text-white hover:border-blue-500 transition-colors"
-              >
-                <span>{link.label}</span>
-                <ArrowRight className="w-3.5 h-3.5 text-blue-600" />
-              </Link>
-            ))}
+            {content.relatedLinks.map((link, idx) => {
+              const isExternal = /^https?:\/\//i.test(link.path);
+              const className =
+                'inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-900 dark:text-white hover:border-blue-500 transition-colors';
+              if (isExternal) {
+                return (
+                  <a
+                    key={idx}
+                    href={link.path}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className={className}
+                  >
+                    <span>{link.label}</span>
+                    <ArrowRight className="w-3.5 h-3.5 text-blue-600" />
+                  </a>
+                );
+              }
+              return (
+                <Link
+                  key={idx}
+                  to={
+                    link.path.startsWith('/register')
+                      ? link.path
+                      : localizedPath(link.path, lang)
+                  }
+                  className={className}
+                >
+                  <span>{link.label}</span>
+                  <ArrowRight className="w-3.5 h-3.5 text-blue-600" />
+                </Link>
+              );
+            })}
           </div>
         </section>
       </article>
